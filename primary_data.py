@@ -560,11 +560,16 @@ def selfcheck() -> list:
         out.append("SEC: 연락처(SEC_USER_AGENT) 없음")
     else:
         email = v.split()[-1]
-        for ua in dict.fromkeys([sec_ua(), f"Trend Terminal {email}", f"TrendTerminal/4.2 {email}", email]):
+        for ua in dict.fromkeys([sec_ua(), f"Trend Terminal {email}", f"{email.split('@')[0]} {email}"]):
             try:
                 r = requests.get("https://data.sec.gov/submissions/CIK0000320193.json",
                                  headers={"User-Agent": ua, "Accept-Encoding": "gzip, deflate"}, timeout=20)
-                out.append(f"SEC: User-Agent 형식 '{ua.replace(email, '<이메일>')}' → HTTP {r.status_code}")
+                why = ""
+                if r.status_code != 200:
+                    m = re.search(r"<title>(.*?)</title>", r.text, re.S | re.I)
+                    h1 = re.search(r"<h1[^>]*>(.*?)</h1>", r.text, re.S | re.I)
+                    why = " · " + " / ".join(re.sub(r"\s+", " ", x.group(1)).strip()[:90] for x in (m, h1) if x)
+                out.append(f"SEC: User-Agent 형식 '{ua.replace(email, '<이메일>')}' → HTTP {r.status_code}{why}")
             except Exception as e:  # noqa: BLE001
                 out.append(f"SEC: 연결 실패 {type(e).__name__}")
             time.sleep(0.3)
@@ -582,7 +587,7 @@ def selfcheck() -> list:
             ex = next((x for x in rows if x.get("account_nm") == "매출액" and x.get("fs_div") == "CFS"), {})
             out.append(f"DART: 삼성전자 2026 3분기 주요계정 → status {j.get('status')} {j.get('message')}, 항목 {len(rows)}개, "
                        f"매출액 필드 {sorted(k for k in ex if 'amount' in k or k.endswith('_nm'))}")
-            out.append(f"DART: 매출액 값 thstrm={ex.get('thstrm_amount')} add={ex.get('thstrm_add_amount')} "
+            out.append("DART: 매출액 값 " + f"thstrm={ex.get('thstrm_amount')} add={ex.get('thstrm_add_amount')} "
                        f"frmtrm={ex.get('frmtrm_amount')} frmtrm_q={ex.get('frmtrm_q_amount')} frmtrm_add={ex.get('frmtrm_add_amount')}")
             t0 = time.time()
             r = requests.get(f"{DART}/corpCode.xml?{urlencode({'crtfc_key': dart_key()})}", timeout=60)
