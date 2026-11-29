@@ -1,7 +1,355 @@
 {
   "version": 1,
-  "updated": "",
-  "note": "질적 분석(최근 실적 발표·산업 흐름·공시) 결과. 종목마다 grade(A~D), date, verdict(매수 후보/관찰/제외), rank, summary, catalysts·risks(date·source·url·text). 분석일로부터 30일이 지나거나 그 뒤 새 실적이 발표되면 반영하지 않습니다.",
-  "us": {},
-  "kr": {}
+  "updated": "2026-11-29T15:30:00+09:00",
+  "note": "질적 분석(최근 실적 발표·산업 흐름·공시) 결과. grade(A~D), verdict(매수 후보/관찰/제외), rank. 분석일로부터 30일이 지나거나 그 뒤 새 실적이 발표되면 반영하지 않습니다.",
+  "method": "사실 정리표(공시 숫자) 상위 후보 → 회사 보도자료·SEC/DART 공시 우선, 주요 언론 보조. 모든 근거에 날짜와 출처를 붙임. 인수 합의 종목은 제외.",
+  "us": {
+    "EXPD": {
+      "grade": "A",
+      "verdict": "매수 후보",
+      "rank": 1,
+      "summary": "AI 데이터센터 구축용 항공 화물(하이퍼스케일러 물량)과 운임 상승으로 3분기 매출 +42%, 희석 EPS +62%. EPS 성장률이 3분기 연속 빨라짐. 통관 등 비운임 사업도 3분기 연속 두 자릿수 성장.",
+      "catalysts": [
+        {
+          "date": "2026-11-03",
+          "source": "SEC 8-K(실적 발표)",
+          "url": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0000746515&type=8-K",
+          "text": "3분기 희석 EPS $2.65(+62%), 매출 $4.11B(+42%), 영업이익 +55%"
+        },
+        {
+          "date": "2026-11-03",
+          "source": "24/7 Wall St.",
+          "url": "https://247wallst.com/cards/expeditors-international-of-washington-q3-2026-earnings-expd-01m6h9skd41r7azn3fabyn2vs0",
+          "text": "하이퍼스케일러 AI 인프라 화물로 항공 물동량 사상 최대, 경영진은 연말까지 혼잡 지속 예상"
+        }
+      ],
+      "risks": [
+        {
+          "date": "2026-11",
+          "source": "Zacks",
+          "url": "https://zacks.com/stock/news/3027475/can-expd-s-q3-earnings-beat-sustain-growth-as-freight-demand-shifts",
+          "text": "운임 상승은 공급 부족 덕분이라 수송 능력이 정상화되면 되돌려질 수 있음(경기 민감)"
+        }
+      ],
+      "date": "2026-11-29"
+    },
+    "GKOS": {
+      "grade": "A",
+      "verdict": "관찰",
+      "rank": 2,
+      "summary": "녹내장 iDose TR·각막 Epioxa 판매 급증으로 3분기 매출 +58%(사상 최대), 연간 매출 전망을 $680~700M→$775~785M로 상향, 2027년 매출 약 $1B 제시. 이야기는 가장 강하지만 피벗에서 이미 멀어져 추격 금지 상태.",
+      "catalysts": [
+        {
+          "date": "2026-10-28",
+          "source": "SEC 8-K(실적 발표)",
+          "url": "https://www.sec.gov/Archives/edgar/data/0001192448/000119312526436147/gkos-ex99_1.htm",
+          "text": "3분기 매출 $211.0M(+58%), 매출총이익률 85%"
+        },
+        {
+          "date": "2026-10-28",
+          "source": "Earnings Whispers",
+          "url": "https://www.earningswhispers.com/epsdetails/GKOS/202609",
+          "text": "2026 매출 전망 $775~785M로 상향, 2027 약 $1.0B"
+        }
+      ],
+      "risks": [
+        {
+          "date": "2026-11-12",
+          "source": "OCBJ",
+          "url": "https://www.ocbj.com/healthcare/glaukos-sets-1b-revenue-target-after-record-q3/",
+          "text": "2027 목표에 메디케어(보험 수가) 위험이 걸려 있음"
+        },
+        {
+          "date": "2026-11-29",
+          "source": "차트",
+          "url": "",
+          "text": "피벗 대비 5% 넘게 올라 추격 금지: 다음 베이스·눌림 대기"
+        }
+      ],
+      "date": "2026-11-29"
+    },
+    "KNTK": {
+      "grade": "B",
+      "verdict": "관찰",
+      "rank": 5,
+      "summary": "퍼미안 가스 처리량 사상 최대(1.94Bcf/d), 연간 EBITDA 전망 상단 제시, ECCC 파이프라인 증설 결정. 다만 EPS +767%는 작은 기저 효과이고 3분기 EPS는 헤지 평가손실로 예상치 하회. 추격 금지 상태.",
+      "catalysts": [
+        {
+          "date": "2026-11-04",
+          "source": "SEC 8-K(실적 발표)",
+          "url": "https://www.sec.gov/Archives/edgar/data/0001692787/000169278726000142/kntkex991pressreleaseq32026.htm",
+          "text": "처리량 사상 최대, Kings Landing II 용량 25% 이상 확대, ECCC 증설 FID"
+        },
+        {
+          "date": "2026-11-04",
+          "source": "Kalkine",
+          "url": "https://kalkine.ca/news/energy/how-did-kinetik-holdings-nysekntk-reach-a-record-194-bcfd-this-quarter",
+          "text": "2026 조정 EBITDA $1.04~1.1B 범위 상단 전망"
+        }
+      ],
+      "risks": [
+        {
+          "date": "2026-11-04",
+          "source": "24/7 Wall St.",
+          "url": "https://247wallst.com/cards/kinetik-q3-2026-earnings-kntk-01m6mbantvaz12mr28bf10enxm",
+          "text": "3분기 EPS $0.26으로 예상치 크게 하회(헤지 평가손실 $27.8M)"
+        },
+        {
+          "date": "2026-11-04",
+          "source": "Business Wire",
+          "url": "https://finviz.com/news/416208/kinetik-reports-third-quarter-2026-results",
+          "text": "와하(Waha) 가스 가격 문제로 약 25MMcf/d 생산 중단"
+        }
+      ],
+      "date": "2026-11-29"
+    },
+    "LNG": {
+      "grade": "B",
+      "verdict": "관찰",
+      "rank": 6,
+      "summary": "연간 EBITDA 전망을 세 분기 연속 상향($8.75~9.25B), 배당 12% 인상, 코퍼스크리스티 마지막 7호기 사실상 완공. 다만 조정 EPS는 전년 대비 −24%로 성장주형 실적 가속은 아님.",
+      "catalysts": [
+        {
+          "date": "2026-10-29",
+          "source": "SEC 8-K(실적 발표)",
+          "url": "https://www.sec.gov/Archives/edgar/data/0000003570/000000357026000040/cei20263rdqtrerex991.htm",
+          "text": "3분기 매출 $6.17B, 연간 EBITDA·DCF 전망 상향, 분기 배당 12% 이상 인상"
+        }
+      ],
+      "risks": [
+        {
+          "date": "2026-10-29",
+          "source": "Earnings Whispers",
+          "url": "https://www.earningswhispers.com/article/LNG/r886",
+          "text": "3분기 EPS $3.62로 예상치 13.8% 하회, 전년 대비 −23.8%"
+        }
+      ],
+      "date": "2026-11-29"
+    },
+    "PAYC": {
+      "grade": "B",
+      "verdict": "관찰",
+      "rank": 7,
+      "summary": "자동화·비용 절감으로 이익률 급등(조정 EBITDA 마진 49%), 연간 전망 두 번 연속 상향. 그러나 매출 성장은 약 10%에 그치고 4분기 둔화가 전망에 반영됨. 이익률 주도형이라 미너비니식 주도주로는 약함.",
+      "catalysts": [
+        {
+          "date": "2026-11-04",
+          "source": "Business Wire(보도자료)",
+          "url": "https://seekingalpha.com/pr/20713770",
+          "text": "3분기 매출 $544M(+10%), GAAP 희석 EPS $2.99, 조정 EBITDA $268M"
+        }
+      ],
+      "risks": [
+        {
+          "date": "2026-11-04",
+          "source": "Earnings Whispers",
+          "url": "https://finviz.com/news/416401/paycoms-margin-surge-powers-a-166-beat-and-second-straight-raise-but-revenue-growth-isnt-speeding-up",
+          "text": "매출 성장 가속 없음, 4분기 둔화 전망, 자사주 매입 사실상 중단"
+        }
+      ],
+      "date": "2026-11-29"
+    },
+    "GEN": {
+      "grade": "B",
+      "verdict": "관찰",
+      "rank": 8,
+      "summary": "매출 성장률이 3분기 연속 빨라짐(9%→11%→12%), 연간 전망 재상향, 부킹 6분기 연속 두 자릿수 성장. 성장 속도 자체는 10%대로 완만.",
+      "catalysts": [
+        {
+          "date": "2026-10-28",
+          "source": "SEC 8-K(실적 발표)",
+          "url": "https://www.sec.gov/Archives/edgar/data/0000849399/000084939926000081/ex9901q2fy27.htm",
+          "text": "2분기(FY27) 매출 $1.369B(+12%), GAAP EPS +122%, 연간 전망 상향"
+        }
+      ],
+      "risks": [
+        {
+          "date": "2026-10-28",
+          "source": "Earnings Whispers",
+          "url": "https://www.earningswhispers.com/article/GEN/r694",
+          "text": "제품 구성 변화로 이익률 압박, 전년 손상차손 기저 효과로 EPS 성장이 부풀려짐"
+        }
+      ],
+      "date": "2026-11-29"
+    },
+    "OKTA": {
+      "grade": "B",
+      "verdict": "관찰",
+      "rank": 9,
+      "summary": "12월 1일(미국 시간) 3분기 실적 발표 예정. 발표 전 신규 매수는 피하고 발표 내용을 보고 다시 판단(발표 후 이 분석은 자동으로 반영 중지).",
+      "catalysts": [
+        {
+          "date": "2026-11-02",
+          "source": "Business Wire",
+          "url": "https://finviz.com/news/413169/okta-to-announce-third-quarter-fiscal-year-2027-financial-results-on-december-1-2026",
+          "text": "FY27 3분기 실적 12월 1일 장 마감 후 발표"
+        }
+      ],
+      "risks": [
+        {
+          "date": "2026-11-29",
+          "source": "일정",
+          "url": "",
+          "text": "실적 발표 D-2: 발표 직후 급변동 위험"
+        }
+      ],
+      "date": "2026-11-29"
+    },
+    "RXO": {
+      "grade": "D",
+      "verdict": "제외",
+      "rank": 20,
+      "summary": "C.H. 로빈슨이 RXO 인수에 합의(2027년 상반기 마감 예정). 주가가 인수 조건에 묶이므로 추세 추종 대상이 아님. 회사도 전망 제시와 실적 발표 콜을 하지 않음.",
+      "catalysts": [],
+      "risks": [
+        {
+          "date": "2026-10-29",
+          "source": "Quartr(실적 요약)",
+          "url": "https://quartr.com/events/rxo-inc-rxo-q3-2026_oCdP3xGy",
+          "text": "C.H. 로빈슨의 주식·현금 인수 계약, 2027년 상반기 마감 예정"
+        }
+      ],
+      "date": "2026-11-29"
+    },
+    "CART": {
+      "grade": "D",
+      "verdict": "제외",
+      "rank": 21,
+      "summary": "도어대시가 인스타카트를 약 $17B(현금+주식)에 인수하기로 계약. 가격이 인수 조건에 묶이고 회사는 실적 전망을 철회해 추세 추종 대상이 아님.",
+      "catalysts": [],
+      "risks": [
+        {
+          "date": "2026-10-29",
+          "source": "PR Newswire",
+          "url": "https://investingnews.com/instacart-announces-third-quarter-2026-financial-results/",
+          "text": "도어대시 인수 계약, 실적 전망·장기 전망 철회"
+        }
+      ],
+      "date": "2026-11-29"
+    },
+    "USFD": {
+      "grade": "C",
+      "verdict": "제외",
+      "rank": 22,
+      "summary": "EPS는 늘었지만 매출이 예상치를 밑돌고 물량 둔화로 연간 전망을 하향(매출 4~6%→4~5%, 조정 EPS 18~24%→18~20%).",
+      "catalysts": [
+        {
+          "date": "2026-11-05",
+          "source": "SEC 8-K(실적 발표)",
+          "url": "https://www.sec.gov/Archives/edgar/data/0001665918/000166591826000053/usfd09262026ex991.htm",
+          "text": "희석 EPS $1.00(+49%), 독립 식당 물량 +5%"
+        }
+      ],
+      "risks": [
+        {
+          "date": "2026-11-05",
+          "source": "24/7 Wall St.",
+          "url": "https://247wallst.com/cards/us-foods-q3-2026-earnings-usfd-01m6ntragn75brxrg42xpyjz39",
+          "text": "매출 예상치 하회, 연간 전망 하향, 체인 물량 −1.5%"
+        }
+      ],
+      "date": "2026-11-29"
+    }
+  },
+  "kr": {
+    "251970": {
+      "grade": "A",
+      "verdict": "매수 후보",
+      "rank": 1,
+      "summary": "화장품 용기(펌프) 업체. 3분기 매출 +26.7%, 영업이익 +64%, 순이익 +87.5%로 이익 증가가 매출을 크게 앞섬. K-뷰티 수출 확대의 수혜. 코스닥이 '상승 시도' 상태라 규칙상 매수 수량이 나오는 종목.",
+      "catalysts": [
+        {
+          "date": "2026-11-09",
+          "source": "DART(영업 잠정실적 공정공시)",
+          "url": "https://dart.fss.or.kr",
+          "text": "3분기 연결 매출 1,238억 원(+26.7%), 영업이익 251억 원(+64.0%)"
+        }
+      ],
+      "risks": [
+        {
+          "date": "2026-11-09",
+          "source": "잠정실적",
+          "url": "",
+          "text": "외부 감사 전 잠정 수치라 확정 때 바뀔 수 있음"
+        },
+        {
+          "date": "2026-11-29",
+          "source": "시장",
+          "url": "",
+          "text": "코스닥 '상승 시도' 단계: 위험 계수 0.5(절반 비중)"
+        }
+      ],
+      "date": "2026-11-29"
+    },
+    "192820": {
+      "grade": "A",
+      "verdict": "매수 후보",
+      "rank": 2,
+      "summary": "글로벌 화장품 ODM 1위. 비수기인 3분기에 역대 최대 매출(8,758억 원, +49.6%), 영업이익 +94.9%, 영업이익률 7.3%→9.5%. 한국 법인 분기 매출 첫 6천억 원 돌파, 미국 법인 2분기 연속 흑자.",
+      "catalysts": [
+        {
+          "date": "2026-11-11",
+          "source": "허프포스트코리아(DART 공시 인용)",
+          "url": "https://www.huffingtonpost.kr/article/261993",
+          "text": "3분기 매출 8,758억 원(+49.6%), 영업이익 833억 원(+94.9%)"
+        },
+        {
+          "date": "2026-11-11",
+          "source": "딜사이트",
+          "url": "https://dealsite.co.kr/articles/172547",
+          "text": "중국 법인 매출 +27%, 미국 법인 2분기 연속 영업흑자"
+        }
+      ],
+      "risks": [
+        {
+          "date": "2026-11-12",
+          "source": "뉴스토마토",
+          "url": "https://newstomato.com/ReadNews.aspx?no=1320247",
+          "text": "부채 2조 원 육박, 외화손실 277억 원·이자비용 138억 원, 해외 법인 순손실 지속"
+        },
+        {
+          "date": "2026-11-29",
+          "source": "시장",
+          "url": "",
+          "text": "코스피 '조정' 상태: 규칙상 지금은 신규 매수 금지(관심목록 유지)"
+        }
+      ],
+      "date": "2026-11-29"
+    },
+    "150900": {
+      "grade": "B",
+      "verdict": "관찰",
+      "rank": 3,
+      "summary": "데이터 보안(E-DRM) 본업 성장에 AI 매출이 더해져 3분기 매출 +29%, 영업이익 +400%, 누적 흑자 전환. 다만 이익 규모가 작고(분기 영업이익 12.5억 원) 매출이 4분기에 몰리는 구조. 추격 금지 상태.",
+      "catalysts": [
+        {
+          "date": "2026-11-16",
+          "source": "바이라인네트워크",
+          "url": "https://byline.network/2026/11/16-733/",
+          "text": "3분기 매출 134.8억 원(+29%), 영업이익 12.5억 원(+400%)"
+        },
+        {
+          "date": "2026-09-13",
+          "source": "머니투데이",
+          "url": "https://www.mt.co.kr/article/2026091222574987568",
+          "text": "AI 매출 3배 성장, 유지관리 갱신률 95% 이상(배경)"
+        }
+      ],
+      "risks": [
+        {
+          "date": "2026-09-13",
+          "source": "머니투데이",
+          "url": "https://www.mt.co.kr/article/2026091222574987568",
+          "text": "매출이 4분기에 몰리는 구조(분기 실적 변동 큼)"
+        },
+        {
+          "date": "2026-11-29",
+          "source": "차트",
+          "url": "",
+          "text": "피벗 대비 5% 넘게 올라 추격 금지"
+        }
+      ],
+      "date": "2026-11-29"
+    }
+  }
 }
