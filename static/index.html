@@ -194,17 +194,12 @@ aside{background:var(--bg);overflow:hidden;display:flex;flex-direction:column;mi
 .gp{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--muted);background:var(--hover);border:1px solid var(--line);border-radius:6px;padding:2px 7px}
 .gp b,.eg b{font-weight:800}.lt-A{color:var(--mint)}.lt-B{color:var(--teal)}.lt-C{color:var(--warn)}.lt-D{color:var(--down)}.lt-N{color:var(--muted)}
 .gwhy{font-size:11.5px;color:var(--muted);margin-top:8px;line-height:1.55}
-.eg{font-size:11px;color:var(--muted);white-space:nowrap}
-.r2 .verdict{font-size:10.5px;padding:1px 5px;white-space:nowrap}.eg b{font-weight:800}
+.eg{font-size:11px;color:var(--muted);white-space:nowrap}.eg b{font-weight:800}
 .hist{display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end}.hist span{font-size:11px;padding:1px 5px;border-radius:4px;background:var(--hover)}
 .flist{display:flex;flex-direction:column;gap:5px;margin-top:8px;font-size:12px}
 .flist a{color:var(--text);text-decoration:none;display:flex;gap:8px}.flist a:hover{color:var(--mint)}
 .flist .d{color:var(--muted);flex:none;font-variant-numeric:tabular-nums}
-.nsum{font-size:13px;line-height:1.6;color:var(--text);margin-bottom:8px}
-.nitem{font-size:12px;line-height:1.5;padding:6px 0;border-top:1px solid var(--line)}
-.nitem .d{color:var(--muted);font-variant-numeric:tabular-nums}.nitem a{color:var(--mint);text-decoration:none}
-.verdict{white-space:nowrap;font-size:11.5px;font-weight:700;padding:2px 7px;border-radius:5px;background:var(--mintS);color:var(--mint)}
-.verdict.v-watch{background:var(--warnS);color:var(--warn)}.verdict.v-out{background:var(--downS);color:#ff8fa2}
+
 .notes li{font-size:12.5px;padding-left:14px;position:relative;line-height:1.5;color:var(--text)}
 .notes li::before{content:"";position:absolute;left:2px;top:7px;width:5px;height:5px;border-radius:50%;background:var(--warn)}
 .sig{display:flex;gap:8px;align-items:flex-start;font-size:12.5px;padding:6px 8px;border-radius:5px;margin-bottom:5px}
@@ -386,7 +381,6 @@ pre.logview{grid-column:1/-1;margin:0;max-height:260px;overflow:auto;background:
       <button data-f="buy">매수 가능</button>
       <button data-f="near">피벗 근처</button>
       <button data-f="ab">A·B 등급</button>
-      <button data-f="pick">추린 종목</button>
     </div>
     <div class="sortrow" id="sortRow"><span id="listInfo">—</span>
       <select id="sortSel"><option value="score">종합점수순</option><option value="rs">RS순</option><option value="dist">피벗 가까운 순</option><option value="grade">등급순</option></select>
@@ -891,12 +885,10 @@ function filteredRows() {
   if (S.filter === "buy") r = r.filter((x) => (x["상태"] === "매수 범위" || x["상태"] === "피벗 임박") && x["등급"] !== "D" && (x["총수량"] || 0) > 0);
   if (S.filter === "near") r = r.filter((x) => x["상태"] === "매수 범위" || x["상태"] === "피벗 임박");
   if (S.filter === "ab") r = r.filter((x) => x["등급"] === "A" || x["등급"] === "B");
-  if (S.filter === "pick") return r.filter((x) => x._narr && x._narr.verdict).sort((a, b) => (a._narr.rank ?? 99) - (b._narr.rank ?? 99));
   const by = {score: (a, b) => (b["종합점수"] || 0) - (a["종합점수"] || 0), rs: (a, b) => (b["RS등급"] || 0) - (a["RS등급"] || 0),
     dist: (a, b) => Math.abs(a["피벗대비%"] ?? 99) - Math.abs(b["피벗대비%"] ?? 99), grade: (a, b) => (gradeRank[a["등급"]] ?? 9) - (gradeRank[b["등급"]] ?? 9) || (b["종합점수"] || 0) - (a["종합점수"] || 0)};
   return r.sort(by[S.sort] || by.score);
 }
-function verdictCls(v) { return v === "매수 후보" ? "" : v === "제외" ? "v-out" : "v-watch"; }
 function gpChip(label, g) { const k = g && g !== "-" ? g : null; return `<span class="gp">${label} <b class="lt-${k || "N"}">${k || "—"}</b></span>`; }
 function holdReason(x) {   // 피벗 근처·매수 범위인데 '매수 가능'에서 빠진 이유
   if (!(x["상태"] === "매수 범위" || x["상태"] === "피벗 임박") || (x["총수량"] || 0) > 0 && x["등급"] !== "D") return "";
@@ -922,13 +914,12 @@ function renderList() {
       held.forEach((x) => { const k = holdReason(x); cnt[k] = (cnt[k] || 0) + 1; });
       html = `<div class="emptylist">지금 매수 수량이 나오는 종목이 없습니다.<br>피벗 근처·매수 범위 ${held.length}개는 아래 이유로 보류됐습니다:<br><b class="mint">${Object.entries(cnt).map(([k, v]) => `${esc(k)} ${v}개`).join(" · ") || "—"}</b><br><span style="font-size:12px">시장이 '조정'이면 규칙상 신규 매수 금지입니다. '피벗 근처' 필터에서 관심목록으로 보세요.</span></div>`;
     }
-    else if (!rows.length && S.filter === "pick") html = `<div class="emptylist">아직 질적 분석(실적·내러티브)으로 추린 종목이 없습니다.<br><span style="font-size:12px">분석이 끝나면 매수 후보·관찰 종목이 순위대로 여기에 나옵니다.</span></div>`;
     else if (!rows.length) html = `<div class="emptylist">이 조건에 맞는 종목이 없습니다.</div>`;
     for (const x of rows) {
       const sym = String(x["종목"]);
       html += `<div class="row${S.sel === sym ? " sel" : ""}" data-sym="${esc(sym)}">
         <div class="r1"><span class="grade ${gradeClass(x["등급"])}">${esc(x["등급"])}</span><span class="sym">${esc(isUS() ? sym : x["종목명"])}</span><span class="nm">${esc(isUS() ? shortName(x["종목명"]) : sym)}</span></div>
-        <div class="r2"><span class="st ${stClass(x["상태"])}">${esc(x["상태"])}</span><span class="num">피벗 ${fmtPct(x["피벗대비%"])}</span><span class="num">RS ${x["RS등급"] ?? "—"}</span>${x["실적등급"] && x["실적등급"] !== "-" ? `<span class="eg">실적<b class="lt-${esc(x["실적등급"])}">${esc(x["실적등급"])}</b></span>` : ""}${x._narr && x._narr.verdict ? `<span class="verdict ${verdictCls(x._narr.verdict)}">${esc(x._narr.verdict === "매수 후보" ? "후보" : x._narr.verdict)}</span>` : ""}${holdReason(x) ? `<span class="st st-wait" title="피벗 근처지만 지금은 매수 수량 0">보류·${esc(holdReason(x))}</span>` : ""}<span class="sc num">${x["종합점수"] != null ? Number(x["종합점수"]).toFixed(0) : "—"}</span></div></div>`;
+        <div class="r2"><span class="st ${stClass(x["상태"])}">${esc(x["상태"])}</span><span class="num">피벗 ${fmtPct(x["피벗대비%"])}</span><span class="num">RS ${x["RS등급"] ?? "—"}</span>${x["실적등급"] && x["실적등급"] !== "-" ? `<span class="eg">실적<b class="lt-${esc(x["실적등급"])}">${esc(x["실적등급"])}</b></span>` : ""}${holdReason(x) ? `<span class="st st-wait" title="피벗 근처지만 지금은 매수 수량 0">보류·${esc(holdReason(x))}</span>` : ""}<span class="sc num">${x["종합점수"] != null ? Number(x["종합점수"]).toFixed(0) : "—"}</span></div></div>`;
     }
   } else if (S.tab === "pos") {
     const P = S.positions;
@@ -1057,8 +1048,8 @@ function renderPanel(d) {
       <div class="t2">종합점수 <b class="num" style="color:var(--white)">${p ? Number(p["종합점수"]).toFixed(0) : "—"}</b> · 템플릿 ${d.tt_count}/8 · RS ${d.rs.rating != null ? d.rs.rating : "근사"}</div>
       <div class="t2"><span class="dot" style="background:${stateColor(st.state)}"></span> 시장 ${esc(st.label || "—")}</div></div></div>
     <div class="qrow">${qn.map((n, i) => `<span class="q ${q[i] ? "ok" : "ng"}">${q[i] ? "✓" : "✗"} ${n}</span>`).join("")}</div>
-    ${p ? `<div class="gparts">${gpChip("차트", p["차트등급"])}${gpChip("실적", p["실적등급"])}${gpChip("내러티브", p["내러티브등급"])}</div>
-    <div class="gwhy">최종 ${esc(grade)} = 차트 ${esc(p["차트등급"] || grade)}${p["등급근거"] ? " · " + esc(p["등급근거"]) : ""}${p._narr_state && p._narr_state !== "미분석" && !p._narr ? " · 내러티브 " + esc(p._narr_state) : ""}</div>` : ""}</div>`;
+    ${p ? `<div class="gparts">${gpChip("차트", p["차트등급"])}${gpChip("실적", p["실적등급"])}</div>
+    <div class="gwhy">최종 ${esc(grade)} = 차트 ${esc(p["차트등급"] || grade)}${p["등급근거"] ? " · " + esc(p["등급근거"]) : ""}</div>` : ""}</div>`;
   h += `<div class="card"><h4>매수 계획 <em>계좌 ${fmtKRW(d.settings.account)}${cur === "USD" ? ` · ${fmtNum(d.fx, 1)}원/$` : ""}</em></h4>`;
   if (!p) {
     h += `<div class="nobuy">아직 베이스(스윙 고점)가 없어 피벗과 손절가를 정할 수 없습니다.</div>`;
@@ -1103,23 +1094,11 @@ function renderPanel(d) {
       </div></div>`;
   }
   h += `<div class="card" id="fundCard"><h4>실적 <em>불러오는 중</em></h4><div class="skel"></div><div class="skel" style="width:70%"></div></div>`;
-  h += renderNarr(p);
   const notes = p && p["비고"] ? String(p["비고"]).split(" / ").filter(Boolean) : [];
   if (notes.length) h += `<div class="card"><h4>확인할 점</h4><ul class="notes">${notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul></div>`;
   h += renderHolding(d);
   $("#right").innerHTML = h;
   bindHolding(d);
-}
-function renderNarr(p) {
-  if (!p) return "";
-  const n = p._narr, st = p._narr_state || "미분석";
-  if (!n) return `<div class="card"><h4>내러티브 <em>${esc(st)}</em></h4><div class="muted" style="font-size:12.5px;line-height:1.6">${st === "미분석" ? "아직 질적 분석(최근 실적 발표·산업 흐름·공시)을 하지 않은 종목입니다. 분석하면 등급에 반영됩니다." : "지난 분석은 반영하지 않습니다: " + esc(st)}</div></div>`;
-  const item = (x) => `<div class="nitem"><span class="d">${esc(x.date || "")}</span> · ${esc(x.source || "")}${x.url ? ` · <a href="${esc(x.url)}" target="_blank" rel="noopener">원문</a>` : ""}<br>${esc(x.text || "")}</div>`;
-  return `<div class="card"><h4>내러티브 <em>${esc(n.date)} 분석</em></h4>
-    <div class="gparts" style="margin:0 0 8px">${gpChip("등급", n.grade)}${n.verdict ? `<span class="verdict ${verdictCls(n.verdict)}">${esc(n.verdict)}${n.rank ? " · " + n.rank + "순위" : ""}</span>` : ""}</div>
-    ${n.summary ? `<div class="nsum">${esc(n.summary)}</div>` : ""}
-    ${(n.catalysts || []).length ? `<div class="muted" style="font-size:11.5px;margin-top:6px">근거·촉매</div>${n.catalysts.map(item).join("")}` : ""}
-    ${(n.risks || []).length ? `<div class="muted" style="font-size:11.5px;margin-top:8px">위험</div>${n.risks.map(item).join("")}` : ""}</div>`;
 }
 function renderHolding(d) {
   const hd = d.holding, cur = d.currency, p = d.plan;

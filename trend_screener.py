@@ -1789,63 +1789,13 @@ def fund_view(f: dict, cfg) -> dict:
     return {"fund": ff, "score": sc, "grade": g, "why": why, "eps_min": cfg.eps_min, "rev_min": cfg.rev_min}
 
 
-# ─────────────────────────────── 내러티브(질적 분석) ───────────────────────────────
-NARR_URL = os.environ.get("TT_NARRATIVE_URL",
-                          "https://raw.githubusercontent.com/namnyange-prog/trend-terminal/main/narrative.json")
-NARR_DAYS = 30            # 분석 후 이 기간이 지나면 반영하지 않음
-_NARR = {"t": 0.0, "data": None}
-_NARR_LOCK = threading.Lock()
-
-
-def load_narrative(force: bool = False) -> dict:
-    """narrative.json(질적 분석 결과)을 읽습니다. 프로그램 폴더의 파일과 저장소 주소 중 더 최근 것을 씁니다(30분 캐시)."""
-    with _NARR_LOCK:
-        if not force and _NARR["data"] is not None and time.time() - _NARR["t"] < 1800:
-            return _NARR["data"]
-    cands = []
-    try:
-        lp = Path(__file__).resolve().parent / "narrative.json"
-        if lp.exists():
-            cands.append(json.loads(lp.read_text(encoding="utf-8")))
-    except Exception as e:  # noqa: BLE001
-        detail("narrative.json 읽기 실패: %r", e, level=logging.WARNING)
-    if NARR_URL and not os.environ.get("GITHUB_ACTIONS"):
-        try:
-            cands.append(json.loads(http_get(NARR_URL, timeout=(5, 10), retries=0)))
-        except Exception as e:  # noqa: BLE001
-            detail("내러티브 주소 읽기 실패: %r", e)
-    data = max((c for c in cands if isinstance(c, dict)), key=lambda c: str(c.get("updated", "")), default={})
-    with _NARR_LOCK:
-        _NARR.update(t=time.time(), data=data)
-    return data
-
-
-def narrative_for(market: str, sym: str, f: dict | None, today) -> tuple:
-    """(적용할 항목 또는 None, 상태 문구)."""
-    e = ((load_narrative().get(market) or {}).get(str(sym)))
-    if not e:
-        return None, "미분석"
-    try:
-        d0 = dt.date.fromisoformat(str(e.get("date"))[:10])
-    except Exception:  # noqa: BLE001
-        return None, "미분석"
-    td = today if isinstance(today, dt.date) else dt.date.today()
-    if (td - d0).days > NARR_DAYS:
-        return None, f"분석이 오래됨({d0})"
-    lr = (f or {}).get("last_report")
-    if lr and str(lr) > str(d0):
-        return None, f"분석 후 새 실적 발표({lr}): 재분석 필요"
-    if e.get("grade") not in ("A", "B", "C", "D"):
-        return None, "미분석"
-    return e, f"{d0} 분석"
-
-
 GRADE_PTS = {"A": 4, "B": 3, "C": 2, "D": 1}
 PTS_GRADE = {4: "A", 3: "B", 2: "C", 1: "D"}
 
 
-def combine_grade(chart: str, earn: str | None, narr: str | None, flags: list) -> tuple:
-    """최종 등급 = 차트 등급 ± 실적 ± 내러티브 ± 공시 위험. 차트 등급보다 한 단계 넘게 올리지 않습니다.
+def combine_grade(chart: str, earn: str | None, flags: list) -> tuple:
+    """최종 등급 = 차트 등급 ± 실적 ± 공시 위험. 차트 등급보다 한 단계 넘게 올리지 않습니다.
+    (이야기·내러티브는 따로 반영하지 않음: 시장 대비 강도(RS)가 이미 그것을 가격으로 보여줌)
     반환: (최종 등급, 근거 목록)"""
     why = []
     severe = [x for x in flags or [] if x.get("level") == "severe"]
@@ -1854,21 +1804,13 @@ def combine_grade(chart: str, earn: str | None, narr: str | None, flags: list) -
         return "D", ["차트 D: 기본 조건 미달"]
     pts = GRADE_PTS[chart]
     adj_e = {"A": 1, "B": 0, "C": -1, "D": -2}.get(earn, 0)
-    adj_n = {"A": 1, "B": 0, "C": -1}.get(narr, 0)
-    if earn:
-        why.append(f"실적 {earn}({adj_e:+d})")
-    else:
-        why.append("실적 자료 없음(±0)")
-    if narr:
-        why.append(f"내러티브 {narr}({adj_n:+d})" if narr != "D" else "내러티브 D: 제외")
+    why.append(f"실적 {earn}({adj_e:+d})" if earn else "실적 자료 없음(±0)")
     adj_f = -1 if caution else 0
     if caution:
-        why.append(f"증자·희석 공시(-1)")
+        why.append(f"{caution[0]['text']}(-1)")
     if severe:
         return "D", why + [f"중대 공시: {severe[0]['text']}"]
-    if narr == "D":
-        return "D", why
-    final = int(min(max(pts + adj_e + adj_n + adj_f, 1), min(4, pts + 1)))
+    final = int(min(max(pts + adj_e + adj_f, 1), min(4, pts + 1)))
     return PTS_GRADE[final], why
 
 
@@ -2053,10 +1995,8 @@ def make_plan_row(r: dict, m, f: dict, fl, st: str, st_label: str, cfg, equity: 
     fs, egrade, ewhy = pdx.earnings_grade(f or {}, cfg.eps_min, cfg.rev_min)
     if f and f.get("annual_only") and egrade is None:
         ewhy = ["외국 기업: 분기 실적 공시 없음(연간만)"]
-    disp_sym = m.get("sym", m.get("yf", ""))
-    narr, narr_state = narrative_for(market, disp_sym, f, today)
     flags = list((f or {}).get("flags") or [])
-    for x in flags:
+    for x in flags:     # dilute=True 이면 등급 −1 (일상적인 증권신고서 S-3·F-3은 표시만)
         x["dilute"] = not str(x.get("text", "")).startswith(("주식 발행·증자 관련 공시(S-3", "주식 발행·증자 관련 공시(F-3"))
     d = r["dist"]
     if d > cfg.buy_zone / 100:
@@ -2077,7 +2017,7 @@ def make_plan_row(r: dict, m, f: dict, fl, st: str, st_label: str, cfg, equity: 
     q1 = not capped
     prereq = bool(r["price_ok"]) and bool(r["rs_ok"])
     chart_grade = grade_from(prereq, [q1, r["q2"], r["q3"], r["q4"]])
-    grade, gwhy = combine_grade(chart_grade, egrade, narr.get("grade") if narr else None, flags)
+    grade, gwhy = combine_grade(chart_grade, egrade, flags)
     m_mult = state_rules(st)[0]
     notes = []
     surge = bool(cfg.max_1m_gain and cfg.max_1m_gain > 0 and r["ret1m"] > cfg.max_1m_gain / 100)
@@ -2144,7 +2084,7 @@ def make_plan_row(r: dict, m, f: dict, fl, st: str, st_label: str, cfg, equity: 
     return {
         "종목": m.get("sym", sym), "종목명": m.get("name", sym), "시장": mk,
         "종가": r["close"], "등급": grade, "종합점수": round(score, 1),
-        "차트등급": chart_grade, "실적등급": egrade or "-", "내러티브등급": (narr or {}).get("grade") or "-",
+        "차트등급": chart_grade, "실적등급": egrade or "-",
         "등급근거": " / ".join(gwhy), "실적근거": " / ".join(ewhy),
         "실적출처": (f or {}).get("source", "") if egrade else "", "실적기준": (f or {}).get("last_end", "") if egrade else "",
         "RS등급": int(rs_val) if rs_val is not None and np.isfinite(rs_val) else None, "RS출처": r.get("rs_src", ""),
@@ -2185,8 +2125,7 @@ def make_plan_row(r: dict, m, f: dict, fl, st: str, st_label: str, cfg, equity: 
         "_yf": sym, "_entry": entry, "_cap": cap, "_capped": capped, "_widened": widened, "_q": [q1, r["q2"], r["q3"], r["q4"]],
         "_m_mult": m_mult, "_g_mult": GRADE_MULT[grade], "_p_mult": PHASE_MULT[cfg.phase], "_state": st,
         "_surge": surge, "_pinned": pinned, "_noBuy": risk == 0.0,
-        "_narr": ({k: narr.get(k) for k in ("grade", "date", "summary", "verdict", "catalysts", "risks", "rank")} if narr else None),
-        "_narr_state": narr_state, "_flags": flags[:8],
+        "_flags": flags[:8],
     }
 
 

@@ -219,6 +219,8 @@ ITEM_NAMES = {"1.01": "중요 계약 체결", "1.02": "중요 계약 해지", "1
               "5.03": "정관 변경", "5.07": "주총 결과", "7.01": "공정공시(Reg FD)", "8.01": "기타 중요 사항",
               "9.01": "재무제표·첨부"}
 SEVERE_ITEMS = {"1.03": "파산·회생 공시", "4.02": "과거 재무제표 신뢰 불가 공시", "3.01": "상장 유지 기준 미달 통지"}
+TARGET_FORMS = ("SC 14D9", "SC 14D9/A")                     # 공개매수 대상 회사의 의견서 → 피인수 확실
+MERGER_FORMS = ("425", "PREM14A", "DEFM14A", "PREM14C", "DEFM14C", "SC TO-T", "SC TO-T/A", "S-4")
 DILUTION_FORMS = ("S-1", "S-3", "424B1", "424B2", "424B3", "424B4", "424B5", "424B7", "F-1", "F-3")
 
 
@@ -251,6 +253,11 @@ def sec_filings(cik: int, cache_dir: Path, days: int = 45, today: dt.date | None
                 flags.append({"level": "severe", "date": fd.isoformat(), "text": SEVERE_ITEMS[it], "url": url})
         if form.startswith(("NT 10-", "NT 20-")):
             flags.append({"level": "severe", "date": fd.isoformat(), "text": "정기보고서 제출 지연(NT)", "url": url})
+        if form in TARGET_FORMS:
+            flags.append({"level": "severe", "date": fd.isoformat(), "text": "공개매수 대상(피인수 진행 중)", "url": url})
+        elif form in MERGER_FORMS:
+            flags.append({"level": "caution", "kind": "merger", "date": fd.isoformat(),
+                          "text": f"인수·합병 관련 공시({form}): 피인수 쪽이면 주가가 인수 조건에 묶임", "url": url})
         if form in DILUTION_FORMS or "3.02" in items:
             flags.append({"level": "caution", "date": fd.isoformat(), "text": f"주식 발행·증자 관련 공시({form})", "url": url})
     return {"filings": out[:25], "flags": flags, "last_earn": last_earn.isoformat() if last_earn else None,
@@ -356,6 +363,8 @@ def metrics_from_series(eps: dict, rev: dict, ni: dict, eq_inst: dict, today: dt
 DART = "https://opendart.fss.or.kr/api"
 REPRT = {"11013": (3, "1분기"), "11012": (6, "반기"), "11014": (9, "3분기"), "11011": (12, "사업")}
 DART_SEVERE = ("감사의견", "불성실공시", "관리종목", "상장적격성", "횡령", "배임", "회생절차", "파산", "거래정지")
+DART_TARGET = ("의견표명서",)                                        # 공개매수 대상 회사의 의견 표명
+DART_MERGER = ("공개매수", "합병결정", "주식교환", "주식이전", "영업양수도", "최대주주변경을수반하는")
 DART_DILUTE = ("유상증자결정", "전환사채권발행결정", "신주인수권부사채권발행결정", "교환사채권발행결정")
 DART_GOOD = ("단일판매ㆍ공급계약체결", "단일판매·공급계약체결", "영업(잠정)실적", "매출액또는손익구조",
              "자기주식취득결정", "무상증자결정", "신규시설투자")
@@ -507,6 +516,11 @@ def dart_filings(corp: str, cache_dir: Path, days: int = 45, today: dt.date | No
         out.append({"date": date, "form": r.get("report_nm", "").strip(), "what": "", "url": url})
         if any(k in nm for k in DART_SEVERE):
             flags.append({"level": "severe", "date": date, "text": r.get("report_nm", "").strip(), "url": url})
+        elif any(k in nm for k in DART_TARGET):
+            flags.append({"level": "severe", "date": date, "text": "공개매수 대상(피인수 진행 중): " + r.get("report_nm", "").strip(), "url": url})
+        elif any(k in nm for k in DART_MERGER):
+            flags.append({"level": "caution", "kind": "merger", "date": date,
+                          "text": f"인수·합병 관련 공시({r.get('report_nm', '').strip()}): 피인수 쪽이면 주가가 묶임", "url": url})
         elif any(k in nm for k in DART_DILUTE):
             flags.append({"level": "caution", "date": date, "text": r.get("report_nm", "").strip(), "url": url})
     return {"filings": out[:25], "flags": flags}

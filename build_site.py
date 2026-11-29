@@ -65,7 +65,7 @@ def load_cfg() -> dict:
 FACT_KEYS = ("source", "source_url", "industry", "eps_basis", "eps_g", "turnaround", "loss", "eps_accel", "eps_accel3", "eps_hist",
              "rev_g", "rev_accel", "rev_hist", "margin", "margin_yoy", "margin_up", "eps_annual_g", "roe", "last_end",
              "last_filed", "last_report", "next_earn", "stale", "annual_only", "flags", "filings")
-ROW_KEYS = ("종목", "종목명", "시장", "상태", "등급", "차트등급", "실적등급", "내러티브등급", "등급근거", "실적근거", "종합점수", "RS등급",
+ROW_KEYS = ("종목", "종목명", "시장", "상태", "등급", "차트등급", "실적등급", "등급근거", "실적근거", "종합점수", "RS등급",
             "피벗", "피벗대비%", "손절가", "손절폭%", "52주고가대비%", "1개월%", "수축(%)", "베이스(일)", "비고", "시장상태")
 
 
@@ -78,8 +78,7 @@ def factsheet(app, m: str, rows: list, limit: int = 40) -> dict:
         hit = app.fund_cache.get((m, r.get("_yf")))
         f = (hit or (None, {}))[1] or {}
         items.append({**{k: r.get(k) for k in ROW_KEYS},
-                      "earnings": {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in f.items() if k in FACT_KEYS},
-                      "narrative_state": r.get("_narr_state")})
+                      "earnings": {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in f.items() if k in FACT_KEYS}})
     st = app.scan[m]
     return {"market": m, "date": st.get("date"), "built": dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).isoformat(timespec="minutes"),
             "rule": "상태 in (매수 범위, 피벗 임박, 추격 금지) and 차트등급 in (A,B,C), 종합점수 순", "items": items}
@@ -139,7 +138,7 @@ def build(markets: list) -> int:
             if i % 50 == 0:
                 ts.console(f"  차트 {i}/{len(syms)}")
         jdump(SITE / "data" / m / "index.json", index)
-        # 사실 정리표: 질적 분석(실적·내러티브)용. 공시 원본에서 받은 숫자와 날짜만 담습니다.
+        # 사실 정리표: 공시 원본에서 받은 숫자와 날짜만 담습니다(점검·기록용).
         facts = factsheet(app, m, res["rows"])
         jdump(SITE / "data" / m / "factsheet.json", facts)
         ts.console(f"  사실 정리표: {len(facts['items'])}개 종목")
