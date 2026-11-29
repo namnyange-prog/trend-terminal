@@ -14,4 +14,4 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -q requests
-      - run: python tools/probe_crypto.py
+      - run: python tools/probe_crypto2.py
