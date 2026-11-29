@@ -31,6 +31,8 @@ VISION = "https://data.binance.vision"
 S3_LIST = "https://s3-ap-northeast-1.amazonaws.com/data.binance.vision?delimiter=/&prefix="
 STABLE = {"USDC", "FDUSD", "TUSD", "BUSD", "DAI", "USDP", "EUR", "GBP", "AEUR", "USDE", "XUSD", "USD1", "BFUSD",
           "RLUSD", "EURI", "USDS", "PYUSD", "UST", "USTC", "SUSD", "GUSD", "IDRT", "BIDR", "TRY", "BRL", "AUD", "PAXG"}
+# 다른 자산 가격을 그대로 따라가는 토큰(래핑·스테이킹 영수증·금 연동): 차트가 원자산과 같아 후보가 중복됩니다
+PEGGED = {"WBTC", "WBETH", "BETH", "BNSOL", "WETH", "STETH", "WSTETH", "CBETH", "RETH", "XAUT", "SOLVBTC", "BBTC"}
 _MEMO: dict = {}
 _LOCK = threading.Lock()
 
@@ -70,14 +72,14 @@ def _spot(path: str) -> bytes:
 
 # ─────────────────────────────── 종목 목록·시세 ───────────────────────────────
 def get_universe_crypto(cache_dir: Path | None = None) -> pd.DataFrame:
-    """바이낸스 현물 USDT 페어 중 거래 중인 것(스테이블·레버리지 토큰 제외). 이름은 코인게코에서."""
+    """바이낸스 현물 USDT 페어 중 거래 중인 것(스테이블·래핑/연동·레버리지 토큰 제외). 이름은 코인게코에서."""
     j = json.loads(_spot("/api/v3/exchangeInfo?permissions=SPOT"))
     rows = []
     for s in j.get("symbols", []):
         if s.get("quoteAsset") != "USDT" or s.get("status") != "TRADING":
             continue
         b = s["baseAsset"]
-        if b in STABLE or (len(b) > 4 and re.search(r"(UP|DOWN|BULL|BEAR)$", b)):
+        if b in STABLE or b in PEGGED or (len(b) > 4 and re.search(r"(UP|DOWN|BULL|BEAR)$", b)):
             continue
         rows.append({"sym": b, "name": b, "exch": "BINANCE", "mkt": "CRYPTO", "yf": s["symbol"], "tv": "BINANCE:" + s["symbol"]})
     df = pd.DataFrame(rows)

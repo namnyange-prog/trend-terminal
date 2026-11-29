@@ -57,7 +57,7 @@ except ImportError as _e:   # 실행 파일(run_windows.bat)이 종료 코드 3�
           "이 폴더에서 아래 명령을 실행한 뒤 다시 시작하세요:\n  python -m pip install -r requirements.txt")
     sys.exit(3)
 
-VERSION = "4.3"
+VERSION = "4.4"
 STATIC = APP_DIR / "static"
 DATA = APP_DIR / "trend_data"
 OUT = DATA / "output"
@@ -575,11 +575,12 @@ class App:
         lo = df["Low"].astype(float).fillna(c) if "Low" in df else c
         o = df["Open"].astype(float).fillna(c) if "Open" in df else c
         v = df["Volume"].astype(float).fillna(0) if "Volume" in df else c * 0
-        fr = ts.tt_frames(c, h, lo)
+        yb = ts.year_bars(market)
+        fr = ts.tt_frames(c, h, lo, yb)
         rs, rs_src = self.rs_lookup(market, meta["yf"], meta.get("sym", ""), float(fr["rs_raw"].iloc[-1]))
         r = {"close": float(c.iloc[-1]), "prev_close": float(c.iloc[-2]) if len(c) > 1 else np.nan,
              "hi52": float(fr["hi52"].iloc[-1]), "lo52": float(fr["lo52"].iloc[-1]),
-             "ret1m": float(c.iloc[-1] / c.iloc[-22] - 1) if len(c) > 22 else np.nan,
+             "ret1m": float(c.iloc[-1] / c.iloc[-(round(yb / 12) + 1)] - 1) if len(c) > round(yb / 12) + 1 else np.nan,
              "price_ok": bool(fr["price_ok"].iloc[-1]), "rs": rs, "rs_src": rs_src}
         for k, ser in fr["cond"].items():
             r[k] = bool(ser.iloc[-1])
@@ -668,7 +669,7 @@ class App:
             rl = c / b
             first = rl.dropna()
             rl = rl / first.iloc[0] * 100 if len(first) else rl   # 첫 봉 = 100으로 맞춘 RS선
-            rhi = rl.rolling(252, min_periods=120).max()
+            rhi = rl.rolling(yb, min_periods=120).max()
             rs_line = series_points(times, rl.values, 2)
             rs_ma = series_points(times, rl.rolling(50).mean().values, 2)
             nh = (rl >= rhi * 0.999) & rhi.notna()

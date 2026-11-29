@@ -90,6 +90,7 @@ aside{background:var(--bg);overflow:hidden;display:flex;flex-direction:column;mi
 .chips button{padding:3px 9px;border-radius:12px;border:1px solid var(--line2);color:var(--muted);font-size:12px}
 .chips button.on{border-color:var(--mint);color:var(--mint);background:var(--mintS)}
 .sortrow{display:flex;justify-content:space-between;align-items:center;padding:6px 10px;color:var(--dim);font-size:11px;border-bottom:1px solid var(--line)}
+.sortrow .btn.sm{margin-left:auto;margin-right:6px;padding:2px 8px;font-size:11px;min-height:0}
 .sortrow select{padding:2px 4px;font-size:11px;background:transparent;border-color:transparent;color:var(--muted)}
 .list{flex:1;overflow-y:auto;overscroll-behavior:contain}
 .row{padding:8px 10px 8px 12px;border-bottom:1px solid var(--line);cursor:pointer;position:relative}
@@ -383,6 +384,7 @@ pre.logview{grid-column:1/-1;margin:0;max-height:260px;overflow:auto;background:
       <button data-f="ab">A·B 등급</button>
     </div>
     <div class="sortrow" id="sortRow"><span id="listInfo">—</span>
+      <button class="btn sm" id="alertCopy" title="지금 보이는 목록의 피벗·돌파 거래량·손절가를 복사(증권사 가격 알림 설정용)">알림 복사</button>
       <select id="sortSel"><option value="score">종합점수순</option><option value="rs">RS순</option><option value="dist">피벗 가까운 순</option><option value="grade">등급순</option></select>
     </div>
     <div class="list" id="list"></div>
@@ -633,7 +635,8 @@ const lastVal = (arr, i) => arr && arr[i] && arr[i].value != null ? arr[i].value
 function holdSignals(d, p) {   // 파이썬 holding_signals와 같은 규칙
   const cs = d.series.candles, n = cs.length, c = cs.map((x) => x.close), h = cs.map((x) => x.high), v = d.series.volume.map((x) => x.value);
   const avg = Number(p.avg), last = c[n - 1];
-  const stop = Number(p.stop) > 0 ? Number(p.stop) : avg * (1 - 8 / 100);
+  const st0 = S.settings || {}, ms = Number((d.market === "crypto" ? st0.crypto_max_stop : st0.max_stop)) || (d.market === "crypto" ? 15 : 8);
+  const stop = Number(p.stop) > 0 ? Number(p.stop) : avg * (1 - ms / 100);   // 손절가를 안 넣으면 설정의 최대 손절폭
   const sma50 = lastVal(d.series.sma50, n - 1), sma200 = lastVal(d.series.sma200, n - 1), ema21 = lastVal(d.series.ema21, n - 1);
   const prev = n > 51 ? v.slice(n - 51, n - 1) : [];
   const avg50p = prev.length === 50 ? prev.reduce((a, b) => a + b, 0) / 50 : NaN;
@@ -901,6 +904,18 @@ function filteredRows() {
     dist: (a, b) => Math.abs(a["피벗대비%"] ?? 99) - Math.abs(b["피벗대비%"] ?? 99), grade: (a, b) => (gradeRank[a["등급"]] ?? 9) - (gradeRank[b["등급"]] ?? 9) || (b["종합점수"] || 0) - (a["종합점수"] || 0)};
   return r.sort(by[S.sort] || by.score);
 }
+function alertText() {   // 증권사·거래소 가격 알림용: 피벗(이 가격 이상), 돌파일 필요 거래량, 손절가
+  const rows = filteredRows().filter((x) => x["피벗"] && x["등급"] !== "D" && x["상태"] !== "추격 금지");
+  const fmtV = (v) => v == null ? "—" : (isCrypto() ? Number(v).toLocaleString("en-US", {maximumSignificantDigits: 4}) : Math.round(v).toLocaleString("ko-KR"));
+  const head = `[${MK_NAME[S.market]}] 피벗 알림 목록 · 기준일 ${S.scanDate || "—"} · ${rows.length}개`;
+  const lines = rows.map((x) => `${x["종목"]} ${x["종목명"] && x["종목명"] !== x["종목"] ? x["종목명"] + " " : ""}| 피벗 ${fmtPx(x["피벗"])} 이상 | 돌파 거래량 ${fmtV(x["돌파거래량"])} 이상 | 손절 ${fmtPx(x["손절가"])} | ${x["등급"]}등급 · ${x["상태"]}`);
+  return [head, ...lines].join("\n");
+}
+async function copyAlerts() {
+  const t = alertText();
+  try { await navigator.clipboard.writeText(t); toast("피벗 알림 목록을 복사했습니다"); }
+  catch (e) { const ta = document.createElement("textarea"); ta.value = t; document.body.appendChild(ta); ta.select(); try { document.execCommand("copy"); toast("피벗 알림 목록을 복사했습니다"); } catch (e2) { toast("복사하지 못했습니다"); } ta.remove(); }
+}
 function gpChip(label, g) { const k = g && g !== "-" ? g : null; return `<span class="gp">${label} <b class="lt-${k || "N"}">${k || "—"}</b></span>`; }
 function holdReason(x) {   // 피벗 근처·매수 범위인데 '매수 가능'에서 빠진 이유
   if (!(x["상태"] === "매수 범위" || x["상태"] === "피벗 임박") || (x["총수량"] || 0) > 0 && x["등급"] !== "D") return "";
@@ -964,7 +979,8 @@ async function loadResults() {
     const r = await api(`/api/results?market=${S.market}`);
     S.rows = r.rows || [];
     $("#cntScan").textContent = S.rows.length ? " " + S.rows.length : "";
-    $("#dataDate").textContent = r.date ? `기준일 ${r.date} · ${r.source}` : "스캔 기록 없음";
+    $("#dataDate").textContent = (r.date ? `기준일 ${r.date} · ${r.source}` : "스캔 기록 없음") + (r.stale ? " · ⚠ 이번 스캔 실패, 지난 결과" : "");
+    if (r.stale) toast(r.stale, 6000);
     S.scanDate = r.date || null;
     renderPills(r.states || []);
     renderList();
@@ -1377,7 +1393,7 @@ async function openConnect() {
     const S0 = SC.state || {}, sm = S0.summary || {};
     body.innerHTML = `<div class="conn"><div class="qrbox">${qrSvg(info.url)}</div><div>
       <h5>GitHub 웹앱 (PC 없이 동작)</h5>
-      <p>마지막 스캔: <b class="mint">${esc(S0.built || "—")}</b><br>${["kr", "us", "crypto"].map((m) => sm[m] ? `${MK_NAME[m]} ${esc(sm[m].date || "")} · 후보 ${sm[m].count} · ${esc(sm[m].coverage || "")}` : "").filter(Boolean).join("<br>")}</p>
+      <p>마지막 스캔: <b class="mint">${esc(S0.built || "—")}</b><br>${["kr", "us", "crypto"].map((m) => sm[m] ? `${MK_NAME[m]} ${esc(sm[m].date || "")} · 후보 ${sm[m].count} · ${esc(sm[m].coverage || "")}${sm[m].stale ? " · ⚠ 실패, 지난 결과 유지" : ""}` : "").filter(Boolean).join("<br>")}</p>
       <div class="urlbox"><input id="connUrl" readonly value="${esc(info.url)}"><button class="btn" id="copyUrl">복사</button></div>
       <p>자동 스캔: 한국 평일 16:40 · 미국 화~토 07:10 · 코인 매일 09:30(한국 시간). 계좌 금액·위험 설정·보유 종목은 <b>이 기기에만</b> 저장됩니다.</p></div></div>
       <div class="conn" style="padding-top:0"><div class="helpgrid">
@@ -1505,6 +1521,7 @@ function bind() {
   $$("#mktSeg button").forEach((b) => b.onclick = () => setMarket(b.dataset.m));
   $$("#tabs button").forEach((b) => b.onclick = () => { S.tab = b.dataset.t; if (S.tab === "pos") loadPositions().then(renderList); renderList(); if (isMobile()) setView("list"); });
   $$("#filters button").forEach((b) => { b.classList.toggle("on", b.dataset.f === S.filter); b.onclick = () => { S.filter = b.dataset.f; store.set("filter", S.filter); $$("#filters button").forEach((x) => x.classList.toggle("on", x === b)); renderList(); }; });
+  $("#alertCopy").onclick = copyAlerts;
   $("#sortSel").value = S.sort; $("#sortSel").onchange = (e) => { S.sort = e.target.value; store.set("sort", S.sort); renderList(); };
   $("#list").onclick = (e) => {
     const r = e.target.closest(".row"); if (!r || !r.dataset.sym) return;

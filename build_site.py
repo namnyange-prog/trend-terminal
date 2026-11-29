@@ -84,6 +84,29 @@ def factsheet(app, m: str, rows: list, limit: int = 40) -> dict:
             "rule": "상태 in (매수 범위, 피벗 임박, 추격 금지) and 차트등급 in (A,B,C), 종합점수 순", "items": items}
 
 
+def consistency(rows: list, mdir: Path) -> list:
+    """스캔 목록과 차트 화면이 같은 숫자를 보여주는지 확인합니다(등급·피벗·손절가·상태)."""
+    out = []
+    for r in rows:
+        fn = mdir / "c" / f"{safe_name(str(r['종목']))}.json"
+        if not fn.exists():
+            out.append(f"{r['종목']} 차트 없음")
+            continue
+        try:
+            p = json.loads(fn.read_text(encoding="utf-8")).get("plan") or {}
+        except (OSError, ValueError):
+            out.append(f"{r['종목']} 차트 읽기 실패")
+            continue
+        for a in ("등급", "상태", "피벗", "손절가", "차트등급"):
+            x, y = r.get(a), p.get(a)
+            if x is None or y is None:
+                continue
+            same = (abs(float(x) - float(y)) <= 1e-9 + 1e-6 * abs(float(x))) if isinstance(x, (int, float)) and isinstance(y, (int, float)) else str(x) == str(y)
+            if not same:
+                out.append(f"{r['종목']} {a} {x}≠{y}")
+    return out
+
+
 def build(markets: list) -> int:
     t0 = time.time()
     for d in (ta.DATA, ta.OUT, ta.CACHE, ta.LOGS):
@@ -116,6 +139,17 @@ def build(markets: list) -> int:
         res["scan_log"] = log_lines[-60:]
         res["coverage"] = cover.strip(" ·")
         res["error"] = S.get("error")
+        last_good = ta.CACHE / "last_site" / m          # 지난번 성공한 결과(캐시와 함께 보관)
+        if S.get("error") and (last_good / "results.json").exists():
+            # 스캔이 실패하면 빈 화면 대신 지난 결과를 그대로 싣고, 실패했다는 표시만 붙입니다.
+            ts.console(f"  ! {name} 스캔 실패: {S['error']} → 지난 결과를 유지합니다")
+            shutil.copytree(last_good, SITE / "data" / m, dirs_exist_ok=True)
+            old = json.loads((SITE / "data" / m / "results.json").read_text(encoding="utf-8"))
+            old["stale"] = f"이번 스캔 실패({S['error']}) — 지난 결과({old.get('date') or '?'}) 표시 중"
+            jdump(SITE / "data" / m / "results.json", old)
+            summary[m] = {"date": old.get("date"), "count": len(old.get("rows") or []), "charts": None, "chart_mb": None,
+                          "coverage": old.get("coverage"), "error": S.get("error"), "stale": old["stale"], "chart_fail": []}
+            continue
         jdump(SITE / "data" / m / "results.json", res)
         if S.get("error"):
             ts.console(f"  ! {name} 스캔 실패: {S['error']}")
@@ -147,6 +181,16 @@ def build(markets: list) -> int:
         ts.console(f"  {name}: 후보 {len(res['rows'])}개, 차트 {len(index)}개({nbytes / 1e6:.1f}MB), {res['coverage']}")
         if fails:
             ts.console(f"  차트 실패 {len(fails)}개: {'; '.join(fails[:5])}")
+        mism = consistency(res["rows"], SITE / "data" / m)
+        summary[m]["mismatch"] = mism[:20]
+        ts.console(f"  스캔·차트 일치 점검: {'이상 없음' if not mism else str(len(mism)) + '개 불일치 — ' + '; '.join(mism[:5])}")
+        if not S.get("error") and res["rows"] is not None:
+            try:
+                if last_good.exists():
+                    shutil.rmtree(last_good)
+                shutil.copytree(SITE / "data" / m, last_good)
+            except OSError as e:
+                ts.console(f"  (지난 결과 보관 실패: {e})")
     state = app.state(False)
     state.update(static=True, built=dt.datetime.now(ta.KST).strftime("%Y-%m-%d %H:%M"), summary=summary,
                  repo=os.environ.get("GITHUB_REPOSITORY", ""))

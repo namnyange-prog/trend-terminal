@@ -1333,7 +1333,7 @@ def _ma_state(c: pd.Series) -> str:
     return "조정"
 
 
-def market_state(df: pd.DataFrame, ftd_pct: float = 1.25, scale: float = 1.0) -> dict:
+def market_state(df: pd.DataFrame, ftd_pct: float = 1.25, scale: float = 1.0, year: int = 252) -> dict:
     """IBD식 시장 상태 근사.
     · 분산일: 지수가 0.2% 이상 하락 + 전일보다 거래량 증가. 25거래일이 지나거나
       지수가 그날 종가보다 5% 이상 오르면 소멸. 팔로스루 데이 이전 분산일은 세지 않음.
@@ -1362,7 +1362,7 @@ def market_state(df: pd.DataFrame, ftd_pct: float = 1.25, scale: float = 1.0) ->
         return info
     chg = np.r_[np.nan, c[1:] / c[:-1] - 1]
     is_dd = np.r_[False, (chg[1:] <= -0.002 * scale) & (vol[1:] > vol[:-1])]
-    roll_hi = cs.rolling(63, min_periods=20).max().values
+    roll_hi = cs.rolling(round(year / 4), min_periods=20).max().values
     mode, rally_low, rally_day = "up", np.nan, 0
     last_ftd = reset_t = last_recover = None
     dd_days: list = []
@@ -1409,7 +1409,8 @@ def market_state(df: pd.DataFrame, ftd_pct: float = 1.25, scale: float = 1.0) ->
 def summarize_market(idx: dict, cfg) -> dict:
     states = {}
     for key, v in idx.items():
-        s = market_state(v["df"], cfg.ftd_pct, 3.0 if getattr(cfg, "market", "") == "crypto" else 1.0)
+        mk = getattr(cfg, "market", "")
+        s = market_state(v["df"], cfg.ftd_pct, 3.0 if mk == "crypto" else 1.0, year_bars(mk))
         s["label"] = v["label"]
         states[key] = s
     return states
@@ -1420,20 +1421,30 @@ def state_rules(state: str):
 
 
 # ─────────────────────────────── 지표 계산 ───────────────────────────────
-def tt_frames(C, H, L) -> dict:
-    """트렌드 템플릿·RS 원재료. 여러 종목(DataFrame)과 한 종목(Series)에 똑같이 쓰입니다."""
+YEAR_BARS = {"us": 252, "kr": 252, "crypto": 365}     # 1년 = 봉 수(코인은 주말에도 거래)
+
+
+def year_bars(market: str) -> int:
+    return YEAR_BARS.get(market, 252)
+
+
+def tt_frames(C, H, L, year: int = 252) -> dict:
+    """트렌드 템플릿·RS 원재료. 여러 종목(DataFrame)과 한 종목(Series)에 똑같이 쓰입니다.
+    year: 1년의 봉 수(주식 252, 코인 365). 52주 고저·RS 기간·'200일선 1개월 상승'에 씁니다.
+    이동평균(50·150·200)은 차트 관례대로 봉 수 그대로."""
+    q, m1 = round(year / 4), round(year / 12)
     sma50 = C.rolling(50, min_periods=50).mean()
     sma150 = C.rolling(150, min_periods=150).mean()
     sma200 = C.rolling(200, min_periods=200).mean()
-    hi52 = H.rolling(252, min_periods=252).max()
-    lo52 = L.rolling(252, min_periods=252).min()
+    hi52 = H.rolling(year, min_periods=year).max()
+    lo52 = L.rolling(year, min_periods=year).min()
     # IBD식 RS 원점수: 최근 3개월 40%, 6·9·12개월 누적수익률 각 20%
-    rs_raw = (0.4 * (C / C.shift(63) - 1) + 0.2 * (C / C.shift(126) - 1)
-              + 0.2 * (C / C.shift(189) - 1) + 0.2 * (C / C.shift(252) - 1))
+    rs_raw = (0.4 * (C / C.shift(q) - 1) + 0.2 * (C / C.shift(2 * q) - 1)
+              + 0.2 * (C / C.shift(3 * q) - 1) + 0.2 * (C / C.shift(year) - 1))
     cond = {
         "c1": (C > sma150) & (C > sma200),
         "c2": sma150 > sma200,
-        "c3": sma200 > sma200.shift(22),
+        "c3": sma200 > sma200.shift(m1 + 1),
         "c4": (sma50 > sma150) & (sma50 > sma200),
         "c5": C > sma50,
         "c6": C >= lo52 * 1.30,
@@ -1444,12 +1455,13 @@ def tt_frames(C, H, L) -> dict:
             "rs_raw": rs_raw, "cond": cond, "price_ok": price_ok}
 
 
-def compute_cross_section(panel: dict) -> tuple:
+def compute_cross_section(panel: dict, year: int = 252) -> tuple:
     C = panel["Close"].astype(float).ffill(limit=3)
     H = panel["High"].reindex_like(C).astype(float).fillna(C)
     L = panel["Low"].reindex_like(C).astype(float).fillna(C)
     V = panel["Volume"].reindex_like(C).astype(float).fillna(0)
-    fr = tt_frames(C, H, L)
+    fr = tt_frames(C, H, L, year)
+    m1 = round(year / 12) + 1
     cond, price_ok, rs_raw = fr["cond"], fr["price_ok"], fr["rs_raw"]
     rs = (rs_raw.rank(axis=1, pct=True) * 98 + 1).round()     # 전 종목 백분위 1~99
     tt = price_ok & (rs >= 70)
@@ -1466,7 +1478,7 @@ def compute_cross_section(panel: dict) -> tuple:
         "close": C.iloc[-1], "prev_close": C.iloc[-2] if len(C) > 1 else np.nan,
         "sma50": fr["sma50"].iloc[-1], "sma150": fr["sma150"].iloc[-1], "sma200": fr["sma200"].iloc[-1],
         "hi52": fr["hi52"].iloc[-1], "lo52": fr["lo52"].iloc[-1], "rs": rs.iloc[-1], "rs_raw": rs_raw.iloc[-1],
-        "ret1m": C.iloc[-1] / C.iloc[-22] - 1 if len(C) > 22 else np.nan,
+        "ret1m": C.iloc[-1] / C.iloc[-m1] - 1 if len(C) > m1 else np.nan,
         "avgvol50": V.rolling(50).mean().iloc[-1],
         "value50": (C * V).rolling(50).mean().iloc[-1],
         **{k: v.iloc[-1] for k, v in cond.items()},
@@ -1983,13 +1995,13 @@ def exposure_cap_for(market: str, states: dict, cfg) -> float:
     return max(caps) if caps else 50.0
 
 
-def _wperf(x: pd.Series) -> float:
+def _wperf(x: pd.Series, year: int = 252) -> float:
     x = x.dropna()
-    if len(x) < 253:
+    if len(x) < year + 1:
         return np.nan
-    e = x.iloc[-1]
-    return (0.4 * (e / x.iloc[-64] - 1) + 0.2 * (e / x.iloc[-127] - 1)
-            + 0.2 * (e / x.iloc[-190] - 1) + 0.2 * (e / x.iloc[-253] - 1))
+    e, q = x.iloc[-1], round(year / 4)
+    return (0.4 * (e / x.iloc[-q - 1] - 1) + 0.2 * (e / x.iloc[-2 * q - 1] - 1)
+            + 0.2 * (e / x.iloc[-3 * q - 1] - 1) + 0.2 * (e / x.iloc[-year - 1] - 1))
 
 
 def symbol_metrics(c: pd.Series, h: pd.Series, l: pd.Series, v: pd.Series, bench, cfg):
@@ -2022,12 +2034,12 @@ def symbol_metrics(c: pd.Series, h: pd.Series, l: pd.Series, v: pd.Series, bench
         b = bench.reindex(c.index).ffill()
         rl = (c / b).dropna()
         if len(rl) >= 200:
-            hi = rl.rolling(252, min_periods=200).max().iloc[-1]
+            hi = rl.rolling(year_bars(getattr(cfg, "market", "us")), min_periods=200).max().iloc[-1]
             out["rs_line_hi"] = bool(rl.iloc[-1] >= hi * 0.999)
             out["rs_line_near"] = bool(rl.iloc[-1] >= hi * 0.97)
         if len(rl) >= 50:
             out["rs_line_above_ma"] = bool(rl.iloc[-1] > rl.rolling(50).mean().iloc[-1])
-        ws, wb = _wperf(c), _wperf(b)
+        ws, wb = _wperf(c, year_bars(getattr(cfg, "market", "us"))), _wperf(b, year_bars(getattr(cfg, "market", "us")))
         if np.isfinite(ws) and np.isfinite(wb):
             out["rs_score"] = 100 * (1 + ws) / (1 + wb)
     return out
@@ -2174,6 +2186,8 @@ def make_plan_row(r: dict, m, f: dict, fl, st: str, st_label: str, cfg, equity: 
         "거래량수축": "O" if r["q3"] else "X",
         "U/D거래량비": round(r["ud"], 2) if np.isfinite(r["ud"]) else None,
         "오늘거래량배": round(r["vol_today"], 2) if np.isfinite(r["vol_today"]) else None,
+        "돌파거래량": (round(float(r["avg50p"]) * (1 + cfg.breakout_vol / 100), 4 if market == "crypto" else 0)
+                     if np.isfinite(r.get("avg50p", np.nan)) and r.get("avg50p", 0) > 0 else None),   # 피벗 돌파일에 필요한 거래량
         "EPS성장%": None if not f or f.get("eps_g") is None else round(f["eps_g"] * 100, 0),
         "흑자전환": "O" if f and f.get("turnaround") else "",
         "EPS가속": {True: "O", False: "X"}.get(f.get("eps_accel") if f else None, ""),
@@ -2251,7 +2265,7 @@ def run_screen(uni: pd.DataFrame, panel: dict, idx: dict, fx: float, cfg,
     meta = uni.drop_duplicates("yf").set_index("yf", drop=False)
     cols = [c for c in panel["Close"].columns if c in meta.index]
     panel = {f: (panel[f][cols] if not panel[f].empty else panel[f]) for f in FIELDS}
-    last, breadth, (C, H, L, V) = compute_cross_section(panel)
+    last, breadth, (C, H, L, V) = compute_cross_section(panel, year_bars(market))
     states = summarize_market(idx, cfg)
     exposure_cap = exposure_cap_for(market, states, cfg)
 
@@ -2374,12 +2388,12 @@ def market_report(result: dict, cfg) -> str:
         if s.get("above50") is not None:
             extra.append("50일선 " + ("위" if s["above50"] else "아래"))
         if s.get("drawdown") is not None:
-            extra.append(f"63일 고점 대비 {s['drawdown'] * 100:+.1f}%")
+            extra.append(f"3개월 고점 대비 {s['drawdown'] * 100:+.1f}%")
         mult, cap = state_rules(s["state"])
         lines.append(f"  {s.get('label', key)}: {s['state']}  → 위험 계수 {mult:g}, 총 비중 상한 {cap:g}%"
                      + (f"  ({', '.join(extra)})" if extra else "") + (f" [{s['method']}]" if s.get("method") else ""))
     chg = b["tt_now"] - b["tt_20d"]
-    lines.append(f"  트렌드 템플릿 통과: {b['tt_now']:,}개 / 분석 {b['universe']:,}개 (20거래일 전 {b['tt_20d']:,}개, {chg:+,})"
+    lines.append(f"  트렌드 템플릿 통과: {b['tt_now']:,}개 / 분석 {b['universe']:,}개 ({'20일' if getattr(cfg, 'market', '') == 'crypto' else '20거래일'} 전 {b['tt_20d']:,}개, {chg:+,})"
                  + "  ← 늘면 주도주가 생기는 중, 줄면 비중 축소 신호")
     if np.isfinite(b["above200"]):
         lines.append(f"  200일선 위 종목 비율: {b['above200']:.0f}%")
