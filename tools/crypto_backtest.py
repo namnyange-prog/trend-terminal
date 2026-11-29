@@ -197,6 +197,8 @@ def indicators(df):
     d["val20"] = df["qv"].rolling(20).mean()
     d["val50"] = df["qv"].rolling(50).mean()
     d["ret63"] = c / c.shift(63) - 1
+    tr_ = pd.concat([df["h"] - df["l"], (df["h"] - c.shift()).abs(), (df["l"] - c.shift()).abs()], axis=1).max(axis=1)
+    d["atr"] = tr_.rolling(14).mean()
     tt = (c > d["sma50"]) & (d["sma50"] > d["sma150"]) & (d["sma150"] > d["sma200"]) & \
          (d["sma200"] > d["sma200"].shift(20)) & (c >= 0.75 * d["hi52"]) & (c >= 1.3 * d["lo52"])
     d["tt"] = tt
@@ -205,7 +207,10 @@ def indicators(df):
     return d
 
 
-def trades_for(sym, df, d, btc):
+DIAG = {"돌파": 0, "거래량 통과": 0, "유동성 통과": 0, "손절폭 통과": 0}
+
+
+def trades_for(sym, df, d, btc, stop_mode="base"):
     c, o, lo = df["c"].values, df["o"].values, df["l"].values
     piv, ls = d["pivot"].values, d["low_since"].values
     sma50 = d["sma50"].values
@@ -218,15 +223,23 @@ def trades_for(sym, df, d, btc):
         brk = c[t] > piv[t - 1] and c[t - 1] <= piv[t - 1]
         vol_ok = df["qv"].iat[t] >= 1.5 * d["val50"].iat[t] if not np.isnan(d["val50"].iat[t]) else False
         liq = d["val20"].iat[t] >= MIN_VALUE
+        if stop_mode == "base":
+            DIAG["돌파"] += brk
+            DIAG["거래량 통과"] += brk and vol_ok
+            DIAG["유동성 통과"] += brk and vol_ok and liq
         if not (brk and vol_ok and liq):
             t += 1
             continue
         entry = c[t] * (1 + COST)
         stop = ls[t - 1]
+        if stop_mode == "atr" and not np.isnan(d["atr"].iat[t]):
+            stop = max(stop, entry - 2.5 * d["atr"].iat[t])     # 수축 저점과 2.5×ATR 중 가까운 쪽
         risk = (entry - stop) / entry
         if not (0 < risk <= MAX_STOP):
             t += 1
             continue
+        if stop_mode == "base":
+            DIAG["손절폭 통과"] += 1
         day = idx[t]
         b = btc.loc[day] if day in btc.index else None
         feat = {"tt": bool(d["tt"].iat[t]), "rs_btc": bool(b is not None and d["ret63"].iat[t] > b["ret63"]),
@@ -402,9 +415,10 @@ def add_fundamentals(tr):
 
     def em_series(g):
         e = em_by_gecko.get(g)
-        if not e:
+        slug = (e or {}).get("protocolSlug") or (e or {}).get("protocolId")
+        if not e or not slug:
             return g, None
-        b = cached(f"em/{e['protocolSlug']}.json", lambda: (get(f"https://defillama-datasets.llama.fi/emissions/{e['protocolSlug']}", timeout=60) or type("x", (), {"content": None})).content)
+        b = cached(f"em/{slug}.json", lambda: (get(f"https://defillama-datasets.llama.fi/emissions/{slug}", timeout=60) or type("x", (), {"content": None})).content)
         if not b:
             return g, None
         try:
@@ -476,26 +490,31 @@ def main():
     btc = prices["BTCUSDT"].copy()
     bi = indicators(btc)
     btc = pd.DataFrame({"c": btc["c"], "sma50": bi["sma50"], "sma200": bi["sma200"], "ret63": bi["ret63"]})
-    alltr = []
-    with cf.ThreadPoolExecutor(4) as ex:
-        def run(item):
-            sym, df = item
-            try:
-                return trades_for(sym, df, indicators(df), btc)
-            except Exception:  # noqa: BLE001
-                return []
-        for i, tr in enumerate(ex.map(run, prices.items()), 1):
-            alltr += tr
-            if i % 200 == 0:
-                log(f"  신호 {i}/{len(prices)}")
-    log(f"돌파 거래(규칙 A): {len(alltr)}건")
+    alltr, atrtr = [], []
+    ind = {}
+    for i, (sym, df) in enumerate(prices.items(), 1):
+        try:
+            ind[sym] = indicators(df)
+            alltr += trades_for(sym, df, ind[sym], btc, "base")
+            atrtr += trades_for(sym, df, ind[sym], btc, "atr")
+        except Exception as e:  # noqa: BLE001
+            log(f"  {sym} 계산 실패 {e!r}")
+        if i % 200 == 0:
+            log(f"  신호 {i}/{len(prices)}")
+    log(f"돌파 단계별 건수: {DIAG}")
+    log(f"돌파 거래(규칙 A): 수축 저점 손절 {len(alltr)}건, ATR 손절 {len(atrtr)}건")
     A = alltr
     B = [x for x in A if x["tt"]]
     C = [x for x in B if x["rs_btc"]]
     D = [x for x in C if x["btc_up"]]
-    rules = [stats(A, "A 돌파만"), stats(B, "B +트렌드 템플릿"), stats(C, "C +비트코인 대비 강도"), stats(D, "D +비트코인 상승 추세")]
+    A2 = atrtr
+    B2 = [x for x in A2 if x["tt"]]
+    C2 = [x for x in B2 if x["rs_btc"]]
+    D2 = [x for x in C2 if x["btc_up"]]
+    rules = [stats(A, "A 돌파만"), stats(B, "B +트렌드 템플릿"), stats(C, "C +비트코인 대비 강도"), stats(D, "D +비트코인 상승 추세"),
+             stats(A2, "A' 돌파만(ATR 손절)"), stats(B2, "B' +트렌드 템플릿(ATR)"), stats(C2, "C' +비트코인 대비 강도(ATR)"), stats(D2, "D' +비트코인 상승 추세(ATR)")]
     port = {}
-    for lab, tr in (("A", A), ("B", B), ("C", C), ("D", D)):
+    for lab, tr in (("A", A), ("B", B), ("C", C), ("D", D), ("A'", A2), ("B'", B2), ("C'", C2), ("D'", D2)):
         port[lab], eq = portfolio(tr, prices)
         if lab == "D":
             eqD = eq
@@ -509,49 +528,49 @@ def main():
     # 추가 지표는 C(시장 필터 전) 기준으로 표본을 넉넉히, D도 따로
     fut = futures_symbols()
     log(f"선물(롱숏) 종목: {len(fut)}개")
-    C = add_positioning(C, fut)
-    C = add_fundamentals(C)
+    X = add_positioning(A2, fut)
+    X = add_fundamentals(X)
     chg = lambda x, k: (x.get(k + "_7", np.nan) / x.get(k + "_prev7", np.nan) - 1) if x.get(k + "_prev7") else np.nan  # noqa: E731
     nn = lambda v: v is not None and not (isinstance(v, float) and math.isnan(v))  # noqa: E731
     pos = []
-    pos += split(C, "탑트레이더 포지션 롱숏(7일 변화)", {
+    pos += split(X, "탑트레이더 포지션 롱숏(7일 변화)", {
         "자료 있음 전체": lambda x: nn(chg(x, "top_pos")),
         "상승(+5% 이상)": lambda x: nn(chg(x, "top_pos")) and chg(x, "top_pos") > 0.05,
         "보합": lambda x: nn(chg(x, "top_pos")) and -0.05 <= chg(x, "top_pos") <= 0.05,
         "하락(-5% 이하)": lambda x: nn(chg(x, "top_pos")) and chg(x, "top_pos") < -0.05})
-    pos += split(C, "전체 사용자 롱숏(7일 변화)", {
+    pos += split(X, "전체 사용자 롱숏(7일 변화)", {
         "상승(+5% 이상)": lambda x: nn(chg(x, "glob")) and chg(x, "glob") > 0.05,
         "보합": lambda x: nn(chg(x, "glob")) and -0.05 <= chg(x, "glob") <= 0.05,
         "하락(-5% 이하)": lambda x: nn(chg(x, "glob")) and chg(x, "glob") < -0.05})
-    pos += split(C, "탑트레이더 vs 일반 엇갈림", {
+    pos += split(X, "탑트레이더 vs 일반 엇갈림", {
         "탑 상승·일반 하락(가설: 좋음)": lambda x: nn(chg(x, "top_pos")) and nn(chg(x, "glob")) and chg(x, "top_pos") > 0 and chg(x, "glob") < 0,
         "탑 하락·일반 상승(가설: 나쁨)": lambda x: nn(chg(x, "top_pos")) and nn(chg(x, "glob")) and chg(x, "top_pos") < 0 and chg(x, "glob") > 0,
         "같은 방향": lambda x: nn(chg(x, "top_pos")) and nn(chg(x, "glob")) and chg(x, "top_pos") * chg(x, "glob") >= 0})
-    pos += split(C, "전체 사용자 롱숏 수준", {
+    pos += split(X, "전체 사용자 롱숏 수준", {
         "1 미만(숏 우세)": lambda x: nn(x.get("glob_7")) and x["glob_7"] < 1,
         "1~2": lambda x: nn(x.get("glob_7")) and 1 <= x["glob_7"] < 2,
         "2 이상(롱 쏠림)": lambda x: nn(x.get("glob_7")) and x["glob_7"] >= 2})
-    pos += split(C, "미결제약정(7일 변화)", {
+    pos += split(X, "미결제약정(7일 변화)", {
         "급증(+30% 이상)": lambda x: nn(chg(x, "oi")) and chg(x, "oi") > 0.3,
         "증가(0~30%)": lambda x: nn(chg(x, "oi")) and 0 <= chg(x, "oi") <= 0.3,
         "감소": lambda x: nn(chg(x, "oi")) and chg(x, "oi") < 0})
-    pos += split(C, "선물 상장 여부", {"선물 있음": lambda x: bool(x.get("fsym")), "현물만": lambda x: not x.get("fsym")})
-    pos += split(C, "30일 내 락업 해제(유통량 대비)", {
+    pos += split(X, "선물 상장 여부", {"선물 있음": lambda x: bool(x.get("fsym")), "현물만": lambda x: not x.get("fsym")})
+    pos += split(X, "30일 내 락업 해제(유통량 대비)", {
         "자료 있음 전체": lambda x: nn(x.get("unlock30")),
         "1% 미만": lambda x: nn(x.get("unlock30")) and x["unlock30"] < 0.01,
         "1~5%": lambda x: nn(x.get("unlock30")) and 0.01 <= x["unlock30"] < 0.05,
         "5% 이상": lambda x: nn(x.get("unlock30")) and x["unlock30"] >= 0.05})
-    pos += split(C, "프로토콜 30일 수익(전년 대비)", {
+    pos += split(X, "프로토콜 30일 수익(전년 대비)", {
         "자료 있음 전체": lambda x: nn(x.get("rev_yoy")),
         "+50% 이상": lambda x: nn(x.get("rev_yoy")) and x["rev_yoy"] >= 0.5,
         "0~50%": lambda x: nn(x.get("rev_yoy")) and 0 <= x["rev_yoy"] < 0.5,
         "감소": lambda x: nn(x.get("rev_yoy")) and x["rev_yoy"] < 0})
-    pos += split(C, "비트코인 추세(시장 필터)", {"상승": lambda x: x["btc_up"], "상승 아님": lambda x: not x["btc_up"]})
+    pos += split(X, "비트코인 추세(시장 필터)", {"상승": lambda x: x["btc_up"], "상승 아님": lambda x: not x["btc_up"]})
     res = {"기간": f"{TEST_FROM:%Y-%m-%d} ~ {END:%Y-%m-%d}", "종목수": len(prices), "규칙별": rules, "계좌": port,
-           "연도별(D)": yearly, "추가지표(C 기준)": pos,
+           "연도별(D)": yearly, "추가지표(A' 기준: 모든 돌파, ATR 손절)": pos, "돌파 단계별": DIAG,
            "청산이유(D)": {k: sum(1 for x in D if x["why"] == k) for k in ("손절", "50일선", "보유 중")}}
     (OUT / "result.json").write_text(json.dumps(res, ensure_ascii=False, indent=1, default=float))
-    pd.DataFrame(C).to_csv(OUT / "trades_C.csv", index=False)
+    pd.DataFrame(X).to_csv(OUT / "trades_A2.csv", index=False)
     eqD.to_csv(OUT / "equity_D.csv")
     print(json.dumps(res, ensure_ascii=False, indent=1, default=float))
     log("끝")
