@@ -548,3 +548,50 @@ def earnings_grade(f: dict, eps_min: float = 25.0, rev_min: float = 20.0):
     if f.get("stale"):
         why.append(f"최근 분기 자료가 오래됨({f.get('last_end')})")
     return score, grade, why
+
+
+# ─────────────────────────────── 연결 확인 ───────────────────────────────
+def selfcheck() -> list:
+    """원본 공시 연결이 실제로 되는지 한 번씩 요청해 보고 결과 문장 목록을 돌려줍니다(키 값은 출력하지 않음)."""
+    import requests
+    out = []
+    v = (os.environ.get("SEC_USER_AGENT") or "").strip()
+    if not v:
+        out.append("SEC: 연락처(SEC_USER_AGENT) 없음")
+    else:
+        email = v.split()[-1]
+        for ua in dict.fromkeys([sec_ua(), f"Trend Terminal {email}", f"TrendTerminal/4.2 {email}", email]):
+            try:
+                r = requests.get("https://data.sec.gov/submissions/CIK0000320193.json",
+                                 headers={"User-Agent": ua, "Accept-Encoding": "gzip, deflate"}, timeout=20)
+                out.append(f"SEC: User-Agent 형식 '{ua.replace(email, '<이메일>')}' → HTTP {r.status_code}")
+            except Exception as e:  # noqa: BLE001
+                out.append(f"SEC: 연결 실패 {type(e).__name__}")
+            time.sleep(0.3)
+    if not dart_key():
+        out.append("DART: 인증키(DART_API_KEY) 없음")
+    else:
+        try:
+            from urllib.parse import urlencode
+            r = requests.get(f"{DART}/list.json?{urlencode({'crtfc_key': dart_key(), 'page_count': 1})}", timeout=20)
+            j = r.json()
+            out.append(f"DART: 공시검색 → HTTP {r.status_code}, status {j.get('status')} {j.get('message')}")
+            r = requests.get(f"{DART}/fnlttSinglAcnt.json?{urlencode({'crtfc_key': dart_key(), 'corp_code': '00126380', 'bsns_year': 2026, 'reprt_code': '11014'})}", timeout=20)
+            j = r.json()
+            rows = j.get("list") or []
+            ex = next((x for x in rows if x.get("account_nm") == "매출액" and x.get("fs_div") == "CFS"), {})
+            out.append(f"DART: 삼성전자 2026 3분기 주요계정 → status {j.get('status')} {j.get('message')}, 항목 {len(rows)}개, "
+                       f"매출액 필드 {sorted(k for k in ex if 'amount' in k or k.endswith('_nm'))}")
+            out.append(f"DART: 매출액 값 thstrm={ex.get('thstrm_amount')} add={ex.get('thstrm_add_amount')} "
+                       f"frmtrm={ex.get('frmtrm_amount')} frmtrm_q={ex.get('frmtrm_q_amount')} frmtrm_add={ex.get('frmtrm_add_amount')}")
+            t0 = time.time()
+            r = requests.get(f"{DART}/corpCode.xml?{urlencode({'crtfc_key': dart_key()})}", timeout=60)
+            out.append(f"DART: 회사 코드 목록 → HTTP {r.status_code}, {len(r.content) / 1e6:.1f}MB, {time.time() - t0:.1f}초")
+        except Exception as e:  # noqa: BLE001
+            out.append(f"DART: 연결 실패 {type(e).__name__}: {str(e)[:100]}")
+    return out
+
+
+if __name__ == "__main__":
+    for line in selfcheck():
+        print(line)
