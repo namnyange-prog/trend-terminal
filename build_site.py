@@ -62,6 +62,29 @@ def load_cfg() -> dict:
     return {"settings": {k: v for k, v in cfg.items() if k in ta.DEFAULTS}, "watchlist": wl}
 
 
+FACT_KEYS = ("source", "source_url", "industry", "eps_basis", "eps_g", "turnaround", "loss", "eps_accel", "eps_accel3", "eps_hist",
+             "rev_g", "rev_accel", "rev_hist", "margin", "margin_yoy", "margin_up", "eps_annual_g", "roe", "last_end",
+             "last_filed", "last_report", "next_earn", "stale", "annual_only", "flags", "filings")
+ROW_KEYS = ("종목", "종목명", "시장", "상태", "등급", "차트등급", "실적등급", "내러티브등급", "등급근거", "실적근거", "종합점수", "RS등급",
+            "피벗", "피벗대비%", "손절가", "손절폭%", "52주고가대비%", "1개월%", "수축(%)", "베이스(일)", "비고", "시장상태")
+
+
+def factsheet(app, m: str, rows: list, limit: int = 40) -> dict:
+    """매수 범위·피벗 임박·추격 금지 중 차트 등급 C 이상, 종합점수 상위 limit개."""
+    pick = [r for r in rows if r.get("상태") in ("매수 범위", "피벗 임박", "추격 금지") and r.get("차트등급") in ("A", "B", "C")]
+    pick.sort(key=lambda r: -(r.get("종합점수") or 0))
+    items = []
+    for r in pick[:limit]:
+        hit = app.fund_cache.get((m, r.get("_yf")))
+        f = (hit or (None, {}))[1] or {}
+        items.append({**{k: r.get(k) for k in ROW_KEYS},
+                      "earnings": {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in f.items() if k in FACT_KEYS},
+                      "narrative_state": r.get("_narr_state")})
+    st = app.scan[m]
+    return {"market": m, "date": st.get("date"), "built": dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).isoformat(timespec="minutes"),
+            "rule": "상태 in (매수 범위, 피벗 임박, 추격 금지) and 차트등급 in (A,B,C), 종합점수 순", "items": items}
+
+
 def build(markets: list) -> int:
     t0 = time.time()
     for d in (ta.DATA, ta.OUT, ta.CACHE, ta.LOGS):
@@ -106,8 +129,7 @@ def build(markets: list) -> int:
                 d = app.build_chart(m, sym)
                 key = (m, d["meta"]["yf"])
                 f = app.fund_cache.get(key)
-                d["fund"] = None if not f else {"fund": f[1], "score": ts.fund_score(f[1], *(lambda c: (c.eps_min, c.rev_min))(ta.cfg_for(m, app.settings))),
-                                                "eps_min": ta.cfg_for(m, app.settings).eps_min, "rev_min": ta.cfg_for(m, app.settings).rev_min}
+                d["fund"] = None if not f else ts.fund_view(f[1], ta.cfg_for(m, app.settings))
                 d["holding"] = None
                 fn = safe_name(d["meta"]["sym"])
                 nbytes += jdump(SITE / "data" / m / "c" / f"{fn}.json", d)
@@ -117,6 +139,10 @@ def build(markets: list) -> int:
             if i % 50 == 0:
                 ts.console(f"  차트 {i}/{len(syms)}")
         jdump(SITE / "data" / m / "index.json", index)
+        # 사실 정리표: 질적 분석(실적·내러티브)용. 공시 원본에서 받은 숫자와 날짜만 담습니다.
+        facts = factsheet(app, m, res["rows"])
+        jdump(SITE / "data" / m / "factsheet.json", facts)
+        ts.console(f"  사실 정리표: {len(facts['items'])}개 종목")
         summary[m] = {"date": S.get("date"), "count": len(res["rows"]), "charts": len(index), "chart_mb": round(nbytes / 1e6, 1),
                       "coverage": res["coverage"], "error": S.get("error"), "chart_fail": fails[:20]}
         ts.console(f"  {name}: 후보 {len(res['rows'])}개, 차트 {len(index)}개({nbytes / 1e6:.1f}MB), {res['coverage']}")

@@ -31,6 +31,7 @@ import collections
 import datetime as dt
 import hashlib
 import io
+import json
 import logging
 import logging.handlers
 import math
@@ -1647,10 +1648,44 @@ def fetch_fundamentals(yf_sym: str) -> dict:
 
 
 def _fund_ok(f) -> bool:
-    return bool(f) and any(v not in (None, False) for v in f.values())
+    """실적 숫자(EPS·매출 성장, ROE, 흑자 전환)가 하나라도 있으면 True. 발표일만 있는 것은 자료 없음."""
+    return bool(f) and (bool(f.get("turnaround")) or any(f.get(k) is not None for k in ("eps_g", "rev_g", "roe")))
 
 
-def fetch_fundamentals_many(syms: list, fetcher=None, workers: int = 4, budget: float = 150.0) -> dict:
+def primary_ready(market: str) -> bool:
+    import primary_data as pdx
+    return bool(pdx.sec_ua()) if market == "us" else bool(pdx.dart_key())
+
+
+def fetch_fund_combined(yf_sym: str, market: str, cache_dir, use_yahoo: bool = True) -> dict:
+    """원본 공시(미국 SEC, 한국 DART 키가 있으면 DART)를 먼저 쓰고, 빈 곳과 다음 실적 발표일은 야후로 채웁니다."""
+    import primary_data as pdx
+    f: dict = {}
+    try:
+        if market == "us" and pdx.sec_ua():
+            f = pdx.sec_fundamentals(yf_sym, Path(cache_dir))
+        elif pdx.dart_key():
+            f = pdx.dart_fundamentals(yf_sym.split(".")[0], Path(cache_dir))
+    except FileNotFoundError:
+        f = {}
+    except Exception as e:  # noqa: BLE001
+        detail("원본 공시 실적 실패 %s: %r", yf_sym, e, level=logging.WARNING)
+        f = {}
+    if use_yahoo:
+        try:
+            y = fetch_fundamentals(yf_sym)
+        except Exception:  # noqa: BLE001
+            y = {}
+        if not _fund_ok(f) and _fund_ok(y):
+            keep = {k: f[k] for k in ("filings", "flags", "last_report", "industry") if k in f}
+            f = {**y, **keep, "source": "야후 파이낸스", "eps_basis": "EPS"}
+        if y.get("next_earn"):
+            f["next_earn"] = y["next_earn"]
+    return f
+
+
+def fetch_fundamentals_many(syms: list, fetcher=None, workers: int = 4, budget: float = 150.0,
+                            source: str = "야후", stop_on_streak: bool = True) -> dict:
     """여러 종목 실적을 동시에 조회합니다. 전체 시간 상한(budget초)을 넘기거나, 처음부터 계속 실패하거나,
     요청 제한으로 연속 실패하면 멈추고 받은 것까지만 돌려줍니다(멈춘 조회가 있어도 기다리지 않음)."""
     fetcher = fetcher or fetch_fundamentals
@@ -1698,10 +1733,10 @@ def fetch_fundamentals_many(syms: list, fetcher=None, workers: int = 4, budget: 
         if now - shown > 6:
             shown = now
             log(f"    실적 {done}/{len(syms)}")
-        if ok == 0 and fail >= 6:
-            why = "실적 데이터(야후)를 받지 못해 실적 조회를 건너뜁니다. 순위는 RS·셋업·신고가 근접으로만 매깁니다."
-        elif ok > 0 and streak >= 12:
-            why = "야후 실적 조회가 연속으로 실패해(요청 제한으로 보임) 여기까지만 반영합니다."
+        if ok == 0 and fail >= (6 if stop_on_streak else 40):
+            why = f"실적 데이터({source})를 받지 못해 실적 조회를 건너뜁니다. 실적 등급은 '자료 없음'으로 둡니다."
+        elif stop_on_streak and ok > 0 and streak >= 12:
+            why = f"{source} 실적 조회가 연속으로 실패해(요청 제한으로 보임) 여기까지만 반영합니다."
         elif now - t0 > budget:
             why = f"실적 조회가 {budget:.0f}초를 넘겨 {done}개까지만 반영합니다."
         if why:
@@ -1711,7 +1746,7 @@ def fetch_fundamentals_many(syms: list, fetcher=None, workers: int = 4, budget: 
     with lock:
         out = dict(results)
     if not why:
-        log(f"    실적 {len(out)}/{len(syms)} 완료 (자료 있음 {sum(_fund_ok(v) for v in out.values())}개)")
+        log(f"    실적 {len(out)}/{len(syms)} 완료 (실적 숫자 확보 {sum(_fund_ok(v) for v in out.values())}개)")
     return out
 
 
@@ -1733,6 +1768,100 @@ def fund_score(f: dict, eps_min: float, rev_min: float):
     if not parts:
         return None
     return 100.0 * sum(a for a, _ in parts) / sum(b for _, b in parts)
+
+
+def fund_view(f: dict, cfg) -> dict:
+    """화면용 실적 묶음: 원자료 + 실적 점수·등급·근거."""
+    import primary_data as pdx
+    f = f or {}
+    sc, g, why = pdx.earnings_grade(f, cfg.eps_min, cfg.rev_min)
+    if f.get("annual_only") and g is None:
+        why = ["외국 기업: 분기 실적 공시 없음(연간만)"]
+    ff = {k: (v.isoformat() if isinstance(v, (dt.date, dt.datetime)) else v) for k, v in f.items()}
+    return {"fund": ff, "score": sc, "grade": g, "why": why, "eps_min": cfg.eps_min, "rev_min": cfg.rev_min}
+
+
+# ─────────────────────────────── 내러티브(질적 분석) ───────────────────────────────
+NARR_URL = os.environ.get("TT_NARRATIVE_URL",
+                          "https://raw.githubusercontent.com/namnyange-prog/trend-terminal/main/narrative.json")
+NARR_DAYS = 30            # 분석 후 이 기간이 지나면 반영하지 않음
+_NARR = {"t": 0.0, "data": None}
+_NARR_LOCK = threading.Lock()
+
+
+def load_narrative(force: bool = False) -> dict:
+    """narrative.json(질적 분석 결과)을 읽습니다. 프로그램 폴더의 파일과 저장소 주소 중 더 최근 것을 씁니다(30분 캐시)."""
+    with _NARR_LOCK:
+        if not force and _NARR["data"] is not None and time.time() - _NARR["t"] < 1800:
+            return _NARR["data"]
+    cands = []
+    try:
+        lp = Path(__file__).resolve().parent / "narrative.json"
+        if lp.exists():
+            cands.append(json.loads(lp.read_text(encoding="utf-8")))
+    except Exception as e:  # noqa: BLE001
+        detail("narrative.json 읽기 실패: %r", e, level=logging.WARNING)
+    if NARR_URL and not os.environ.get("GITHUB_ACTIONS"):
+        try:
+            cands.append(json.loads(http_get(NARR_URL, timeout=(5, 10), retries=0)))
+        except Exception as e:  # noqa: BLE001
+            detail("내러티브 주소 읽기 실패: %r", e)
+    data = max((c for c in cands if isinstance(c, dict)), key=lambda c: str(c.get("updated", "")), default={})
+    with _NARR_LOCK:
+        _NARR.update(t=time.time(), data=data)
+    return data
+
+
+def narrative_for(market: str, sym: str, f: dict | None, today) -> tuple:
+    """(적용할 항목 또는 None, 상태 문구)."""
+    e = ((load_narrative().get(market) or {}).get(str(sym)))
+    if not e:
+        return None, "미분석"
+    try:
+        d0 = dt.date.fromisoformat(str(e.get("date"))[:10])
+    except Exception:  # noqa: BLE001
+        return None, "미분석"
+    td = today if isinstance(today, dt.date) else dt.date.today()
+    if (td - d0).days > NARR_DAYS:
+        return None, f"분석이 오래됨({d0})"
+    lr = (f or {}).get("last_report")
+    if lr and str(lr) > str(d0):
+        return None, f"분석 후 새 실적 발표({lr}): 재분석 필요"
+    if e.get("grade") not in ("A", "B", "C", "D"):
+        return None, "미분석"
+    return e, f"{d0} 분석"
+
+
+GRADE_PTS = {"A": 4, "B": 3, "C": 2, "D": 1}
+PTS_GRADE = {4: "A", 3: "B", 2: "C", 1: "D"}
+
+
+def combine_grade(chart: str, earn: str | None, narr: str | None, flags: list) -> tuple:
+    """최종 등급 = 차트 등급 ± 실적 ± 내러티브 ± 공시 위험. 차트 등급보다 한 단계 넘게 올리지 않습니다.
+    반환: (최종 등급, 근거 목록)"""
+    why = []
+    severe = [x for x in flags or [] if x.get("level") == "severe"]
+    caution = [x for x in flags or [] if x.get("level") == "caution" and x.get("dilute", True)]
+    if chart == "D":
+        return "D", ["차트 D: 기본 조건 미달"]
+    pts = GRADE_PTS[chart]
+    adj_e = {"A": 1, "B": 0, "C": -1, "D": -2}.get(earn, 0)
+    adj_n = {"A": 1, "B": 0, "C": -1}.get(narr, 0)
+    if earn:
+        why.append(f"실적 {earn}({adj_e:+d})")
+    else:
+        why.append("실적 자료 없음(±0)")
+    if narr:
+        why.append(f"내러티브 {narr}({adj_n:+d})" if narr != "D" else "내러티브 D: 제외")
+    adj_f = -1 if caution else 0
+    if caution:
+        why.append(f"증자·희석 공시(-1)")
+    if severe:
+        return "D", why + [f"중대 공시: {severe[0]['text']}"]
+    if narr == "D":
+        return "D", why
+    final = int(min(max(pts + adj_e + adj_n + adj_f, 1), min(4, pts + 1)))
+    return PTS_GRADE[final], why
 
 
 def fetch_flows_kr(code: str, days: int = 5):
@@ -1912,7 +2041,15 @@ def make_plan_row(r: dict, m, f: dict, fl, st: str, st_label: str, cfg, equity: 
     """등급·매수 시점·손절·비중을 계산해 결과 표의 한 줄을 만듭니다."""
     market = cfg.market
     mk = m.get("mkt", "")
-    fs = fund_score(f, cfg.eps_min, cfg.rev_min) if f else None
+    import primary_data as pdx
+    fs, egrade, ewhy = pdx.earnings_grade(f or {}, cfg.eps_min, cfg.rev_min)
+    if f and f.get("annual_only") and egrade is None:
+        ewhy = ["외국 기업: 분기 실적 공시 없음(연간만)"]
+    disp_sym = m.get("sym", m.get("yf", ""))
+    narr, narr_state = narrative_for(market, disp_sym, f, today)
+    flags = list((f or {}).get("flags") or [])
+    for x in flags:
+        x["dilute"] = not str(x.get("text", "")).startswith(("주식 발행·증자 관련 공시(S-3", "주식 발행·증자 관련 공시(F-3"))
     d = r["dist"]
     if d > cfg.buy_zone / 100:
         status = "추격 금지"
@@ -1931,7 +2068,8 @@ def make_plan_row(r: dict, m, f: dict, fl, st: str, st_label: str, cfg, equity: 
     stop = round_price(min(max(r["stop_nat"], cap_stop), floor_stop), market, up=False)
     q1 = not capped
     prereq = bool(r["price_ok"]) and bool(r["rs_ok"])
-    grade = grade_from(prereq, [q1, r["q2"], r["q3"], r["q4"]])
+    chart_grade = grade_from(prereq, [q1, r["q2"], r["q3"], r["q4"]])
+    grade, gwhy = combine_grade(chart_grade, egrade, narr.get("grade") if narr else None, flags)
     m_mult = state_rules(st)[0]
     notes = []
     surge = bool(cfg.max_1m_gain and cfg.max_1m_gain > 0 and r["ret1m"] > cfg.max_1m_gain / 100)
@@ -1955,7 +2093,12 @@ def make_plan_row(r: dict, m, f: dict, fl, st: str, st_label: str, cfg, equity: 
     if m_mult == 0:
         notes.append("시장 조정: 신규 매수 금지(관심목록만 유지)")
     if grade == "D":
-        notes.append("등급 D: 매수 대상 아님")
+        notes.append("등급 D: 매수 대상 아님" if chart_grade == "D" else f"최종 등급 D(차트 {chart_grade}): {gwhy[-1]}")
+    for x in flags:
+        if x.get("level") == "severe" or (x.get("level") == "caution" and x.get("dilute")):
+            notes.append(f"공시 {x['date']}: {x['text']}")
+    if f and f.get("stale"):
+        notes.append(f"실적 자료가 오래됨(최근 분기 {f.get('last_end')})")
     if capped:
         notes.append(f"마지막 수축 저점이 {cfg.max_stop:g}% 밖: 최대 손절선 적용, 수축 더 기다리기 권장")
     if widened:
@@ -1983,9 +2126,8 @@ def make_plan_row(r: dict, m, f: dict, fl, st: str, st_label: str, cfg, equity: 
     w = SCORE_WEIGHTS[market]
     rs_val = r.get("rs")
     rs_for_score = rs_val if rs_val is not None and np.isfinite(rs_val) else (85.0 if r["q4"] else 70.0 if r["rs_ok"] else 40.0)
-    sc_parts = {"rs": rs_for_score, "setup": 100 * (int(q1) + int(r["q2"]) + int(r["q3"])) / 3, "prox": r["prox"]}
-    if fs is not None:
-        sc_parts["fund"] = fs
+    sc_parts = {"rs": rs_for_score, "setup": 100 * (int(q1) + int(r["q2"]) + int(r["q3"])) / 3, "prox": r["prox"],
+                "fund": fs if fs is not None else 50.0}          # 실적 자료 없음 = 중립 50점(유리하지도 불리하지도 않게)
     score = sum(w[k] * v for k, v in sc_parts.items()) / sum(w[k] for k in sc_parts)
     if pinned:
         score *= 0.5
@@ -1994,6 +2136,9 @@ def make_plan_row(r: dict, m, f: dict, fl, st: str, st_label: str, cfg, equity: 
     return {
         "종목": m.get("sym", sym), "종목명": m.get("name", sym), "시장": mk,
         "종가": r["close"], "등급": grade, "종합점수": round(score, 1),
+        "차트등급": chart_grade, "실적등급": egrade or "-", "내러티브등급": (narr or {}).get("grade") or "-",
+        "등급근거": " / ".join(gwhy), "실적근거": " / ".join(ewhy),
+        "실적출처": (f or {}).get("source", "") if egrade else "", "실적기준": (f or {}).get("last_end", "") if egrade else "",
         "RS등급": int(rs_val) if rs_val is not None and np.isfinite(rs_val) else None, "RS출처": r.get("rs_src", ""),
         "RS선신고가": "O" if r["rs_line_hi"] else ("근접" if r["rs_line_near"] else ""),
         "52주고가대비%": round((r["close"] / r["hi52"] - 1) * 100, 1) if r.get("hi52") else None,
@@ -2032,6 +2177,8 @@ def make_plan_row(r: dict, m, f: dict, fl, st: str, st_label: str, cfg, equity: 
         "_yf": sym, "_entry": entry, "_cap": cap, "_capped": capped, "_widened": widened, "_q": [q1, r["q2"], r["q3"], r["q4"]],
         "_m_mult": m_mult, "_g_mult": GRADE_MULT[grade], "_p_mult": PHASE_MULT[cfg.phase], "_state": st,
         "_surge": surge, "_pinned": pinned, "_noBuy": risk == 0.0,
+        "_narr": ({k: narr.get(k) for k in ("grade", "date", "summary", "verdict", "catalysts", "risks", "rank")} if narr else None),
+        "_narr_state": narr_state, "_flags": flags[:8],
     }
 
 
@@ -2082,7 +2229,7 @@ def holding_signals(c: pd.Series, h: pd.Series, v: pd.Series, avg: float, stop: 
 
 # ─────────────────────────────── 메인 스크리닝 ───────────────────────────────
 def run_screen(uni: pd.DataFrame, panel: dict, idx: dict, fx: float, cfg,
-               fund_fetcher=fetch_fundamentals, flow_fetcher=fetch_flows_kr) -> dict:
+               fund_fetcher=None, flow_fetcher=fetch_flows_kr) -> dict:
     market = cfg.market
     meta = uni.drop_duplicates("yf").set_index("yf", drop=False)
     cols = [c for c in panel["Close"].columns if c in meta.index]
@@ -2119,11 +2266,28 @@ def run_screen(uni: pd.DataFrame, panel: dict, idx: dict, fx: float, cfg,
                             + w["prox"] * row["prox"])
     rows.sort(key=lambda x: x["pre_score"], reverse=True)
     funds = {}
-    if not cfg.no_fundamentals and fund_fetcher is not None and cfg.fund_limit > 0:
+    if not cfg.no_fundamentals and fund_fetcher is not None and cfg.fund_limit > 0:      # 직접 넘긴 조회 함수(시험용)
         todo = [x["yf"] for x in rows[:cfg.fund_limit]]
         log(f"  · 상위 {len(todo)}개 종목 실적 조회 중…(최대 약 2분)")
         progress(stage="실적", done=0, total=len(todo))
         funds = fetch_fundamentals_many(todo, fetcher=fund_fetcher)
+    elif not cfg.no_fundamentals:
+        import primary_data as pdx
+        top = {x["yf"] for x in rows[:max(cfg.fund_limit, 0)]}
+        primary = bool(pdx.sec_ua()) if market == "us" else bool(pdx.dart_key())
+        if not primary:
+            log("  · " + ("SEC 연락처(SEC_USER_AGENT)가 없어" if market == "us" else "DART 인증키(DART_API_KEY)가 없어")
+                + " 원본 공시 대신 야후로 상위 종목 실적만 조회합니다")
+        todo = [x["yf"] for x in rows] if primary else [x["yf"] for x in rows[:max(cfg.fund_limit, 0)]]
+        src = ("SEC 공시" if market == "us" else "DART 공시") if primary else "야후 파이낸스"
+        if todo:
+            extra = f", 상위 {len(top)}개는 야후로 발표일·빈칸 보충" if primary and top else ""
+            log(f"  · {len(todo)}개 종목 실적 조회 중({src}{extra}, 최대 약 {8 if primary else 2}분)")
+            progress(stage="실적", done=0, total=len(todo))
+            cache = Path(getattr(cfg, "cache", "screener_cache"))
+            funds = fetch_fundamentals_many(
+                todo, fetcher=lambda sym: fetch_fund_combined(sym, market, cache, use_yahoo=sym in top),
+                workers=4, budget=480.0 if primary else 150.0, source=src, stop_on_streak=not primary)
     flows = {}
     if market == "kr" and flow_fetcher is not None:
         for x in rows[:cfg.fund_limit]:

@@ -99,7 +99,7 @@ aside{background:var(--bg);overflow:hidden;display:flex;flex-direction:column;mi
 .r1{display:flex;align-items:center;gap:8px}
 .r1 .sym{font-weight:700;color:var(--white);font-size:13px;white-space:nowrap}
 .r1 .nm{color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1}
-.r2{display:flex;align-items:center;gap:8px;margin-top:4px;font-size:11.5px;color:var(--muted)}
+.r2{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;margin-top:4px;font-size:11.5px;color:var(--muted)}
 .r2 .sc{margin-left:auto;color:var(--text);font-weight:600}
 .grade{width:20px;height:20px;border-radius:5px;display:grid;place-items:center;font-weight:800;font-size:12px;color:var(--ink);flex:none}
 .gA{background:var(--gA)}.gB{background:var(--gB)}.gC{background:var(--gC)}.gD{background:var(--gD);color:var(--muted)}
@@ -190,6 +190,21 @@ aside{background:var(--bg);overflow:hidden;display:flex;flex-direction:column;mi
 .seq span.last{border-color:var(--mint);color:var(--mint)}
 .seq i{color:var(--dim);font-style:normal}
 .notes{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:6px}
+.gparts{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+.gp{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--muted);background:var(--hover);border:1px solid var(--line);border-radius:6px;padding:2px 7px}
+.gp b,.eg b{font-weight:800}.lt-A{color:var(--mint)}.lt-B{color:var(--teal)}.lt-C{color:var(--warn)}.lt-D{color:var(--down)}.lt-N{color:var(--muted)}
+.gwhy{font-size:11.5px;color:var(--muted);margin-top:8px;line-height:1.55}
+.eg{font-size:11px;color:var(--muted);white-space:nowrap}
+.r2 .verdict{font-size:10.5px;padding:1px 5px;white-space:nowrap}.eg b{font-weight:800}
+.hist{display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end}.hist span{font-size:11px;padding:1px 5px;border-radius:4px;background:var(--hover)}
+.flist{display:flex;flex-direction:column;gap:5px;margin-top:8px;font-size:12px}
+.flist a{color:var(--text);text-decoration:none;display:flex;gap:8px}.flist a:hover{color:var(--mint)}
+.flist .d{color:var(--muted);flex:none;font-variant-numeric:tabular-nums}
+.nsum{font-size:13px;line-height:1.6;color:var(--text);margin-bottom:8px}
+.nitem{font-size:12px;line-height:1.5;padding:6px 0;border-top:1px solid var(--line)}
+.nitem .d{color:var(--muted);font-variant-numeric:tabular-nums}.nitem a{color:var(--mint);text-decoration:none}
+.verdict{white-space:nowrap;font-size:11.5px;font-weight:700;padding:2px 7px;border-radius:5px;background:var(--mintS);color:var(--mint)}
+.verdict.v-watch{background:var(--warnS);color:var(--warn)}.verdict.v-out{background:var(--downS);color:#ff8fa2}
 .notes li{font-size:12.5px;padding-left:14px;position:relative;line-height:1.5;color:var(--text)}
 .notes li::before{content:"";position:absolute;left:2px;top:7px;width:5px;height:5px;border-radius:50%;background:var(--warn)}
 .sig{display:flex;gap:8px;align-items:flex-start;font-size:12.5px;padding:6px 8px;border-radius:5px;margin-bottom:5px}
@@ -371,6 +386,7 @@ pre.logview{grid-column:1/-1;margin:0;max-height:260px;overflow:auto;background:
       <button data-f="buy">매수 가능</button>
       <button data-f="near">피벗 근처</button>
       <button data-f="ab">A·B 등급</button>
+      <button data-f="pick">추린 종목</button>
     </div>
     <div class="sortrow" id="sortRow"><span id="listInfo">—</span>
       <select id="sortSel"><option value="score">종합점수순</option><option value="rs">RS순</option><option value="dist">피벗 가까운 순</option><option value="grade">등급순</option></select>
@@ -460,6 +476,11 @@ pre.logview{grid-column:1/-1;margin:0;max-height:260px;overflow:auto;background:
       <label>한국 50일 평균 거래대금(억 원)<input id="s_min_value" type="number" step="10" inputmode="decimal"></label>
       <label class="chk2"><input id="s_fundamentals" type="checkbox"> 스캔 때 실적도 조회</label>
       <div class="small-note full">차트 오른쪽의 수량·비중은 저장하는 즉시 새 설정으로 다시 계산됩니다. 스캔 결과 목록의 수량은 다음 스캔부터 반영됩니다.</div>
+      <div id="keysBox" class="full" style="display:contents">
+      <h5>원본 공시 연결 <small style="font-weight:400">(이 PC에만 저장)</small></h5>
+      <label>SEC 연락처 이메일<input id="k_sec_email" type="email" autocomplete="email" placeholder="you@example.com"><small>미국 SEC가 자동 조회에 요구하는 연락처. 미국 실적을 공시 원본으로 받습니다</small></label>
+      <label>DART 인증키<input id="k_dart_key" type="password" autocomplete="off" placeholder="40자"><small>opendart.fss.or.kr 에서 무료 발급. 한국 실적·공시를 원본으로 받습니다</small></label>
+      </div>
     </div>
     <footer><button class="btn" id="mCancel">취소</button><button class="btn primary" id="mSave">저장</button></footer>
   </div>
@@ -870,10 +891,13 @@ function filteredRows() {
   if (S.filter === "buy") r = r.filter((x) => (x["상태"] === "매수 범위" || x["상태"] === "피벗 임박") && x["등급"] !== "D" && (x["총수량"] || 0) > 0);
   if (S.filter === "near") r = r.filter((x) => x["상태"] === "매수 범위" || x["상태"] === "피벗 임박");
   if (S.filter === "ab") r = r.filter((x) => x["등급"] === "A" || x["등급"] === "B");
+  if (S.filter === "pick") return r.filter((x) => x._narr && x._narr.verdict).sort((a, b) => (a._narr.rank ?? 99) - (b._narr.rank ?? 99));
   const by = {score: (a, b) => (b["종합점수"] || 0) - (a["종합점수"] || 0), rs: (a, b) => (b["RS등급"] || 0) - (a["RS등급"] || 0),
     dist: (a, b) => Math.abs(a["피벗대비%"] ?? 99) - Math.abs(b["피벗대비%"] ?? 99), grade: (a, b) => (gradeRank[a["등급"]] ?? 9) - (gradeRank[b["등급"]] ?? 9) || (b["종합점수"] || 0) - (a["종합점수"] || 0)};
   return r.sort(by[S.sort] || by.score);
 }
+function verdictCls(v) { return v === "매수 후보" ? "" : v === "제외" ? "v-out" : "v-watch"; }
+function gpChip(label, g) { const k = g && g !== "-" ? g : null; return `<span class="gp">${label} <b class="lt-${k || "N"}">${k || "—"}</b></span>`; }
 function holdReason(x) {   // 피벗 근처·매수 범위인데 '매수 가능'에서 빠진 이유
   if (!(x["상태"] === "매수 범위" || x["상태"] === "피벗 임박") || (x["총수량"] || 0) > 0 && x["등급"] !== "D") return "";
   const n = String(x["비고"] || "");
@@ -898,12 +922,13 @@ function renderList() {
       held.forEach((x) => { const k = holdReason(x); cnt[k] = (cnt[k] || 0) + 1; });
       html = `<div class="emptylist">지금 매수 수량이 나오는 종목이 없습니다.<br>피벗 근처·매수 범위 ${held.length}개는 아래 이유로 보류됐습니다:<br><b class="mint">${Object.entries(cnt).map(([k, v]) => `${esc(k)} ${v}개`).join(" · ") || "—"}</b><br><span style="font-size:12px">시장이 '조정'이면 규칙상 신규 매수 금지입니다. '피벗 근처' 필터에서 관심목록으로 보세요.</span></div>`;
     }
+    else if (!rows.length && S.filter === "pick") html = `<div class="emptylist">아직 질적 분석(실적·내러티브)으로 추린 종목이 없습니다.<br><span style="font-size:12px">분석이 끝나면 매수 후보·관찰 종목이 순위대로 여기에 나옵니다.</span></div>`;
     else if (!rows.length) html = `<div class="emptylist">이 조건에 맞는 종목이 없습니다.</div>`;
     for (const x of rows) {
       const sym = String(x["종목"]);
       html += `<div class="row${S.sel === sym ? " sel" : ""}" data-sym="${esc(sym)}">
         <div class="r1"><span class="grade ${gradeClass(x["등급"])}">${esc(x["등급"])}</span><span class="sym">${esc(isUS() ? sym : x["종목명"])}</span><span class="nm">${esc(isUS() ? shortName(x["종목명"]) : sym)}</span></div>
-        <div class="r2"><span class="st ${stClass(x["상태"])}">${esc(x["상태"])}</span><span class="num">피벗 ${fmtPct(x["피벗대비%"])}</span><span class="num">RS ${x["RS등급"] ?? "—"}</span>${holdReason(x) ? `<span class="st st-wait" title="피벗 근처지만 지금은 매수 수량 0">보류·${esc(holdReason(x))}</span>` : ""}<span class="sc num">${x["종합점수"] != null ? Number(x["종합점수"]).toFixed(0) : "—"}</span></div></div>`;
+        <div class="r2"><span class="st ${stClass(x["상태"])}">${esc(x["상태"])}</span><span class="num">피벗 ${fmtPct(x["피벗대비%"])}</span><span class="num">RS ${x["RS등급"] ?? "—"}</span>${x["실적등급"] && x["실적등급"] !== "-" ? `<span class="eg">실적<b class="lt-${esc(x["실적등급"])}">${esc(x["실적등급"])}</b></span>` : ""}${x._narr && x._narr.verdict ? `<span class="verdict ${verdictCls(x._narr.verdict)}">${esc(x._narr.verdict === "매수 후보" ? "후보" : x._narr.verdict)}</span>` : ""}${holdReason(x) ? `<span class="st st-wait" title="피벗 근처지만 지금은 매수 수량 0">보류·${esc(holdReason(x))}</span>` : ""}<span class="sc num">${x["종합점수"] != null ? Number(x["종합점수"]).toFixed(0) : "—"}</span></div></div>`;
     }
   } else if (S.tab === "pos") {
     const P = S.positions;
@@ -1028,10 +1053,12 @@ function renderPanel(d) {
   const q = p && p._q ? p._q : [false, false, false, false];
   const qn = ["손절 적정", "VCP 형태", "거래량 수축", "RS 우수"];
   h += `<div class="card"><div class="hero"><div class="big ${gradeClass(grade)}">${esc(grade)}</div><div class="meta">
-      <div class="t1">셋업 등급 ${p ? `<span class="st ${stClass(p["상태"])}">${esc(p["상태"])}</span>` : ""}</div>
+      <div class="t1">최종 등급 ${p ? `<span class="st ${stClass(p["상태"])}">${esc(p["상태"])}</span>` : ""}</div>
       <div class="t2">종합점수 <b class="num" style="color:var(--white)">${p ? Number(p["종합점수"]).toFixed(0) : "—"}</b> · 템플릿 ${d.tt_count}/8 · RS ${d.rs.rating != null ? d.rs.rating : "근사"}</div>
       <div class="t2"><span class="dot" style="background:${stateColor(st.state)}"></span> 시장 ${esc(st.label || "—")}</div></div></div>
-    <div class="qrow">${qn.map((n, i) => `<span class="q ${q[i] ? "ok" : "ng"}">${q[i] ? "✓" : "✗"} ${n}</span>`).join("")}</div></div>`;
+    <div class="qrow">${qn.map((n, i) => `<span class="q ${q[i] ? "ok" : "ng"}">${q[i] ? "✓" : "✗"} ${n}</span>`).join("")}</div>
+    ${p ? `<div class="gparts">${gpChip("차트", p["차트등급"])}${gpChip("실적", p["실적등급"])}${gpChip("내러티브", p["내러티브등급"])}</div>
+    <div class="gwhy">최종 ${esc(grade)} = 차트 ${esc(p["차트등급"] || grade)}${p["등급근거"] ? " · " + esc(p["등급근거"]) : ""}${p._narr_state && p._narr_state !== "미분석" && !p._narr ? " · 내러티브 " + esc(p._narr_state) : ""}</div>` : ""}</div>`;
   h += `<div class="card"><h4>매수 계획 <em>계좌 ${fmtKRW(d.settings.account)}${cur === "USD" ? ` · ${fmtNum(d.fx, 1)}원/$` : ""}</em></h4>`;
   if (!p) {
     h += `<div class="nobuy">아직 베이스(스윙 고점)가 없어 피벗과 손절가를 정할 수 없습니다.</div>`;
@@ -1075,12 +1102,24 @@ function renderPanel(d) {
         ${p["오늘돌파"] ? `<span class="k">오늘</span><span class="v up">${esc(p["오늘돌파"])}</span>` : ""}
       </div></div>`;
   }
-  h += `<div class="card" id="fundCard"><h4>실적 <em>야후 파이낸스</em></h4><div class="skel"></div><div class="skel" style="width:70%"></div></div>`;
+  h += `<div class="card" id="fundCard"><h4>실적 <em>불러오는 중</em></h4><div class="skel"></div><div class="skel" style="width:70%"></div></div>`;
+  h += renderNarr(p);
   const notes = p && p["비고"] ? String(p["비고"]).split(" / ").filter(Boolean) : [];
   if (notes.length) h += `<div class="card"><h4>확인할 점</h4><ul class="notes">${notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul></div>`;
   h += renderHolding(d);
   $("#right").innerHTML = h;
   bindHolding(d);
+}
+function renderNarr(p) {
+  if (!p) return "";
+  const n = p._narr, st = p._narr_state || "미분석";
+  if (!n) return `<div class="card"><h4>내러티브 <em>${esc(st)}</em></h4><div class="muted" style="font-size:12.5px;line-height:1.6">${st === "미분석" ? "아직 질적 분석(최근 실적 발표·산업 흐름·공시)을 하지 않은 종목입니다. 분석하면 등급에 반영됩니다." : "지난 분석은 반영하지 않습니다: " + esc(st)}</div></div>`;
+  const item = (x) => `<div class="nitem"><span class="d">${esc(x.date || "")}</span> · ${esc(x.source || "")}${x.url ? ` · <a href="${esc(x.url)}" target="_blank" rel="noopener">원문</a>` : ""}<br>${esc(x.text || "")}</div>`;
+  return `<div class="card"><h4>내러티브 <em>${esc(n.date)} 분석</em></h4>
+    <div class="gparts" style="margin:0 0 8px">${gpChip("등급", n.grade)}${n.verdict ? `<span class="verdict ${verdictCls(n.verdict)}">${esc(n.verdict)}${n.rank ? " · " + n.rank + "순위" : ""}</span>` : ""}</div>
+    ${n.summary ? `<div class="nsum">${esc(n.summary)}</div>` : ""}
+    ${(n.catalysts || []).length ? `<div class="muted" style="font-size:11.5px;margin-top:6px">근거·촉매</div>${n.catalysts.map(item).join("")}` : ""}
+    ${(n.risks || []).length ? `<div class="muted" style="font-size:11.5px;margin-top:8px">위험</div>${n.risks.map(item).join("")}` : ""}</div>`;
 }
 function renderHolding(d) {
   const hd = d.holding, cur = d.currency, p = d.plan;
@@ -1134,29 +1173,44 @@ function bindHolding(d) {
   };
 }
 async function loadFund(sym, seq) {
+  const fail = (msg) => { const el = $("#fundCard"); if (el && seq === S.loadSeq) el.innerHTML = `<h4>실적 <em>자료 없음</em></h4><div class="muted" style="font-size:12.5px;line-height:1.6">${msg}</div>`; };
   try {
     const r = await api(`/api/fund?market=${S.market}&symbol=${encodeURIComponent(sym)}`);
     if (seq !== S.loadSeq) return;
     const f = r.fund || {}, el = $("#fundCard"); if (!el) return;
-    if (f.eps_g == null && f.rev_g == null && f.roe == null && !f.turnaround && !f.next_earn) {
-      el.innerHTML = `<h4>실적 <em>야후 파이낸스</em></h4><div class="muted" style="font-size:12.5px;line-height:1.6">실적 데이터를 받지 못했습니다(야후에 자료가 없거나 접속이 막힘). 순위는 RS·셋업·신고가 근접으로 계산합니다.</div>`;
-      return;
-    }
-    const g = (x) => x == null ? "—" : fmtPct(x * 100, 0);
+    const pct = (x) => x == null ? "—" : x === "turn" ? "흑자 전환" : fmtPct(x * 100, 0);
+    const cls = (x, th) => x == null ? "" : x === "turn" ? "up" : x >= th ? "up" : x < 0 ? "down" : "";
     let ne = "—", neCls = "";
     if (f.next_earn) { const days = Math.round((new Date(f.next_earn) - new Date(S.chartData.last.date)) / 864e5); ne = `${f.next_earn} (D-${days})`; if (days >= 0 && days <= 10) neCls = "down"; }
-    const good = (x, th) => x == null ? "" : x >= th ? "up" : "down";
-    el.innerHTML = `<h4>실적 <em>점수 ${r.score != null ? Math.round(r.score) : "—"}</em></h4><div class="kv">
-      <span class="k">분기 EPS 성장(전년 동기)</span><span class="v ${f.turnaround ? "up" : good(f.eps_g, r.eps_min / 100)}">${f.turnaround ? "흑자 전환" : g(f.eps_g)}</span>
-      <span class="k">EPS 가속</span><span class="v">${f.eps_accel == null ? "—" : f.eps_accel ? '<span class="up">가속</span>' : "둔화"}</span>
-      <span class="k">분기 매출 성장</span><span class="v ${good(f.rev_g, r.rev_min / 100)}">${g(f.rev_g)}</span>
-      <span class="k">ROE</span><span class="v ${good(f.roe, 0.17)}">${g(f.roe)}</span>
+    const flags = (f.flags || []).filter((x) => x.level === "severe" || x.dilute !== false);
+    const fil = (f.filings || []).slice(0, 6);
+    const filHtml = fil.length ? `<div class="muted" style="font-size:11.5px;margin-top:10px">최근 공시(45일)</div><div class="flist">${fil.map((x) => `<a href="${esc(x.url)}" target="_blank" rel="noopener"><span class="d">${esc(x.date)}</span><span>${esc(x.form)}${x.what ? " · " + esc(x.what) : ""}</span></a>`).join("")}</div>` : "";
+    if (!r.grade) {
+      el.innerHTML = `<h4>실적 <em>${esc(f.source || "자료 없음")}</em></h4><div class="muted" style="font-size:12.5px;line-height:1.6">${esc((r.why || ["실적 자료 없음"]).join(" · "))}. 실적 등급은 '자료 없음'으로 두고 순위에는 중립(50점)으로 넣습니다.</div>
+        ${f.next_earn ? `<div class="kv" style="margin-top:8px"><span class="k">다음 실적 발표</span><span class="v ${neCls}">${esc(ne)}</span></div>` : ""}${filHtml}`;
+      return;
+    }
+    const hist = (h) => (h || []).map((x) => `<span class="${cls(x.g, 0.25)}" title="${esc(x.end)}">${x.g == null ? "—" : x.g === "turn" ? "흑전" : (x.g * 100).toFixed(0) + "%"}</span>`).join("");
+    const basis = f.eps_basis || "EPS";
+    el.innerHTML = `<h4>실적 <em>${esc(f.source || "")}${f.last_end ? " · " + esc(f.last_end) + " 분기" : ""}</em></h4>
+      <div class="gparts" style="margin:0 0 10px">${gpChip("실적 등급", r.grade)}<span class="gp">점수 <b style="color:var(--white)">${Math.round(r.score)}</b></span></div>
+      <div class="kv">
+      <span class="k">분기 ${esc(basis)} 성장(전년 동기)</span><span class="v ${f.turnaround ? "up" : cls(f.eps_g, r.eps_min / 100)}">${f.turnaround ? "흑자 전환" : f.loss ? "적자" : pct(f.eps_g)}</span>
+      ${f.eps_hist ? `<span class="k">최근 분기들</span><span class="v"><span class="hist">${hist(f.eps_hist)}</span></span>` : ""}
+      <span class="k">이익 성장 가속</span><span class="v">${f.eps_accel == null ? "—" : f.eps_accel3 ? '<span class="up">3분기 연속 가속</span>' : f.eps_accel ? '<span class="up">가속</span>' : "둔화"}</span>
+      <span class="k">분기 매출 성장</span><span class="v ${cls(f.rev_g, r.rev_min / 100)}">${pct(f.rev_g)}${f.rev_accel != null ? ` · ${f.rev_accel ? '<span class="up">가속</span>' : "둔화"}` : ""}</span>
+      ${f.rev_hist ? `<span class="k">매출 최근 분기들</span><span class="v"><span class="hist">${hist(f.rev_hist)}</span></span>` : ""}
+      ${f.margin != null ? `<span class="k">순이익률(1년 전)</span><span class="v ${f.margin_up ? "up" : f.margin_up === false ? "down" : ""}">${(f.margin * 100).toFixed(1)}%${f.margin_yoy != null ? ` (${(f.margin_yoy * 100).toFixed(1)}%)` : ""}</span>` : ""}
+      ${f.eps_annual_g != null ? `<span class="k">연간 ${esc(basis)} 성장</span><span class="v ${cls(f.eps_annual_g, 0.25)}">${pct(f.eps_annual_g)}</span>` : ""}
+      <span class="k">ROE</span><span class="v ${cls(f.roe, 0.17)}">${pct(f.roe)}</span>
+      ${f.last_report ? `<span class="k">최근 실적 발표</span><span class="v">${esc(f.last_report)}</span>` : ""}
       <span class="k">다음 실적 발표</span><span class="v ${neCls}">${esc(ne)}</span></div>
       ${neCls ? '<div class="sig warn" style="margin-top:8px">실적 발표가 10일 안에 있습니다. 발표 전 신규 매수는 위험합니다.</div>' : ""}
-      <div class="small-note">기준: EPS ${r.eps_min}% · 매출 ${r.rev_min}% · ROE 17% 이상이면 초록. 한국 소형주는 비어 있을 수 있습니다.</div>`;
-  } catch (e) {
-    const el = $("#fundCard"); if (el && seq === S.loadSeq) el.innerHTML = `<h4>실적</h4><div class="muted">실적 데이터를 받지 못했습니다.</div>`;
-  }
+      ${flags.map((x) => `<div class="sig ${x.level === "severe" ? "danger" : "warn"}" style="margin-top:8px">${esc(x.date)} ${esc(x.text)}${x.url ? ` · <a href="${esc(x.url)}" target="_blank" rel="noopener" style="color:inherit">원문</a>` : ""}</div>`).join("")}
+      <div class="gwhy">${esc((r.why || []).join(" · "))}</div>
+      ${filHtml}
+      <div class="small-note">기준: 분기 ${esc(basis)} ${r.eps_min}% · 매출 ${r.rev_min}% · ROE 17% 이상이면 초록. ${f.source_url ? `<a class="mint" href="${esc(f.source_url)}" target="_blank" rel="noopener">원본 공시</a>` : ""}</div>`;
+  } catch (e) { fail("실적 데이터를 받지 못했습니다."); }
 }
 
 // ═════════════ 스캔 ═════════════
@@ -1245,9 +1299,23 @@ function openSettings() {
     for (const k of SET_KEYS) { const el = $("#s_" + k); if (el && !LOCAL_KEYS.includes(k)) { el.disabled = true; el.title = "GitHub 저장소의 config.json에서 바꿉니다"; } }
     if (!$("#staticNote")) $("#modal .body").insertAdjacentHTML("beforeend", `<div class="small-note full" id="staticNote">계좌·위험·비중 한도는 이 기기에 저장되고 바로 다시 계산됩니다. 회색 항목(손절폭·스캔 필터·시세 출처)은 <a class="mint" href="${esc(ST.config)}" target="_blank" rel="noopener">config.json</a>에서 바꾸면 다음 스캔부터 반영됩니다.</div>`);
   }
+  const kb = $("#keysBox");
+  if (kb) {
+    const k = (S.state && S.state.keys) || null;
+    kb.style.display = (!ST && k) ? "contents" : "none";
+    if (k) { $("#k_sec_email").value = k.sec_email || ""; $("#k_dart_key").value = ""; $("#k_dart_key").placeholder = k.dart_set ? "저장됨(바꿀 때만 입력)" : "40자"; }
+  }
   $("#modal").classList.remove("hidden");
 }
 async function saveSettings() {
+  const k = (S.state && S.state.keys) || null;
+  if (!ST && k) {
+    const em = $("#k_sec_email").value.trim(), dk = $("#k_dart_key").value.trim();
+    if (em !== (k.sec_email || "") || dk) {
+      try { const r = await api("/api/keys", dk ? {sec_email: em, dart_key: dk} : {sec_email: em}); S.state.keys = r.keys; }
+      catch (e) { return toast(e.message); }
+    }
+  }
   const body = {};
   for (const k of SET_KEYS) { const el = $("#s_" + k); if (!el) continue; body[k] = el.type === "checkbox" ? el.checked : el.value; }
   try {
@@ -1495,7 +1563,7 @@ async function boot() {
     return;
   }
   S.booted = true; S.bootFailed = false;
-  S.settings = st.settings; S.options = st.options; S.local = !!st.local;
+  S.settings = st.settings; S.options = st.options; S.local = !!st.local; S.state = st;
   $$("#mktSeg button").forEach((b) => b.classList.toggle("on", b.dataset.m === S.market));
   $("#phoneBtn").title = S.local ? "휴대폰에서 보기 · 앱 설치" : "홈 화면에 추가 · 기록";
   if (ST) { $("#phoneBtn span").textContent = "앱 설치·정보"; $("#mConnBtn").textContent = "앱 설치 · 스캔 정보 · 기록 보기"; $("#dataDate").title = "GitHub 자동 스캔"; }

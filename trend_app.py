@@ -57,7 +57,7 @@ except ImportError as _e:   # 실행 파일(run_windows.bat)이 종료 코드 3�
           "이 폴더에서 아래 명령을 실행한 뒤 다시 시작하세요:\n  python -m pip install -r requirements.txt")
     sys.exit(3)
 
-VERSION = ts.VERSION
+VERSION = "4.2"
 STATIC = APP_DIR / "static"
 DATA = APP_DIR / "trend_data"
 OUT = DATA / "output"
@@ -288,6 +288,42 @@ def lan_addresses() -> list:
         virtual = ip.startswith("172.") and ipaddress.ip_address(ip) in ipaddress.ip_network("172.16.0.0/12")
         return (x["kind"] != "lan", ip != primary, virtual, not ip.startswith("192.168."), ip)
     return sorted(out, key=rank)
+
+
+KEYS_PATH = DATA / "keys.json"
+
+
+def load_keys() -> dict:
+    """원본 공시 연결 정보(SEC 연락처 이메일, DART 인증키). 이 PC에만 저장. 환경변수가 있으면 그쪽이 우선."""
+    k = load_json(KEYS_PATH, {}) if KEYS_PATH.exists() else {}
+    if not isinstance(k, dict):
+        k = {}
+    if k.get("sec_email") and not os.environ.get("SEC_USER_AGENT"):
+        os.environ["SEC_USER_AGENT"] = f"TrendTerminal {k['sec_email']}"
+    if k.get("dart_key") and not os.environ.get("DART_API_KEY"):
+        os.environ["DART_API_KEY"] = k["dart_key"]
+    return k
+
+
+def save_keys(body: dict) -> dict:
+    k = load_keys()
+    email = str(body.get("sec_email", k.get("sec_email", "")) or "").strip()
+    dart = re.sub(r"[^0-9A-Za-z]", "", str(body.get("dart_key", k.get("dart_key", "")) or ""))
+    if email and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+        raise ValueError("이메일 형식이 아닙니다")
+    if dart and len(dart) != 40:
+        raise ValueError("DART 인증키는 영문·숫자 40자입니다")
+    save_json(KEYS_PATH, {"sec_email": email, "dart_key": dart})
+    os.environ.pop("SEC_USER_AGENT", None) if not email else os.environ.__setitem__("SEC_USER_AGENT", f"TrendTerminal {email}")
+    os.environ.pop("DART_API_KEY", None) if not dart else os.environ.__setitem__("DART_API_KEY", dart)
+    return keys_status()
+
+
+def keys_status() -> dict:
+    import primary_data as pdx
+    k = load_json(KEYS_PATH, {}) if KEYS_PATH.exists() else {}
+    return {"sec": bool(pdx.sec_ua()), "dart": bool(pdx.dart_key()),
+            "sec_email": (k or {}).get("sec_email", ""), "dart_set": bool((k or {}).get("dart_key"))}
 
 
 def load_access_key() -> str:
@@ -532,7 +568,14 @@ class App:
         fx = self.fx_rate() if market == "us" else 1.0
         equity = cfg.account / fx if market == "us" else cfg.account
         st, st_label = ts.stock_market_state(market, mk, states, cfg)
-        f = self.fund_cache.get((market, meta["yf"]), (None, {}))[1]
+        hit = self.fund_cache.get((market, meta["yf"]))
+        if hit is None and (ts.primary_ready(market)):
+            try:                                           # 원본 공시는 빨라서 차트를 열 때 같이 받아 등급에 반영
+                self.fund(market, q, yahoo=False, wait=8.0)
+            except Exception as e:  # noqa: BLE001
+                ts.detail("차트용 실적 조회 실패: %r", e)
+            hit = self.fund_cache.get((market, meta["yf"]))
+        f = (hit or (None, {}))[1]
         sm = ts.symbol_metrics(c, h, lo, v, bench, cfg)
         plan = None
         if sm is not None:
@@ -657,29 +700,27 @@ class App:
             "settings": {k: s[k] for k in ("account", "risk", "phase", "max_stop", "min_stop", "pyramid", "market_state")},
         }
 
-    def fund(self, market: str, q: str) -> dict:
+    def fund(self, market: str, q: str, yahoo: bool = True, wait: float = 25.0) -> dict:
         meta = self.resolve(market, q)
         key = (market, meta["yf"])
         today = dt.date.today()
         hit = self.fund_cache.get(key)
-        if hit and hit[0] == today and (hit[2] or time.time() - hit[3] < 900):
+        if hit and hit[0] == today and (hit[2] or time.time() - hit[3] < 900) and (len(hit) < 5 or hit[4] or not yahoo):
             f = hit[1]
         else:
             box: dict = {}
 
             def run():
                 try:
-                    box["f"] = ts.fetch_fundamentals(meta["yf"])
+                    box["f"] = ts.fetch_fund_combined(meta["yf"], market, CACHE, use_yahoo=yahoo)
                 except Exception as e:  # noqa: BLE001
                     ts.detail("실적 조회 실패 %s: %r", meta["yf"], e)
             th = threading.Thread(target=run, daemon=True, name="fund-api")
             th.start()
-            th.join(25)
+            th.join(wait)
             f = box.get("f") or {}
-            self.fund_cache[key] = (today, f, ts._fund_ok(f), time.time())
-        cfg = cfg_for(market, self.settings)
-        return {"fund": f, "score": ts.fund_score(f, cfg.eps_min, cfg.rev_min),
-                "eps_min": cfg.eps_min, "rev_min": cfg.rev_min}
+            self.fund_cache[key] = (today, f, ts._fund_ok(f), time.time(), yahoo)
+        return ts.fund_view(f, cfg_for(market, self.settings))
 
     # ── 스캔 ──
     def start_scan(self, market: str) -> dict:
@@ -913,7 +954,7 @@ class App:
                 "markets": {m: {"running": self.scan[m]["running"], "date": self.scan[m]["date"],
                                 "count": 0 if self.scan[m]["table"] is None else len(self.scan[m]["table"]),
                                 "source": self.scan[m]["source"]} for m in MARKETS},
-                "positions": len(self.positions),
+                "positions": len(self.positions), "keys": keys_status() if local else None,
                 "options": {"phase": list(ts.PHASE_MULT), "market_state": ["자동"] + list(ts.MARKET_RULES)}}
 
     def warm_up(self) -> None:
@@ -1183,6 +1224,10 @@ class Handler(BaseHTTPRequestHandler):
             body = self._read_body()
             if u.path == "/api/settings":
                 return self._json(APP.save_settings(body))
+            if u.path == "/api/keys":
+                if not self._is_local():
+                    return self._json({"error": "연결 정보는 이 PC에서만 바꿀 수 있습니다"}, 403)
+                return self._json({"ok": True, "keys": save_keys(body)})
             if u.path == "/api/scan":
                 return self._json(APP.start_scan(body.get("market", "us")))
             if u.path == "/api/positions":
@@ -1239,6 +1284,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     for d in (DATA, OUT, CACHE, LOGS):
         d.mkdir(parents=True, exist_ok=True)
+    load_keys()
     ts._RT["yf_cache"] = str(CACHE / "yfinance")
     ts._RT["quiet_tables"] = True          # 스캔 결과 표는 브라우저 화면에만(검은 창은 진행 상황만)
     log_path = ts.setup_runtime(LOGS)
