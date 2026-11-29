@@ -351,7 +351,7 @@ pre.logview{grid-column:1/-1;margin:0;max-height:260px;overflow:auto;background:
     <svg viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#0a0d16" stroke="rgba(255,255,255,.16)"/><path d="M5 16.5l4.2-4.2 2.6 2.4 2.7-3 1.6 1.4L19 8" stroke="#97fce4" stroke-width="2.1" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
     <b>추세추종</b><span>터미널</span>
   </div>
-  <div class="seg" id="mktSeg"><button data-m="us" class="on">미국</button><button data-m="kr">한국</button></div>
+  <div class="seg" id="mktSeg"><button data-m="us" class="on">미국</button><button data-m="kr">한국</button><button data-m="crypto">코인</button></div>
   <div class="search">
     <svg viewBox="0 0 24 24"><path d="M10 2a8 8 0 016.32 12.9l4.39 4.39-1.42 1.42-4.39-4.39A8 8 0 1110 2zm0 2a6 6 0 100 12 6 6 0 000-12z"/></svg>
     <input id="q" placeholder="종목 검색 (예: NVDA · 005930 · 삼성전자)" autocomplete="off" spellcheck="false" enterkeyhint="search">
@@ -430,7 +430,7 @@ pre.logview{grid-column:1/-1;margin:0;max-height:260px;overflow:auto;background:
   <span id="fStatus">준비</span>
   <span class="spacer"></span>
   <button id="logBtn" title="프로그램 기록(문제 확인용)">기록 보기</button>
-  <span>데이터: 한국거래소 공개 데이터·야후 파이낸스 · 투자 권유 아님</span>
+  <span>데이터: 한국거래소 공개 데이터·야후 파이낸스·SEC·DART·바이낸스 · 투자 권유 아님</span>
   <span>차트: <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView Lightweight Charts™</a> Copyright (c) 2025 TradingView, Inc.</span>
 </footer>
 
@@ -460,6 +460,8 @@ pre.logview{grid-column:1/-1;margin:0;max-height:260px;overflow:auto;background:
       <label>1종목 상한 미국(%)<input id="s_cap_us" type="number" step="0.5" inputmode="decimal"></label>
       <label>1종목 상한 코스피(%)<input id="s_cap_kospi" type="number" step="0.5" inputmode="decimal"></label>
       <label>1종목 상한 코스닥(%)<input id="s_cap_kosdaq" type="number" step="0.5" inputmode="decimal"></label>
+      <label>1종목 상한 코인(%)<input id="s_cap_crypto" type="number" step="0.5" inputmode="decimal"></label>
+      <label>코인 최대 손절폭(%)<input id="s_crypto_max_stop" type="number" step="0.5" min="3" max="40" inputmode="decimal"><small>코인은 변동이 커서 따로 둡니다</small></label>
       <label>최대 보유 종목 수<input id="s_max_positions" type="number" step="1" min="1" inputmode="numeric"></label>
       <label>총 위험 한도(%)<input id="s_max_heat" type="number" step="0.5" inputmode="decimal"><small>모든 손절이 동시에 맞을 때 손실</small></label>
       <h5>스캔</h5>
@@ -468,6 +470,7 @@ pre.logview{grid-column:1/-1;margin:0;max-height:260px;overflow:auto;background:
       <label>미국 최소 주가($)<input id="s_min_price" type="number" step="1" inputmode="decimal"></label>
       <label>미국 50일 평균 거래량(주)<input id="s_min_avg_vol" type="number" step="50000" inputmode="numeric"></label>
       <label>한국 50일 평균 거래대금(억 원)<input id="s_min_value" type="number" step="10" inputmode="decimal"></label>
+      <label>코인 50일 평균 거래대금(백만 달러)<input id="s_crypto_min_value" type="number" step="0.5" inputmode="decimal"></label>
       <label class="chk2"><input id="s_fundamentals" type="checkbox"> 스캔 때 실적도 조회</label>
       <div class="small-note full">차트 오른쪽의 수량·비중은 저장하는 즉시 새 설정으로 다시 계산됩니다. 스캔 결과 목록의 수량은 다음 스캔부터 반영됩니다.</div>
       <div id="keysBox" class="full" style="display:contents">
@@ -536,7 +539,7 @@ const keyGet = () => SESSION_KEY || store.get("key", null);
   try {
     const u = new URL(location.href); const k = u.searchParams.get("key"); const m = u.searchParams.get("m");
     if (k) { SESSION_KEY = k.toUpperCase(); store.set("key", SESSION_KEY); u.searchParams.delete("key"); }
-    if (m === "us" || m === "kr") { S.market = m; u.searchParams.delete("m"); }
+    if (m === "us" || m === "kr" || m === "crypto") { S.market = m; u.searchParams.delete("m"); }
     if (k || m) history.replaceState(null, "", u.pathname + (u.search || "") + u.hash);
   } catch (e) {}
 })();
@@ -557,7 +560,7 @@ const ST = window.TT_STATIC || null;
 const SC = {state: null, res: {}, idx: {}, charts: new Map()};
 const GRADE_MULT = {A: 1, B: 0.75, C: 0.5, D: 0}, PHASE_MULT = {"확장": 1.25, "보통": 1, "방어": 0.5, "회복": 0.25};
 const MARKET_RULES = {"상승 확인": [1, 100], "상승 시도(FTD 후)": [0.5, 50], "압력 받는 상승": [0.5, 50], "조정": [0, 0]};
-const LOCAL_KEYS = ["account", "fx", "risk", "phase", "market_state", "pyramid", "cap_us", "cap_kospi", "cap_kosdaq", "max_positions", "max_heat"];
+const LOCAL_KEYS = ["account", "fx", "risk", "phase", "market_state", "pyramid", "cap_us", "cap_kospi", "cap_kosdaq", "cap_crypto", "max_positions", "max_heat"];
 async function sget(rel) {
   let r;
   try { r = await fetch("data/" + rel, {cache: "no-cache"}); }
@@ -569,8 +572,12 @@ async function sget(rel) {
 function sSettings() { return Object.assign({}, (SC.state && SC.state.settings) || {}, store.get("s_settings", {})); }
 function pyRound(x) { const f = Math.floor(x), d = x - f; if (Math.abs(d - 0.5) < 1e-9) return f % 2 === 0 ? f : f + 1; return Math.round(x); }
 function krxTick(p) { for (const [lim, t] of [[2000, 1], [5000, 5], [20000, 10], [50000, 50], [200000, 100], [500000, 500]]) if (p < lim) return t; return 1000; }
+function cTick(p) { return !(p > 0) ? 1e-8 : Math.pow(10, Math.floor(Math.log10(p)) - 4); }
+function cDigits(p) { return Math.max(0, -Math.floor(Math.log10(cTick(p)) + 1e-9)); }
+function qtyStep(p) { return !(p > 0) ? 1 : Math.pow(10, Math.floor(Math.log10(1 / p))); }
 function roundPrice(p, mk, up) {
   if (p == null || !isFinite(p)) return NaN;
+  if (mk === "crypto") { const t = cTick(p); let q = p / t; q = up ? Math.ceil(q - 1e-9) : Math.floor(q + 1e-9); return Number((q * t).toFixed(cDigits(p) + 1)); }
   const tick = mk === "us" ? 0.01 : krxTick(p); let q = p / tick; q = up ? Math.ceil(q - 1e-9) : Math.floor(q + 1e-9);
   const v = q * tick; return mk === "us" ? Math.round(v * 100) / 100 : v;
 }
@@ -582,9 +589,11 @@ function sizePos(entry, stop, equity, riskPct, capPct, mk, pyramid) {
   const avg = steps.reduce((a, [w], i) => a + w * prices[i], 0); out.avg = avg;
   const per = avg - stop;
   if (riskPct <= 0 || per <= 0) { out.tranches = prices.map((x) => [0, x]); return out; }
-  const n = Math.max(Math.min(Math.floor(equity * riskPct / 100 / per), Math.floor(equity * capPct / 100 / avg)), 0);
+  const unit = mk === "crypto" ? qtyStep(avg) : 1;
+  let n = Math.max(Math.min(Math.floor(equity * riskPct / 100 / per / unit), Math.floor(equity * capPct / 100 / avg / unit)), 0);
   let counts = [n];
   if (pyramid && n > 0) { const n1 = pyRound(n * 0.5), n2 = pyRound(n * 0.3); counts = [n1, n2, n - n1 - n2]; }
+  if (unit !== 1) { const dg = Math.max(0, -Math.floor(Math.log10(unit))); counts = counts.map((c) => Number((c * unit).toFixed(dg))); n = Number((n * unit).toFixed(dg)); }
   out.tranches = counts.map((c, i) => [c, prices[i]]);
   const cost = out.tranches.reduce((a, [c, x]) => a + c * x, 0);
   Object.assign(out, {shares: n, value: cost, weight: cost / equity * 100, risk_act: out.tranches.reduce((a, [c, x]) => a + c * (x - stop), 0) / equity * 100});
@@ -597,13 +606,13 @@ function replan(p, mk, s, fx) {   // 수량·비중을 이 기기의 계좌 설�
   const g = GRADE_MULT[p["등급"]] ?? 0, ph = PHASE_MULT[s.phase] ?? 1;
   let risk = Math.min(s.risk * m * g * ph, 2.5);
   if (p["상태"] === "추격 금지" || p._pinned || p._surge) risk = 0;
-  const cap = mk === "us" ? s.cap_us : (p["시장"] === "KOSPI" ? s.cap_kospi : s.cap_kosdaq);
-  const equity = mk === "us" ? s.account / fx : s.account;
+  const cap = mk === "us" ? s.cap_us : mk === "crypto" ? (s.cap_crypto ?? 10) : (p["시장"] === "KOSPI" ? s.cap_kospi : s.cap_kosdaq);
+  const equity = mk !== "kr" ? s.account / fx : s.account;
   const pos = sizePos(p._entry, p["손절가"], equity, risk, cap, mk, s.pyramid !== false);
   const tr = pos.tranches.concat([[0, null], [0, null], [0, null]]).slice(0, 3);
   Object.assign(q, {"위험%": Math.round(risk * 100) / 100, "총수량": pos.shares,
     "1차수량": tr[0][0], "1차가격": tr[0][1], "2차수량": tr[1][0], "2차가격": tr[1][1], "3차수량": tr[2][0], "3차가격": tr[2][1],
-    "평균단가": isFinite(pos.avg) ? Math.round(pos.avg * 100) / 100 : null, "투자금(현지)": Math.round(pos.value * 100) / 100,
+    "평균단가": isFinite(pos.avg) ? (mk === "crypto" ? roundPrice(pos.avg, mk, true) : Math.round(pos.avg * 100) / 100) : null, "투자금(현지)": Math.round(pos.value * 100) / 100,
     "투자금(원)": Math.round(pos.value * fx), "비중%": Math.round(pos.weight * 10) / 10, "실제위험%": Math.round(pos.risk_act * 100) / 100,
     "최대손실(원)": Math.round(pos.risk_act / 100 * equity * fx), _m_mult: m, _g_mult: g, _p_mult: ph, _cap: cap, _noBuy: risk === 0});
   return q;
@@ -665,14 +674,14 @@ async function sChart(m, q) {
 }
 async function sFx() { try { return (await sResults("us")).fx || 1400; } catch (e) { return 1400; } }
 async function staticApi(path, body) {
-  const u = new URL(path, location.href), q = Object.fromEntries(u.searchParams), m = q.market === "kr" ? "kr" : "us", ep = u.pathname.replace(/^.*\/api\//, "");
+  const u = new URL(path, location.href), q = Object.fromEntries(u.searchParams), m = q.market === "kr" || q.market === "crypto" ? q.market : "us", ep = u.pathname.replace(/^.*\/api\//, "");
   if (!SC.state) SC.state = await sget("state.json");
   const s = sSettings();
   if (ep === "ping") return {auth: true};
   if (ep === "activity") return {msg: ""};
   if (ep === "state" && !body) return Object.assign({}, SC.state, {settings: s, local: false, scanning: null});
   if (ep === "results") {
-    const r = await sResults(m); const fx = m === "us" ? (Number(s.fx) || r.fx || 1400) : 1;
+    const r = await sResults(m); const fx = m !== "kr" ? (Number(s.fx) || r.fx || 1400) : 1;
     const rows = r.rows.map((x) => replan(x, m, s, fx));
     const cap = s.market_state && s.market_state !== "자동" ? (MARKET_RULES[s.market_state] || [0, 50])[1] : (r.exposure_cap ?? 50);
     allocate(rows, cap, s);
@@ -681,8 +690,8 @@ async function staticApi(path, body) {
   if (ep === "search") { const u2 = String(q.q || "").toUpperCase(); return (await sIndex(m)).filter((x) => String(x.sym).toUpperCase().startsWith(u2) || String(x.name || "").toUpperCase().includes(u2)).slice(0, 12); }
   if (ep === "chart") {
     const d0 = await sChart(m, q.symbol); const d = Object.assign({}, d0);
-    const fx = m === "us" ? (Number(s.fx) || d0.fx || 1400) : 1;
-    d.plan = replan(d0.plan, m, s, fx); d.fx = fx; d.equity = m === "us" ? s.account / fx : s.account;
+    const fx = m !== "kr" ? (Number(s.fx) || d0.fx || 1400) : 1;
+    d.plan = replan(d0.plan, m, s, fx); d.fx = fx; d.equity = m !== "kr" ? s.account / fx : s.account;
     d.settings = Object.assign({}, d0.settings, {account: s.account, risk: s.risk, phase: s.phase, pyramid: s.pyramid, market_state: s.market_state});
     const pos = store.get("s_positions", []).find((x) => x.market === m && String(x.symbol) === String(d0.meta.sym));
     d.holding = pos ? Object.assign({}, pos, holdSignals(d0, pos)) : null;
@@ -695,7 +704,7 @@ async function staticApi(path, body) {
       const it = Object.assign({}, p);
       try {
         const d0 = await sChart(p.market, p.symbol); Object.assign(it, holdSignals(d0, p));
-        const f = p.market === "us" ? fx : 1, acct = s.account || 1;
+        const f = p.market !== "kr" ? fx : 1, acct = s.account || 1;
         it.weight = (p.shares || 0) * it.last * f / acct * 100; it.risk_pct = (p.shares || 0) * Math.max(0, p.avg - it.stop) * f / acct * 100;
         tw += it.weight; tr += it.risk_pct;
       } catch (e) { it.error = "오늘 자료에 없는 종목입니다(관심 종목에 넣으면 다음 스캔부터 신호 계산)"; }
@@ -748,13 +757,16 @@ function toast(msg, ms = 2800) {
   const t = $("#toast"); t.textContent = msg; t.classList.remove("hidden");
   clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.add("hidden"), ms);
 }
-const isUS = () => S.market === "us";
+const isUS = () => S.market !== "kr";            // 미국·코인: 심볼 먼저, 달러 표시
+const isCrypto = () => S.market === "crypto";
 function fmtPx(v, cur) {
   if (v == null || isNaN(v)) return "—";
-  return (cur || (isUS() ? "USD" : "KRW")) === "USD"
-    ? "$" + Number(v).toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2})
-    : Math.round(v).toLocaleString("ko-KR") + "원";
+  if ((cur || (isUS() ? "USD" : "KRW")) !== "USD") return Math.round(v).toLocaleString("ko-KR") + "원";
+  const d = isCrypto() ? Math.max(2, cDigits(Math.abs(v))) : 2;
+  return "$" + Number(v).toLocaleString("en-US", {minimumFractionDigits: isCrypto() ? Math.min(2, d) : 2, maximumFractionDigits: d});
 }
+const fmtQty = (v) => (v == null || isNaN(v)) ? "—" : isCrypto() ? Number(v).toLocaleString("en-US", {maximumFractionDigits: 8}) : fmtNum(v);
+const qtyUnit = () => isCrypto() ? "개" : "주";
 const fmtKRW = (v) => (v == null || isNaN(v)) ? "—" : "₩" + Math.round(v).toLocaleString("ko-KR");
 const fmtPct = (v, d = 1) => { if (v == null || isNaN(v)) return "—"; const t = Number(v).toFixed(d); return (Number(t) === 0 ? Number(0).toFixed(d) : (v > 0 ? "+" : "") + t) + "%"; };
 const fmtNum = (v, d = 0) => (v == null || isNaN(v)) ? "—" : Number(v).toLocaleString("ko-KR", {maximumFractionDigits: d, minimumFractionDigits: d});
@@ -919,7 +931,7 @@ function renderList() {
       const sym = String(x["종목"]);
       html += `<div class="row${S.sel === sym ? " sel" : ""}" data-sym="${esc(sym)}">
         <div class="r1"><span class="grade ${gradeClass(x["등급"])}">${esc(x["등급"])}</span><span class="sym">${esc(isUS() ? sym : x["종목명"])}</span><span class="nm">${esc(isUS() ? shortName(x["종목명"]) : sym)}</span></div>
-        <div class="r2"><span class="st ${stClass(x["상태"])}">${esc(x["상태"])}</span><span class="num">피벗 ${fmtPct(x["피벗대비%"])}</span><span class="num">RS ${x["RS등급"] ?? "—"}</span>${x["실적등급"] && x["실적등급"] !== "-" ? `<span class="eg">실적<b class="lt-${esc(x["실적등급"])}">${esc(x["실적등급"])}</b></span>` : ""}${holdReason(x) ? `<span class="st st-wait" title="피벗 근처지만 지금은 매수 수량 0">보류·${esc(holdReason(x))}</span>` : ""}<span class="sc num">${x["종합점수"] != null ? Number(x["종합점수"]).toFixed(0) : "—"}</span></div></div>`;
+        <div class="r2"><span class="st ${stClass(x["상태"])}">${esc(x["상태"])}</span><span class="num">피벗 ${fmtPct(x["피벗대비%"])}</span><span class="num">RS ${x["RS등급"] ?? "—"}</span>${x["실적등급"] && x["실적등급"] !== "-" ? `<span class="eg">${isCrypto() ? "지표" : "실적"}<b class="lt-${esc(x["실적등급"])}">${esc(x["실적등급"])}</b></span>` : ""}${holdReason(x) ? `<span class="st st-wait" title="피벗 근처지만 지금은 매수 수량 0">보류·${esc(holdReason(x))}</span>` : ""}<span class="sc num">${x["종합점수"] != null ? Number(x["종합점수"]).toFixed(0) : "—"}</span></div></div>`;
     }
   } else if (S.tab === "pos") {
     const P = S.positions;
@@ -1020,7 +1032,7 @@ function renderHeader(d) {
   $("#hSym").textContent = isUS() ? d.meta.sym : (d.meta.name || d.meta.sym);
   $("#hName").textContent = isUS() ? shortName(d.meta.name || "") : d.meta.sym;
   const tag = d.meta.mkt && d.meta.mkt !== "US" ? d.meta.mkt : (d.meta.tv || "").split(":")[0];
-  $("#hTag").textContent = (tag || (isUS() ? "US" : "KRX")) + " · 일봉"; $("#hTag").classList.remove("hidden");
+  $("#hTag").textContent = (isCrypto() ? "BINANCE" : tag || (isUS() ? "US" : "KRX")) + " · 일봉"; $("#hTag").classList.remove("hidden");
   $("#hPrice").textContent = fmtPx(d.last.close, d.currency);
   const ch = d.last.change != null ? d.last.change * 100 : null;
   $("#hChg").innerHTML = `<span class="${ch >= 0 ? "up" : "down"}">${fmtPct(ch, 2)}</span>`;
@@ -1031,7 +1043,7 @@ function renderMbar(d) {
   const g = p["등급"];
   el.innerHTML = `<span class="grade ${gradeClass(g)}">${esc(g)}</span><div class="mb-main">
     <div class="mb-1"><span class="st ${stClass(p["상태"])}">${esc(p["상태"])}</span><span class="num">피벗 ${fmtPx(p["피벗"], d.currency)}</span><span class="num down">손절 ${fmtPx(p["손절가"], d.currency)}</span></div>
-    <div class="mb-2 num">${p["총수량"] > 0 ? `${fmtNum(p["총수량"])}주 · 비중 ${Number(p["비중%"]).toFixed(1)}% · 위험 ${Number(p["실제위험%"]).toFixed(2)}%` : "지금은 매수하지 않음"} · 템플릿 ${d.tt_count}/8 · RS ${d.rs.rating ?? "근사"}</div></div><span class="mb-go">분석 ›</span>`;
+    <div class="mb-2 num">${p["총수량"] > 0 ? `${fmtQty(p["총수량"])}${qtyUnit()} · 비중 ${Number(p["비중%"]).toFixed(1)}% · 위험 ${Number(p["실제위험%"]).toFixed(2)}%` : "지금은 매수하지 않음"} · 템플릿 ${d.tt_count}/8 · RS ${d.rs.rating ?? "근사"}</div></div><span class="mb-go">분석 ›</span>`;
   el.classList.remove("hidden");
 }
 
@@ -1048,7 +1060,7 @@ function renderPanel(d) {
       <div class="t2">종합점수 <b class="num" style="color:var(--white)">${p ? Number(p["종합점수"]).toFixed(0) : "—"}</b> · 템플릿 ${d.tt_count}/8 · RS ${d.rs.rating != null ? d.rs.rating : "근사"}</div>
       <div class="t2"><span class="dot" style="background:${stateColor(st.state)}"></span> 시장 ${esc(st.label || "—")}</div></div></div>
     <div class="qrow">${qn.map((n, i) => `<span class="q ${q[i] ? "ok" : "ng"}">${q[i] ? "✓" : "✗"} ${n}</span>`).join("")}</div>
-    ${p ? `<div class="gparts">${gpChip("차트", p["차트등급"])}${gpChip("실적", p["실적등급"])}</div>
+    ${p ? `<div class="gparts">${gpChip("차트", p["차트등급"])}${gpChip(isCrypto() ? "코인 지표" : "실적", p["실적등급"])}</div>
     <div class="gwhy">최종 ${esc(grade)} = 차트 ${esc(p["차트등급"] || grade)}${p["등급근거"] ? " · " + esc(p["등급근거"]) : ""}</div>` : ""}</div>`;
   h += `<div class="card"><h4>매수 계획 <em>계좌 ${fmtKRW(d.settings.account)}${cur === "USD" ? ` · ${fmtNum(d.fx, 1)}원/$` : ""}</em></h4>`;
   if (!p) {
@@ -1061,10 +1073,10 @@ function renderPanel(d) {
       h += `<div class="nobuy">지금은 매수하지 않습니다 · ${esc(why)}</div>`;
     }
     const w = p["비중%"] || 0, cap = p._cap || 25;
-    h += `<div class="plan-main"><span class="sh num">${fmtNum(p["총수량"])}주</span><span class="w num">비중 ${Number(w).toFixed(1)}%</span><span class="muted num">상한 ${cap}%</span></div>
+    h += `<div class="plan-main"><span class="sh num">${fmtQty(p["총수량"])}${qtyUnit()}</span><span class="w num">비중 ${Number(w).toFixed(1)}%</span><span class="muted num">상한 ${cap}%</span></div>
       <div class="meter"><i style="width:${Math.min(100, w / cap * 100)}%"></i></div>
       <table class="tr"><tr><th>분할</th><th>수량</th><th>매수가</th></tr>
-      ${[1, 2, 3].map((k) => p[k + "차수량"] != null && p[k + "차가격"] != null ? `<tr><td>${k}차 ${["피벗", "+2.5%", "+5%"][k - 1]}</td><td>${fmtNum(p[k + "차수량"])}주</td><td>${fmtPx(p[k + "차가격"], cur)}</td></tr>` : "").join("")}
+      ${[1, 2, 3].map((k) => p[k + "차수량"] != null && p[k + "차가격"] != null ? `<tr><td>${k}차 ${["피벗", "+2.5%", "+5%"][k - 1]}</td><td>${fmtQty(p[k + "차수량"])}${qtyUnit()}</td><td>${fmtPx(p[k + "차가격"], cur)}</td></tr>` : "").join("")}
       </table>
       <div class="kv">
         <span class="k">손절가</span><span class="v"><b>${fmtPx(p["손절가"], cur)}</b> <span class="down">(-${Number(p["손절폭%"]).toFixed(1)}%)</span></span>
@@ -1093,12 +1105,45 @@ function renderPanel(d) {
         ${p["오늘돌파"] ? `<span class="k">오늘</span><span class="v up">${esc(p["오늘돌파"])}</span>` : ""}
       </div></div>`;
   }
-  h += `<div class="card" id="fundCard"><h4>실적 <em>불러오는 중</em></h4><div class="skel"></div><div class="skel" style="width:70%"></div></div>`;
+  h += `<div class="card" id="fundCard"><h4>${isCrypto() ? "코인 지표" : "실적"} <em>불러오는 중</em></h4><div class="skel"></div><div class="skel" style="width:70%"></div></div>`;
   const notes = p && p["비고"] ? String(p["비고"]).split(" / ").filter(Boolean) : [];
   if (notes.length) h += `<div class="card"><h4>확인할 점</h4><ul class="notes">${notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul></div>`;
   h += renderHolding(d);
   $("#right").innerHTML = h;
   bindHolding(d);
+}
+function renderCryptoFund(r, f) {
+  const pct = (x, d = 1) => x == null || !isFinite(x) ? "—" : (x * 100).toFixed(d) + "%";
+  const chg = (x) => x == null || !isFinite(x) ? "" : ` <span class="${x > 0 ? "up" : x < 0 ? "down" : ""}">(${x > 0 ? "+" : ""}${(x * 100).toFixed(1)}%)</span>`;
+  const usd = (x) => x == null || !isFinite(x) ? "—" : "$" + (x >= 1e9 ? (x / 1e9).toFixed(2) + "B" : x >= 1e6 ? (x / 1e6).toFixed(1) + "M" : x >= 1e3 ? (x / 1e3).toFixed(0) + "K" : x.toFixed(0));
+  const u = f.unlock, rv = f.revenue, ps = f.pos, fl = r.flags || [];
+  const head = `<h4>코인 지표 <em>${ps && ps.asof ? "롱숏 " + esc(ps.asof) + " 기준" : "공개 데이터"}</em></h4>
+    <div class="gparts" style="margin:0 0 10px">${gpChip("코인 지표 등급", r.grade)}${r.score != null ? `<span class="gp">점수 <b style="color:var(--white)">${Math.round(r.score)}</b></span>` : ""}</div>`;
+  let kv = "";
+  kv += `<span class="k">시가총액 순위</span><span class="v">${f.rank ? f.rank + "위 · " + usd(f.mcap) : "—"}</span>`;
+  kv += `<span class="k">유통 비율(유통 ÷ 최대 공급)</span><span class="v ${f.circ_ratio >= 0.8 ? "up" : f.circ_ratio != null && f.circ_ratio < 0.5 ? "down" : ""}">${pct(f.circ_ratio, 0)}</span>`;
+  kv += `<span class="k">FDV ÷ 시가총액</span><span class="v ${f.fdv_mcap != null && f.fdv_mcap > 2 ? "down" : ""}">${f.fdv_mcap != null ? f.fdv_mcap.toFixed(2) + "배" : "—"}</span>`;
+  kv += `<span class="k">30일 안 락업 해제</span><span class="v ${u && u.next30_pct >= 0.03 ? "down" : u ? "up" : ""}">${u ? "유통량의 " + pct(u.next30_pct) : "자료 없음"}</span>`;
+  if (u && u.next_cliff) kv += `<span class="k">다음 큰 해제</span><span class="v">${esc(u.next_cliff.date)} · ${pct(u.next_cliff.pct)}${u.next_cliff.who ? " · " + esc(u.next_cliff.who) : ""}</span>`;
+  kv += `<span class="k">프로토콜 수익(30일)</span><span class="v">${rv && rv.rev30 > 0 ? usd(rv.rev30) + chg(rv.rev30_chg) : "자료 없음"}</span>`;
+  if (ps) {
+    kv += `<span class="k">탑트레이더 롱숏(포지션, 7일)</span><span class="v">${ps.top_pos != null ? ps.top_pos.toFixed(2) : "—"}${chg(ps.top_pos_chg)}</span>`;
+    kv += `<span class="k">탑트레이더 롱숏(계정, 7일)</span><span class="v">${ps.top_acc != null ? ps.top_acc.toFixed(2) : "—"}${chg(ps.top_acc_chg)}</span>`;
+    kv += `<span class="k">일반 사용자 롱숏(계정, 7일)</span><span class="v ${ps.glob >= 2.5 ? "down" : ""}">${ps.glob != null ? ps.glob.toFixed(2) : "—"}${chg(ps.glob_chg)}</span>`;
+    kv += `<span class="k">미결제약정(7일 평균)</span><span class="v">${usd(ps.oi)}${chg(ps.oi_chg)}</span>`;
+    kv += `<span class="k">테이커 매수/매도(7일)</span><span class="v ${ps.taker > 1 ? "up" : ps.taker < 1 ? "down" : ""}">${ps.taker != null ? ps.taker.toFixed(2) : "—"}</span>`;
+  } else kv += `<span class="k">롱숏 비율</span><span class="v">바이낸스 선물 없음</span>`;
+  let spark = "";
+  if (ps && ps.series && ps.series.length > 2) {
+    const W = 260, H = 46, xs = ps.series, n = xs.length;
+    const line = (key, color) => { const v = xs.map((x) => x[key]).filter((x) => x != null); if (v.length < 2) return ""; const lo = Math.min(...v), hi = Math.max(...v), rg = hi - lo || 1;
+      return `<polyline fill="none" stroke="${color}" stroke-width="1.6" points="${xs.map((x, i) => x[key] == null ? "" : `${(i / (n - 1) * W).toFixed(1)},${(H - 4 - (x[key] - lo) / rg * (H - 8)).toFixed(1)}`).filter(Boolean).join(" ")}"/>`; };
+    spark = `<div class="muted" style="font-size:11.5px;margin-top:10px">최근 ${n}일 롱숏 흐름 <span style="color:var(--mint)">■ 탑트레이더</span> <span style="color:var(--warn)">■ 일반 사용자</span></div>
+      <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:${H}px">${line("top_pos", "var(--mint)")}${line("glob", "var(--warn)")}</svg>`;
+  }
+  return head + `<div class="kv">${kv}</div>` + fl.map((x) => `<div class="sig warn" style="margin-top:8px">${esc(x.text)}${x.url ? ` · <a href="${esc(x.url)}" target="_blank" rel="noopener" style="color:inherit">해제 일정</a>` : ""}</div>`).join("")
+    + spark + `<div class="gwhy">${esc((r.why || []).join(" · "))}</div>
+    <div class="small-note">출처: 바이낸스 데이터 보관소(롱숏·미결제약정, 하루 늦음) · 디파이라마(락업 해제·수익) · 코인게코(공급량)</div>`;
 }
 function renderHolding(d) {
   const hd = d.holding, cur = d.currency, p = d.plan;
@@ -1107,7 +1152,7 @@ function renderHolding(d) {
     return `<div class="card"><h4>보유 관리 <em>${hd.date ? "매수일 " + esc(hd.date) : "매수일 미입력"}</em></h4>
       <div class="kv" style="margin-bottom:10px">
         <span class="k">수익률</span><span class="v ${g >= 0 ? "up" : "down"}"><b>${fmtPct(g)}</b>${hd.rmult != null ? ` · ${hd.rmult.toFixed(1)}R` : ""}</span>
-        <span class="k">매수가 · 수량</span><span class="v">${fmtPx(hd.avg, cur)} · ${fmtNum(hd.shares)}주</span>
+        <span class="k">매수가 · 수량</span><span class="v">${fmtPx(hd.avg, cur)} · ${fmtQty(hd.shares)}${qtyUnit()}</span>
         <span class="k">손절가</span><span class="v">${fmtPx(hd.stop, cur)}</span>
       </div>
       ${(hd.signals || []).map((s) => `<div class="sig ${esc(s.level)}">${esc(s.text)}</div>`).join("")}
@@ -1122,7 +1167,7 @@ function renderHolding(d) {
     ${hd && hd.error ? `<div class="sig danger">보유 정보 오류: ${esc(hd.error)}</div>` : ""}
     <div class="form">
       <label>평균 매수가<input id="aAvg" type="number" step="any" inputmode="decimal" value="${p && p._entry ? p._entry : (d.last.close || "")}"></label>
-      <label>수량(주)<input id="aSh" type="number" step="1" inputmode="numeric" value="${p && p["총수량"] ? p["총수량"] : ""}"></label>
+      <label>수량(${qtyUnit()})<input id="aSh" type="number" step="${isCrypto() ? "any" : "1"}" inputmode="decimal" value="${p && p["총수량"] ? p["총수량"] : ""}"></label>
       <label>손절가<input id="aStop" type="number" step="any" inputmode="decimal" value="${p ? p["손절가"] : ""}"></label>
       <label>매수일<input id="aDate" type="date" value="${today}"></label>
     </div>
@@ -1157,6 +1202,7 @@ async function loadFund(sym, seq) {
     const r = await api(`/api/fund?market=${S.market}&symbol=${encodeURIComponent(sym)}`);
     if (seq !== S.loadSeq) return;
     const f = r.fund || {}, el = $("#fundCard"); if (!el) return;
+    if (r.crypto || isCrypto()) { el.innerHTML = renderCryptoFund(r, f); return; }
     const pct = (x) => x == null ? "—" : x === "turn" ? "흑자 전환" : fmtPct(x * 100, 0);
     const cls = (x, th) => x == null ? "" : x === "turn" ? "up" : x >= th ? "up" : x < 0 ? "down" : "";
     let ne = "—", neCls = "";
@@ -1193,7 +1239,7 @@ async function loadFund(sym, seq) {
 }
 
 // ═════════════ 스캔 ═════════════
-const MK_NAME = {us: "미국", kr: "한국"};
+const MK_NAME = {us: "미국", kr: "한국", crypto: "코인"};
 function setScanBusy(on) {
   const b = $("#scanBtn");
   b.disabled = false;
@@ -1268,7 +1314,7 @@ function pickSugg(i) {
 }
 
 // ═════════════ 설정 ═════════════
-const SET_KEYS = ["account", "fx", "risk", "phase", "market_state", "pyramid", "max_stop", "min_stop", "cap_us", "cap_kospi", "cap_kosdaq", "max_positions", "max_heat", "min_price", "min_avg_vol", "min_value", "fund_limit", "fundamentals", "source"];
+const SET_KEYS = ["account", "fx", "risk", "phase", "market_state", "pyramid", "max_stop", "min_stop", "cap_us", "cap_kospi", "cap_kosdaq", "cap_crypto", "crypto_max_stop", "max_positions", "max_heat", "min_price", "min_avg_vol", "min_value", "crypto_min_value", "fund_limit", "fundamentals", "source"];
 function openSettings() {
   const s = S.settings;
   $("#s_phase").innerHTML = (S.options.phase || ["확장", "보통", "방어", "회복"]).map((x) => `<option>${esc(x)}</option>`).join("");
@@ -1331,9 +1377,9 @@ async function openConnect() {
     const S0 = SC.state || {}, sm = S0.summary || {};
     body.innerHTML = `<div class="conn"><div class="qrbox">${qrSvg(info.url)}</div><div>
       <h5>GitHub 웹앱 (PC 없이 동작)</h5>
-      <p>마지막 스캔: <b class="mint">${esc(S0.built || "—")}</b><br>${["kr", "us"].map((m) => sm[m] ? `${m === "kr" ? "한국" : "미국"} ${esc(sm[m].date || "")} · 후보 ${sm[m].count} · ${esc(sm[m].coverage || "")}` : "").filter(Boolean).join("<br>")}</p>
+      <p>마지막 스캔: <b class="mint">${esc(S0.built || "—")}</b><br>${["kr", "us", "crypto"].map((m) => sm[m] ? `${MK_NAME[m]} ${esc(sm[m].date || "")} · 후보 ${sm[m].count} · ${esc(sm[m].coverage || "")}` : "").filter(Boolean).join("<br>")}</p>
       <div class="urlbox"><input id="connUrl" readonly value="${esc(info.url)}"><button class="btn" id="copyUrl">복사</button></div>
-      <p>자동 스캔: 한국 평일 16:40 · 미국 화~토 07:10(한국 시간). 계좌 금액·위험 설정·보유 종목은 <b>이 기기에만</b> 저장됩니다.</p></div></div>
+      <p>자동 스캔: 한국 평일 16:40 · 미국 화~토 07:10 · 코인 매일 09:30(한국 시간). 계좌 금액·위험 설정·보유 종목은 <b>이 기기에만</b> 저장됩니다.</p></div></div>
       <div class="conn" style="padding-top:0"><div class="helpgrid">
       <div class="help"><h6>휴대폰에 앱으로 설치</h6><ol><li>아이폰: 사파리 <b>공유 → 홈 화면에 추가</b></li><li>안드로이드: 크롬 <b>⋮ → 앱 설치</b></li></ol></div>
       <div class="help"><h6>바꾸고 싶다면</h6><ol><li><a class="mint" href="${esc(ST.actions)}" target="_blank" rel="noopener">지금 스캔 실행(GitHub)</a></li><li><a class="mint" href="${esc(ST.watchlist)}" target="_blank" rel="noopener">관심 종목 편집</a> · <a class="mint" href="${esc(ST.config)}" target="_blank" rel="noopener">스캔 설정</a></li></ol></div></div></div>
@@ -1391,7 +1437,7 @@ async function openConnect() {
 async function showLog() {
   const v = $("#logView"); v.classList.remove("hidden"); v.textContent = "불러오는 중…";
   if (ST) {
-    try { const parts = []; for (const m of ["kr", "us"]) { try { const r = await sResults(m); parts.push(`[${m === "kr" ? "한국" : "미국"}] ${r.error ? "오류: " + r.error : ""}\n` + (r.scan_log || []).join("\n")); } catch (e) {} }
+    try { const parts = []; for (const m of ["kr", "us", "crypto"]) { try { const r = await sResults(m); parts.push(`[${MK_NAME[m]}] ${r.error ? "오류: " + r.error : ""}\n` + (r.scan_log || []).join("\n")); } catch (e) {} }
       v.textContent = parts.join("\n\n") || "(기록 없음)"; } catch (e) { v.textContent = "기록을 불러오지 못했습니다"; }
     return;
   }
@@ -1438,12 +1484,15 @@ function bindSwipe(el) {
 }
 
 // ═════════════ 이벤트 ═════════════
+function setPlaceholder() {
+  $("#q").placeholder = S.market === "us" ? "종목 검색 (예: NVDA · ANET)" : S.market === "crypto" ? "코인 검색 (예: BTC · SOL)" : "종목 검색 (예: 005930 · 삼성전자)";
+}
 function setMarket(m) {
   if (m === S.market && S.rows.length) return;
   S.market = m; store.set("market", m);
   $$("#mktSeg button").forEach((b) => b.classList.toggle("on", b.dataset.m === m));
   S.rows = []; S.sel = null; renderList();
-  $("#q").placeholder = m === "us" ? "종목 검색 (예: NVDA · ANET)" : "종목 검색 (예: 005930 · 삼성전자)";
+  setPlaceholder();
   loadResults().then(() => { const last = store.get("last_" + m, null); const first = last || currentSymbols()[0]; if (first) openSymbol(first); else clearChart(); });
 }
 function clearChart() {
@@ -1459,7 +1508,7 @@ function bind() {
   $("#sortSel").value = S.sort; $("#sortSel").onchange = (e) => { S.sort = e.target.value; store.set("sort", S.sort); renderList(); };
   $("#list").onclick = (e) => {
     const r = e.target.closest(".row"); if (!r || !r.dataset.sym) return;
-    if (r.dataset.mkt && r.dataset.mkt !== S.market) { S.market = r.dataset.mkt; store.set("market", S.market); $$("#mktSeg button").forEach((b) => b.classList.toggle("on", b.dataset.m === S.market)); loadResults(); }
+    if (r.dataset.mkt && r.dataset.mkt !== S.market) { S.market = r.dataset.mkt; store.set("market", S.market); $$("#mktSeg button").forEach((b) => b.classList.toggle("on", b.dataset.m === S.market)); setPlaceholder(); loadResults(); }
     openSymbol(r.dataset.sym, {scroll: false});
     if (isMobile()) setView("chart");
   };
@@ -1508,6 +1557,7 @@ function bind() {
     if (e.key === "/") { e.preventDefault(); $("#q").focus(); return; }
     if (e.key === "1") return setMarket("us");
     if (e.key === "2") return setMarket("kr");
+    if (e.key === "3") return setMarket("crypto");
     if (e.key === "s" || e.key === "S") return startScan();
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     e.preventDefault();
@@ -1543,7 +1593,7 @@ async function boot() {
   }
   S.booted = true; S.bootFailed = false;
   S.settings = st.settings; S.options = st.options; S.local = !!st.local; S.state = st;
-  $$("#mktSeg button").forEach((b) => b.classList.toggle("on", b.dataset.m === S.market));
+  $$("#mktSeg button").forEach((b) => b.classList.toggle("on", b.dataset.m === S.market)); setPlaceholder();
   $("#phoneBtn").title = S.local ? "휴대폰에서 보기 · 앱 설치" : "홈 화면에 추가 · 기록";
   if (ST) { $("#phoneBtn span").textContent = "앱 설치·정보"; $("#mConnBtn").textContent = "앱 설치 · 스캔 정보 · 기록 보기"; $("#dataDate").title = "GitHub 자동 스캔"; }
   if (st.cloud) { $("#phoneBtn span").textContent = "연결·설치"; $("#mConnBtn").textContent = "앱 설치 · 서버 정보 · 기록 보기"; }

@@ -8,9 +8,9 @@
 만드는 것
   site/index.html, static/…            화면(PC 앱과 같은 화면, '정적 모드'로 동작)
   site/data/state.json                 기준일·시장 상태·기본 설정
-  site/data/{us,kr}/results.json       스캔 결과(PC 앱의 스캔 결과 목록과 같음)
-  site/data/{us,kr}/c/<종목>.json       후보·관심 종목 차트와 계산 결과(PC 앱의 차트 화면과 같음)
-  site/data/{us,kr}/index.json          검색용 목록
+  site/data/{us,kr,crypto}/results.json       스캔 결과(PC 앱의 스캔 결과 목록과 같음)
+  site/data/{us,kr,crypto}/c/<종목>.json       후보·관심 종목 차트와 계산 결과(PC 앱의 차트 화면과 같음)
+  site/data/{us,kr,crypto}/index.json          검색용 목록
 계좌 금액·위험 설정·보유 종목은 휴대폰에만 저장되고, 수량·비중·보유 신호는 휴대폰에서 다시 계산합니다.
 """
 from __future__ import annotations
@@ -52,7 +52,7 @@ def load_cfg() -> dict:
         cfg = json.loads((HERE / "config.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
         pass
-    wl = {"us": [], "kr": []}
+    wl = {"us": [], "kr": [], "crypto": []}
     try:
         w = json.loads((HERE / "watchlist.json").read_text(encoding="utf-8"))
         for m in wl:
@@ -101,7 +101,7 @@ def build(markets: list) -> int:
     summary = {}
     threading.current_thread().name = "scan-build"   # 스캔 기록 수집 대상
     for m in markets:
-        name = "미국" if m == "us" else "한국"
+        name = ta.MARKET_NAME[m]
         ts.console(f"\n===== {name} 스캔 =====")
         app.scan_busy.acquire()
         app.scanning = m
@@ -109,7 +109,7 @@ def build(markets: list) -> int:
         app._scan_job(m)
         S = app.scan[m]
         res = app.results(m)
-        res["fx"] = app.fx_rate() if m == "us" else 1.0
+        res["fx"] = app.fx_rate() if m in ta.USD_MARKETS else 1.0
         res["exposure_cap"] = (S.get("result") or {}).get("exposure_cap")
         log_lines = [x for x in S["log"] if not x.startswith(" 순위") and "    " not in x[:6]]
         cover = next((x for x in reversed(S["log"]) if "시세 확보" in x), "")
@@ -185,7 +185,7 @@ def make_shell(state: dict) -> None:
     (SITE / "manifest.webmanifest").write_text(json.dumps(man, ensure_ascii=False, indent=1), encoding="utf-8")
     sw = (st / "sw.js").read_text(encoding="utf-8")
     sw = sw.replace('const SHELL_FILES = ["/", "/manifest.webmanifest", "/static/lightweight-charts.standalone.production.js?v=4.0",\n  "/static/qrcode.js?v=4.0", "/static/fonts/PretendardVariable.woff2", "/static/icons/icon-192.png"];',
-                    'const SHELL_FILES = ["./", "manifest.webmanifest", "static/lightweight-charts.standalone.production.js?v=4.0",\n  "static/qrcode.js?v=4.0", "static/fonts/PretendardVariable.woff2", "static/icons/icon-192.png",\n  "data/state.json", "data/kr/results.json", "data/us/results.json", "data/kr/index.json", "data/us/index.json"];')
+                    'const SHELL_FILES = ["./", "manifest.webmanifest", "static/lightweight-charts.standalone.production.js?v=4.0",\n  "static/qrcode.js?v=4.0", "static/fonts/PretendardVariable.woff2", "static/icons/icon-192.png",\n  "data/state.json", "data/kr/results.json", "data/us/results.json", "data/crypto/results.json",\n  "data/kr/index.json", "data/us/index.json", "data/crypto/index.json"];')
     sw = sw.replace('const hit = await caches.match(req, {cacheName: DATA});', 'const hit = await caches.match(req);')
     sw = sw.replace('const CACHE_API = /^\\/api\\/(state|results|chart|positions|fund)$/;', 'const CACHE_API = /\\/data\\/.+\\.json$/;')
     sw = sw.replace('return req.mode === "navigate" ? "/" : req;', 'return req.mode === "navigate" ? new URL("./", self.registration.scope).href : req;')
@@ -203,6 +203,6 @@ def make_shell(state: dict) -> None:
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--markets", default="kr,us")
+    ap.add_argument("--markets", default="kr,us,crypto")
     a = ap.parse_args()
-    sys.exit(build([m for m in a.markets.split(",") if m in ("us", "kr")]))
+    sys.exit(build([m for m in a.markets.split(",") if m in ta.MARKETS]))

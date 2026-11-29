@@ -57,7 +57,7 @@ except ImportError as _e:   # 실행 파일(run_windows.bat)이 종료 코드 3�
           "이 폴더에서 아래 명령을 실행한 뒤 다시 시작하세요:\n  python -m pip install -r requirements.txt")
     sys.exit(3)
 
-VERSION = "4.2"
+VERSION = "4.3"
 STATIC = APP_DIR / "static"
 DATA = APP_DIR / "trend_data"
 OUT = DATA / "output"
@@ -66,7 +66,9 @@ LOGS = DATA / "logs"
 SETTINGS_FILE = DATA / "settings.json"
 POS_FILE = DATA / "positions.json"
 KEY_FILE = DATA / "access_key.txt"
-MARKETS = ("us", "kr")
+MARKETS = ("us", "kr", "crypto")
+MARKET_NAME = {"us": "미국", "kr": "한국", "crypto": "코인"}
+USD_MARKETS = ("us", "crypto")
 KEY_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 CLOUD = os.environ.get("TT_CLOUD") == "1"          # 클라우드(Hugging Face Space)에서 실행 중
 KST = dt.timezone(dt.timedelta(hours=9))   # 헷갈리는 글자(0·O·1·I·L) 뺌
@@ -75,6 +77,7 @@ DEFAULTS = {
     "account": 50_000_000, "fx": 0, "risk": 1.0, "phase": "보통",
     "max_stop": 8.0, "min_stop": 3.0, "stop_buffer": 0.5, "pyramid": True,
     "max_positions": 6, "max_heat": 6.0, "cap_us": 25.0, "cap_kospi": 20.0, "cap_kosdaq": 12.5,
+    "cap_crypto": 10.0, "crypto_max_stop": 15.0, "crypto_min_value": 1.0,
     "market_state": "자동", "min_price": 10.0, "min_avg_vol": 300000, "min_value": 50.0,
     "fundamentals": True, "fund_limit": 60, "buy_zone": 5.0, "near_zone": 5.0,
     "breakout_vol": 40.0, "dry": 0.8, "source": "auto",
@@ -83,6 +86,7 @@ NUM_KEYS = [k for k, v in DEFAULTS.items() if isinstance(v, (int, float)) and no
 LIMITS = {"account": (0, 1e13), "fx": (0, 5000), "risk": (0.05, 2.5), "max_stop": (1, 20), "min_stop": (0.5, 10),
           "stop_buffer": (0, 5), "max_positions": (1, 50), "max_heat": (0.5, 50), "cap_us": (1, 100),
           "cap_kospi": (1, 100), "cap_kosdaq": (1, 100), "min_price": (0, 1e5), "min_avg_vol": (0, 1e9),
+          "cap_crypto": (1, 100), "crypto_max_stop": (1, 40), "crypto_min_value": (0, 1e4),
           "min_value": (0, 1e5), "fund_limit": (0, 300), "buy_zone": (0, 20), "near_zone": (0, 20),
           "breakout_vol": (0, 500), "dry": (0.1, 2)}
 
@@ -212,10 +216,12 @@ SYNC = CloudSync()
 
 
 def cfg_for(market: str, s: dict):
+    max_stop = s.get("crypto_max_stop", 15.0) if market == "crypto" else s["max_stop"]
     argv = ["--market", market, "--account", str(s["account"]), "--risk", str(s["risk"]), "--phase", str(s["phase"]),
-            "--max-stop", str(s["max_stop"]), "--min-stop", str(s["min_stop"]), "--stop-buffer", str(s["stop_buffer"]),
+            "--max-stop", str(max_stop), "--min-stop", str(s["min_stop"]), "--stop-buffer", str(s["stop_buffer"]),
             "--max-positions", str(int(s["max_positions"])), "--max-heat", str(s["max_heat"]),
             "--cap-us", str(s["cap_us"]), "--cap-kospi", str(s["cap_kospi"]), "--cap-kosdaq", str(s["cap_kosdaq"]),
+            "--cap-crypto", str(s.get("cap_crypto", 10.0)), "--crypto-min-value", str(s.get("crypto_min_value", 1.0)),
             "--min-price", str(s["min_price"]), "--min-avg-vol", str(s["min_avg_vol"]), "--min-value", str(s["min_value"]),
             "--fund-limit", str(int(s["fund_limit"])), "--buy-zone", str(s["buy_zone"]), "--near-zone", str(s["near_zone"]),
             "--breakout-vol", str(s["breakout_vol"]), "--dry", str(s["dry"]), "--out", str(OUT), "--cache", str(CACHE)]
@@ -440,6 +446,18 @@ class App:
         except Exception as e:  # noqa: BLE001
             ts.detail("종목 목록 없음: %r", e)
             uni = None
+        if market == "crypto":
+            key = q.upper().split(":")[-1].replace("/", "").replace("-", "")
+            base = key[:-4] if key.endswith("USDT") and len(key) > 4 else key
+            if uni is not None:
+                hit = uni[uni["sym"].str.upper() == base]
+                if len(hit) == 0:
+                    hit = uni[uni["name"].str.upper() == q.upper()]
+                if len(hit):
+                    return {k: str(v) for k, v in hit.iloc[0].to_dict().items()}
+            if not re.fullmatch(r"[A-Z0-9]{1,15}", base):
+                raise ValueError(f"'{q}' 코인을 찾지 못했습니다")
+            return {"sym": base, "name": base, "mkt": "CRYPTO", "yf": base + "USDT", "tv": f"BINANCE:{base}USDT", "exch": "BINANCE"}
         if market == "us":
             key = q.upper().replace("-", ".").split(":")[-1]
             if uni is not None:
@@ -489,7 +507,7 @@ class App:
                 return hit[1]
         panel = self.scan[market].get("panel")
         df = None
-        if market == "us" and panel is not None and meta["yf"] in panel["Close"].columns:
+        if market in USD_MARKETS and panel is not None and meta["yf"] in panel["Close"].columns:
             df = pd.DataFrame({f: panel[f][meta["yf"]] for f in ts.FIELDS if meta["yf"] in panel[f].columns})
             df = df.dropna(subset=["Close"])
             if len(df) < 260:
@@ -550,7 +568,7 @@ class App:
             ts.detail("지수 묶음 실패: %r", e)
             idx, states = {}, {}
         mk = meta.get("mkt", "")
-        bk = "SP500" if market == "us" else (mk if mk in ("KOSPI", "KOSDAQ") else "KOSPI")
+        bk = ts.bench_key(market, mk)
         bench = idx[bk]["df"]["Close"] if bk in idx else None
         c = df["Close"].astype(float)
         h = df["High"].astype(float).fillna(c) if "High" in df else c
@@ -565,8 +583,8 @@ class App:
              "price_ok": bool(fr["price_ok"].iloc[-1]), "rs": rs, "rs_src": rs_src}
         for k, ser in fr["cond"].items():
             r[k] = bool(ser.iloc[-1])
-        fx = self.fx_rate() if market == "us" else 1.0
-        equity = cfg.account / fx if market == "us" else cfg.account
+        fx = self.fx_rate() if market in USD_MARKETS else 1.0
+        equity = cfg.account / fx if market in USD_MARKETS else cfg.account
         st, st_label = ts.stock_market_state(market, mk, states, cfg)
         hit = self.fund_cache.get((market, meta["yf"]))
         if hit is None and (ts.primary_ready(market)):
@@ -590,7 +608,12 @@ class App:
         # ── 차트 시리즈 ──
         times = [d.strftime("%Y-%m-%d") for d in c.index]
         dig = 2 if market == "us" else 0
-        candles = [{"time": t, "open": round(a, 4), "high": round(b, 4), "low": round(cc, 4), "close": round(d, 4)}
+        pr = 4
+        if market == "crypto":
+            import crypto_data as cd
+            dig = cd.price_digits(float(c.iloc[-1]))
+            pr = max(4, dig + 2)
+        candles = [{"time": t, "open": round(a, pr), "high": round(b, pr), "low": round(cc, pr), "close": round(d, pr)}
                    for t, a, b, cc, d in zip(times, o.values, h.values, lo.values, c.values)]
         up = c.values >= np.r_[c.values[0], c.values[:-1]]
         vol = [{"time": t, "value": float(x), "up": bool(u)} for t, x, u in zip(times, v.values, up)]
@@ -681,14 +704,14 @@ class App:
                        "ftd": x.get("ftd"), "mult": ts.state_rules(x.get("state", ""))[0]} for k, x in states.items()]
         return {
             "meta": {k: meta.get(k) for k in ("sym", "name", "mkt", "yf", "tv")},
-            "market": market, "currency": "USD" if market == "us" else "KRW", "precision": dig,
+            "market": market, "currency": "USD" if market in USD_MARKETS else "KRW", "precision": dig,
             "last": {"date": times[-1], "close": float(cl[-1]),
                      "change": float(cl[-1] / cl[-2] - 1) if len(cl) > 1 else None},
             "series": {"candles": candles, "volume": vol,
-                       "sma50": series_points(times, fr["sma50"].values), "sma150": series_points(times, fr["sma150"].values),
-                       "sma200": series_points(times, fr["sma200"].values), "ema21": series_points(times, ema21.values),
-                       "pivot": series_points(times, piv_show), "pivot_ok": [bool(k) for k in ok],
-                       "stop": series_points(times, stop_show), "band": band, "rs": rs_line, "rs_ma": rs_ma},
+                       "sma50": series_points(times, fr["sma50"].values, pr), "sma150": series_points(times, fr["sma150"].values, pr),
+                       "sma200": series_points(times, fr["sma200"].values, pr), "ema21": series_points(times, ema21.values, pr),
+                       "pivot": series_points(times, piv_show, pr), "pivot_ok": [bool(k) for k in ok],
+                       "stop": series_points(times, stop_show, pr), "band": band, "rs": rs_line, "rs_ma": rs_ma},
             "markers": markers, "rs_markers": rs_marks,
             "checks": checks, "tt_count": r["tt_count"], "price_ok": r["price_ok"],
             "rs": {"rating": rs, "src": rs_src, "score": r.get("rs_score"), "line_hi": r.get("rs_line_hi"),
@@ -727,7 +750,7 @@ class App:
         if market not in MARKETS:
             return {"ok": False, "error": "시장 값이 잘못됐습니다"}
         if not self.scan_busy.acquire(blocking=False):
-            other = {"us": "미국", "kr": "한국"}.get(self.scanning or "", "다른")
+            other = MARKET_NAME.get(self.scanning or "", "다른")
             return {"ok": False, "error": f"{other} 스캔이 진행 중입니다. 끝난 뒤 다시 누르세요."}
         S = self.scan[market]
         S.update(running=True, log=[], error=None, started=time.time(), finished=None,
@@ -772,7 +795,7 @@ class App:
         t0 = time.time()
         try:
             cfg = cfg_for(market, self.settings)
-            ts.log(f"[{'미국' if market == 'us' else '한국'} 스캔 시작] {dt.datetime.now():%Y-%m-%d %H:%M}")
+            ts.log(f"[{MARKET_NAME[market]} 스캔 시작] {dt.datetime.now():%Y-%m-%d %H:%M}")
             stage(1, "종목 목록")
             uni = self.universe(market)
             ts.log(f"  · {len(uni):,}개 종목")
@@ -782,7 +805,7 @@ class App:
             with self.lock:
                 self.idx.pop(market, None)
             idx, _ = self.index_bundle(market)
-            fx = self.fx_rate() if market == "us" else 1.0
+            fx = self.fx_rate() if market in USD_MARKETS else 1.0
             stage(4, "분석")
             result = ts.run_screen(uni, panel, idx, fx, cfg)
             stage(5, "저장")
@@ -922,7 +945,7 @@ class App:
                 c = df["Close"].astype(float)
                 sig = ts.holding_signals(c, df["High"].astype(float).fillna(c), df["Volume"].astype(float).fillna(0),
                                          float(p["avg"]), float(p.get("stop") or 0), p.get("date"), cfg)
-                fx = self.fx_rate() if p["market"] == "us" else 1.0
+                fx = self.fx_rate() if p["market"] in USD_MARKETS else 1.0
                 value = float(p.get("shares") or 0) * sig["last"] * fx
                 risk = float(p.get("shares") or 0) * max(0.0, float(p["avg"]) - sig["stop"]) * fx
                 acct = s["account"] or 1
