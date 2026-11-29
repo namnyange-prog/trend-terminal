@@ -25,7 +25,7 @@ jobs:
           restore-keys: crypto-bt-
       - name: 백테스트
         id: bt
-        run: python tools/crypto_backtest.py
+        run: python tools/probe_crypto3.py
       - uses: actions/cache/save@v4
         if: always()
         with:
