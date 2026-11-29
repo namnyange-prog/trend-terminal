@@ -34,6 +34,7 @@ def sec_ua() -> str | None:
 _SEC_LOCK = threading.Lock()
 _SEC_LAST = [0.0]
 _MEMO: dict = {}
+SEC_BLOCK = {"why": None}          # SEC가 거부하면 이번 실행 동안 더 묻지 않음
 _MEMO_LOCK = threading.Lock()
 
 
@@ -52,7 +53,18 @@ def _sec_get(url: str) -> bytes:
     ua = sec_ua()
     if not ua:
         raise PermissionError("SEC 연락처(SEC_USER_AGENT)가 설정되지 않음")
-    return _get(url, headers={"User-Agent": ua, "Accept-Encoding": "gzip, deflate"})
+    if SEC_BLOCK["why"]:
+        raise PermissionError(SEC_BLOCK["why"])
+    import requests
+    r = requests.get(url, headers={"User-Agent": ua, "Accept-Encoding": "gzip, deflate"}, timeout=(10, 40))
+    if r.status_code == 404:
+        raise FileNotFoundError(url)
+    if r.status_code == 403:
+        SEC_BLOCK["why"] = ("SEC가 요청을 거부했습니다(자동 조회 연락처를 인정하지 않음). "
+                            "다른 이메일로 SEC_USER_AGENT를 바꿔 보세요")
+        raise PermissionError(SEC_BLOCK["why"])
+    r.raise_for_status()
+    return r.content
 
 
 def _cached_json(path: Path, max_age_h: float, fetch):

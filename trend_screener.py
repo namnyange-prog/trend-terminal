@@ -1662,11 +1662,16 @@ def fetch_fund_combined(yf_sym: str, market: str, cache_dir, use_yahoo: bool = T
     import primary_data as pdx
     f: dict = {}
     try:
-        if market == "us" and pdx.sec_ua():
+        if market == "us" and pdx.sec_ua() and not pdx.SEC_BLOCK["why"]:
             f = pdx.sec_fundamentals(yf_sym, Path(cache_dir))
         elif pdx.dart_key():
             f = pdx.dart_fundamentals(yf_sym.split(".")[0], Path(cache_dir))
     except FileNotFoundError:
+        f = {}
+    except PermissionError as e:
+        if not _RT.get("sec_warned"):
+            _RT["sec_warned"] = True
+            log(f"  ! {e}. 이번에는 야후로 상위 종목만 조회합니다.")
         f = {}
     except Exception as e:  # noqa: BLE001
         detail("원본 공시 실적 실패 %s: %r", yf_sym, e, level=logging.WARNING)
@@ -2286,7 +2291,8 @@ def run_screen(uni: pd.DataFrame, panel: dict, idx: dict, fx: float, cfg,
             progress(stage="실적", done=0, total=len(todo))
             cache = Path(getattr(cfg, "cache", "screener_cache"))
             funds = fetch_fundamentals_many(
-                todo, fetcher=lambda sym: fetch_fund_combined(sym, market, cache, use_yahoo=sym in top),
+                todo, fetcher=lambda sym: (fetch_fund_combined(sym, market, cache, use_yahoo=sym in top)
+                                           if (sym in top or not (market == "us" and pdx.SEC_BLOCK["why"])) else {}),
                 workers=4, budget=480.0 if primary else 150.0, source=src, stop_on_streak=not primary)
     flows = {}
     if market == "kr" and flow_fetcher is not None:
