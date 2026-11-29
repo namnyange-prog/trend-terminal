@@ -1166,7 +1166,8 @@ def load_prices(uni: pd.DataFrame, cfg, cache_dir: Path) -> dict:
             detail("가격 캐시 읽기 실패, 새로 받음: %r", e, level=logging.WARNING)
             panel = None
     if panel is not None:
-        miss = [s for s in syms if s not in _got(panel) and s.upper() not in perm]
+        have = _got(panel)
+        miss = [s for s in syms if s not in have and s.upper() not in perm]
         if from_yahoo and src in ("auto", "yahoo") and len(miss) > max(20, 0.01 * len(syms)):
             log(f"  · 지난번에 받지 못한 {len(miss):,}개 종목을 이어서 받습니다")
             more, p2 = yf_download_ex(miss, start, label="가격(이어 받기)")
@@ -1185,13 +1186,15 @@ def load_prices(uni: pd.DataFrame, cfg, cache_dir: Path) -> dict:
                 detail("한국거래소 공개 데이터 실패: %r", e, level=logging.WARNING)
                 log(f"  ! 한국거래소 공개 데이터 실패: {_short_err(e)}")
         if src in ("auto", "yahoo") and len(_got(panel)) < 0.5 * len(syms):
-            missing = [s for s in syms if s not in _got(panel)]
+            have = _got(panel)
+            missing = [s for s in syms if s not in have]
             log(f"  · 야후 파이낸스로 {len(missing):,}개 종목을 받습니다(수 분 걸릴 수 있습니다)")
             more, perm = yf_download_ex(missing, start, label="가격")
             panel, from_yahoo = _merge_panels(panel, more), True
         if len(_got(panel)) < 0.5 * len(syms):
             try:
-                rest = [s for s in syms if s not in _got(panel)]
+                have = _got(panel)
+                rest = [s for s in syms if s not in have]
                 log("  · FinanceDataReader(네이버 시세)로 보충합니다")
                 panel = _merge_panels(panel, _fdr_download(rest, start))
             except ImportError:
@@ -1205,7 +1208,8 @@ def load_prices(uni: pd.DataFrame, cfg, cache_dir: Path) -> dict:
             log("  · 대체 데이터(깃허브 공개 미러: S&P 500·나스닥 100, 원천 야후)를 씁니다. "
                 "이 경우 분석 대상이 약 550개 대형주로 줄고 RS 등급도 그 안에서의 순위입니다.")
             try:
-                panel = _merge_panels(panel, us_mirror_panel([s for s in syms if s not in _got(panel)], start, cache_dir))
+                have = _got(panel)
+                panel = _merge_panels(panel, us_mirror_panel([s for s in syms if s not in have], start, cache_dir))
             except Exception as e:  # noqa: BLE001
                 log(f"  ! 대체 데이터도 실패: {_short_err(e)}")
     got = _got(panel)
