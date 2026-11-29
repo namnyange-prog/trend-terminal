@@ -550,6 +550,8 @@ def earnings_grade(f: dict, eps_min: float = 25.0, rev_min: float = 20.0):
     core = (eg is not None or f.get("turnaround")) or rg is not None
     if not parts or not core:
         return None, None, ["실적 자료 없음"]
+    if f.get("stale"):
+        return None, None, [f"최근 분기 자료가 오래됨({f.get('last_end')}): 등급 매기지 않음"]
     score = 100.0 * sum(a for a, _ in parts) / sum(b for _, b in parts)
     grade = "A" if score >= 70 else "B" if score >= 50 else "C"
     worse = f.get("loss") or (eg is not None and not f.get("turnaround") and eg < 0) or (rg is not None and rg < 0)

@@ -1686,6 +1686,9 @@ def fetch_fund_combined(yf_sym: str, market: str, cache_dir, use_yahoo: bool = T
             f = {**y, **keep, "source": "야후 파이낸스", "eps_basis": "EPS"}
         if y.get("next_earn"):
             f["next_earn"] = y["next_earn"]
+    ne, lr = f.get("next_earn"), f.get("last_report")
+    if ne and lr and str(ne)[:10] <= str(lr)[:10]:
+        f.pop("next_earn", None)                    # 야후가 지난 발표일을 줄 때가 있음
     return f
 
 
