@@ -1,0 +1,9 @@
+# 추세추종 터미널 필수 패키지 — 설치: python -m pip install -r requirements.txt
+# (run_windows.bat / run_mac.command 를 실행하면 없는 패키지를 자동으로 설치합니다)
+yfinance>=1.0
+pandas>=2.0
+numpy>=1.24
+requests>=2.28
+pyarrow>=14
+curl_cffi>=0.11
+finance-datareader>=0.9.90

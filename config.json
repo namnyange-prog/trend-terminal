@@ -1,0 +1,10 @@
+{
+  "source": "auto",
+  "max_stop": 8.0,
+  "min_stop": 3.0,
+  "min_price": 10.0,
+  "min_avg_vol": 300000,
+  "min_value": 50.0,
+  "fundamentals": true,
+  "fund_limit": 60
+}

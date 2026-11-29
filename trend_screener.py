@@ -1,0 +1,2280 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+추세추종 스크리너 v4.0  (오닐 CAN SLIM + 미너비니 트렌드 템플릿·VCP)
+
+장 마감 후 실행하면 아래 순서로 종목을 거르고, 계좌에 맞춘 매수 수량·비중까지 계산합니다.
+
+  0단계 시장 상태 : 지수의 분산일·팔로스루 데이로 '상승 확인 / 압력 / 조정' 판정
+  1단계 추세      : 트렌드 템플릿 가격 조건 7개 (이동평균 정배열, 52주 고저가 위치)
+  2단계 상대강도  : IBD식 RS 등급(1~99) 70 이상  ← 트렌드 템플릿 8번째 조건
+  3단계 실적      : 분기 EPS·매출 성장률, EPS 가속, ROE (야후 데이터, 상위 후보만)
+  4단계 셋업      : 수축(VCP) 순서, 피벗·손절가, 거래량 수축
+  비중 계산       : 위험% = 기본위험 × 시장계수 × 등급계수 × 계좌계수 → 수량 → 비중 상한 적용
+
+설치
+  pip install -r requirements.txt
+
+사용 예
+  python trend_screener.py --market us --account 50000000
+  python trend_screener.py --market kr --account 30000000 --risk 0.75 --phase 방어
+  python trend_screener.py --market us --tickers NVDA,ANET,CRWD --no-fundamentals
+
+결과는 screener_output 폴더에 CSV(엑셀로 열림)와 TradingView 관심목록 파일로 저장됩니다.
+라이브러리가 내는 경고·오류 메시지는 화면 대신 로그 파일(logs/app.log)에 모읍니다.
+투자 권유가 아닙니다. 무료 데이터에는 오류·누락이 있을 수 있으니 주문 전 차트로 확인하세요.
+"""
+from __future__ import annotations
+
+import argparse
+import collections
+import datetime as dt
+import hashlib
+import io
+import logging
+import logging.handlers
+import math
+import os
+import queue
+import re
+import sys
+import threading
+import time
+import warnings
+from pathlib import Path
+
+
+def _ascii_ca_bundle() -> None:
+    """윈도우 사용자 폴더 이름에 한글이 있으면 야후 접속 라이브러리(curl_cffi)가 인증서 파일을 열지 못합니다
+    (curl: (77) error setting certificate verify locations). 인증서 묶음을 영문 경로로 복사해 알려 줍니다.
+    yfinance를 불러오기 전에 실행돼야 하므로 이 파일을 가장 먼저 불러옵니다."""
+    if os.name != "nt" or os.environ.get("CURL_CA_BUNDLE") or os.environ.get("SSL_CERT_FILE"):
+        return
+    try:
+        import certifi
+        src = certifi.where()
+        if src.isascii():
+            return
+        data = Path(src).read_bytes()
+        for base in (os.environ.get("PUBLIC"), os.environ.get("ProgramData"), r"C:\Users\Public", r"C:\ProgramData"):
+            if not base or not base.isascii():
+                continue
+            try:
+                dst = Path(base) / "TrendTerminal" / "cacert.pem"
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                if not dst.exists() or dst.read_bytes() != data:
+                    dst.write_bytes(data)
+                os.environ["CURL_CA_BUNDLE"] = str(dst)
+                return
+            except OSError:
+                continue
+    except Exception:  # noqa: BLE001
+        pass
+
+
+_ascii_ca_bundle()
+
+import numpy as np  # noqa: E402
+import pandas as pd  # noqa: E402
+
+warnings.filterwarnings("ignore", category=RuntimeWarning)       # 빈 구간 평균 등 numpy 계산 경고(정상)
+warnings.filterwarnings("ignore", message=".*Pyarrow will become a required.*")
+pd.set_option("display.unicode.east_asian_width", True)
+pd.set_option("display.width", 250)
+pd.set_option("display.max_columns", 40)
+
+VERSION = "4.0"
+FIELDS = ["Open", "High", "Low", "Close", "Volume"]
+UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+      "Chrome/131.0.0.0 Safari/537.36")
+
+# ─────────────────────────── 규칙 상수 (설명서와 동일) ───────────────────────────
+# 시장 상태별 1회 위험 계수와 총 투자 비중 상한(%)
+MARKET_RULES = {
+    "상승 확인": (1.0, 100.0),
+    "상승 시도(FTD 후)": (0.5, 50.0),
+    "압력 받는 상승": (0.5, 50.0),
+    "조정": (0.0, 0.0),
+}
+GRADE_MULT = {"A": 1.0, "B": 0.75, "C": 0.5, "D": 0.0}
+PHASE_MULT = {"확장": 1.25, "보통": 1.0, "방어": 0.5, "회복": 0.25}
+PHASE_ALIAS = {"expand": "확장", "normal": "보통", "defense": "방어", "recovery": "회복"}
+RISK_CEILING = 2.5            # 1회 위험 절대 상한(%) — 미너비니가 제시한 범위의 위쪽 끝
+PYRAMID = [(0.5, 1.000), (0.3, 1.025), (0.2, 1.050)]  # 오닐식 50/30/20, 피벗 대비 +0%/+2.5%/+5%
+
+# 점수 가중치: 한국은 12개월 모멘텀 근거가 약하고 52주 고가 근접 근거가 강해서 가중치를 옮김
+SCORE_WEIGHTS = {
+    "us": {"rs": 0.35, "fund": 0.25, "setup": 0.30, "prox": 0.10},
+    "kr": {"rs": 0.25, "fund": 0.20, "setup": 0.30, "prox": 0.25},
+}
+
+INDEX_SPECS = {
+    "us": [("^IXIC", "나스닥 종합", "NASDAQ"), ("^GSPC", "S&P 500", "SP500")],
+    "kr": [("^KS11", "코스피", "KOSPI"), ("^KQ11", "코스닥", "KOSDAQ")],
+}
+
+NASDAQ_URLS = [
+    ("nasdaq", "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt"),
+    ("other", "https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt"),
+]
+FDR_KRX_CACHE = ("https://raw.githubusercontent.com/FinanceData/fdr_krx_data_cache/"
+                 "refs/heads/master/data/listing/krx/{d}.csv")
+US_EXCLUDE_NAME = r"\b(?:warrants?|rights?|units?|preferred|notes?|debentures?)\b"
+# 공개 데이터(깃허브). 한국: FinanceData(FinanceDataReader 제작자)가 매일 올리는 한국거래소 전 종목 일별 시세.
+# 미국 대체: yfinance로 매일 받아 올리는 S&P 500·나스닥 100 수정주가(약 550종목, 지수 포함).
+KRX_MARCAP = "https://raw.githubusercontent.com/FinanceData/marcap/master/data/marcap-{y}.parquet"
+KRX_INDEX = ("https://raw.githubusercontent.com/FinanceData/fdr_krx_data_cache/"
+             "refs/heads/master/data/index/year_{s}/{y}.csv")
+US_MIRROR = "https://raw.githubusercontent.com/sungholee0221-ops/us-market-data/data/prices.parquet"
+US_SYMBOLS = "https://raw.githubusercontent.com/rreichel3/US-Stock-Symbols/main/{ex}/{ex}_full_tickers.json"
+
+
+# ─────────────────────────── 실행 환경: 화면 출력·로그 파일 ───────────────────────────
+# 화면(검은 창)에는 진행 상황만 보여 주고, 라이브러리 경고·오류·상세 기록은 logs/app.log에 모읍니다.
+# 화면 출력은 별도 스레드가 맡아서, 창이 멈춰도(윈도우에서 창을 클릭해 '선택' 상태가 되면 출력이 멈춤)
+# 스캔과 서버는 계속 돌아갑니다.
+_LOG_HOOKS: list = []        # 앱(trend_app.py)이 진행 메시지를 받아 가는 통로
+_PROGRESS_HOOKS: list = []   # 단계·진행률을 받아 가는 통로
+_FLOG = logging.getLogger("trend")
+_RT: dict = {"printer": None, "log_path": None, "setup": False}
+
+
+class _Printer(threading.Thread):
+    """화면 출력 전용 스레드. 출력이 막혀도 호출한 쪽은 기다리지 않습니다."""
+
+    def __init__(self, stream):
+        super().__init__(daemon=True, name="console")
+        self.stream = stream
+        self.q: collections.deque = collections.deque(maxlen=20000)
+        self.ev = threading.Event()
+        self.idle = threading.Event()
+        self.idle.set()
+
+    def put(self, s: str) -> None:
+        self.idle.clear()
+        self.q.append(s)
+        self.ev.set()
+
+    def run(self) -> None:
+        while True:
+            self.ev.wait()
+            self.ev.clear()
+            while self.q:
+                s = self.q.popleft()
+                try:
+                    self.stream.write(s + "\n")
+                    self.stream.flush()
+                except Exception:  # noqa: BLE001
+                    pass
+            self.idle.set()
+
+    def wait_idle(self, timeout: float = 2.0) -> None:
+        self.idle.wait(timeout)
+
+
+class _LibStream(io.TextIOBase):
+    """라이브러리가 print로 내보내는 글(오류 페이지 원문, 진행 막대 등)을 로그 파일로 돌립니다."""
+
+    def __init__(self, name: str, orig, level: int):
+        super().__init__()
+        self._orig = orig
+        self._lg = logging.getLogger("lib." + name)
+        self._level = level
+        self._buf = ""
+        self._lock = threading.Lock()
+
+    def writable(self):
+        return True
+
+    def write(self, s):
+        s = s if isinstance(s, str) else str(s)
+        with self._lock:
+            self._buf += s.replace("\r", "\n")
+            lines = self._buf.split("\n")
+            self._buf = lines.pop()
+        for line in lines:
+            if line.strip():
+                self._lg.log(self._level, line.rstrip()[:2000])
+        return len(s)
+
+    def flush(self):
+        with self._lock:
+            rest, self._buf = self._buf, ""
+        if rest.strip():
+            self._lg.log(self._level, rest.rstrip()[:2000])
+
+    def isatty(self):
+        return False
+
+    @property
+    def encoding(self):
+        return "utf-8"
+
+    def fileno(self):
+        if self._orig is None:
+            raise io.UnsupportedOperation("fileno")
+        return self._orig.fileno()
+
+
+class _Capture(logging.Handler):
+    """yfinance 오류 메시지를 모아 두었다가 요약·요청 제한 감지에 씁니다(화면에는 내보내지 않음)."""
+
+    def __init__(self):
+        super().__init__(logging.WARNING)
+        self.lines: collections.deque = collections.deque(maxlen=5000)
+        self.count = 0
+
+    def emit(self, record):
+        try:
+            self.lines.append(record.getMessage())
+            self.count += 1
+        except Exception:  # noqa: BLE001
+            pass
+
+    def since(self, n0: int) -> list:
+        k = self.count - n0
+        if k <= 0:
+            return []
+        return list(self.lines)[-min(k, len(self.lines)):]
+
+
+_YF_CAPTURE = _Capture()
+
+
+def _win_console() -> None:
+    """윈도우 콘솔: UTF-8 출력, '빠른 편집 모드' 끄기(창을 클릭하면 프로그램이 멈추는 현상 방지)."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        k.SetConsoleOutputCP(65001)
+        k.SetConsoleCP(65001)
+        h = k.GetStdHandle(-10)                 # STD_INPUT_HANDLE
+        mode = ctypes.c_uint32()
+        if k.GetConsoleMode(h, ctypes.byref(mode)):
+            k.SetConsoleMode(h, (mode.value | 0x0080) & ~0x0040 & ~0x0020)   # EXTENDED_FLAGS, QUICK_EDIT·INSERT 끔
+        k.SetConsoleTitleW("추세추종 터미널")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def setup_runtime(log_dir, redirect: bool = True) -> Path:
+    """로그 파일과 화면 출력을 준비합니다. 앱과 명령줄 스크리너가 시작할 때 한 번 부릅니다."""
+    if _RT["setup"]:
+        return _RT["log_path"]
+    log_dir = Path(log_dir)
+    log_dir.mkdir(parents=True, exist_ok=True)
+    path = log_dir / "app.log"
+    _win_console()
+    orig_out, orig_err = sys.__stdout__, sys.__stderr__
+    for st in (orig_out, orig_err):
+        try:
+            st.reconfigure(errors="replace")
+        except Exception:  # noqa: BLE001
+            pass
+    if orig_out is not None:
+        pr = _Printer(orig_out)
+        pr.start()
+        _RT["printer"] = pr
+    logging.raiseExceptions = False
+    fh = logging.handlers.RotatingFileHandler(path, maxBytes=3_000_000, backupCount=3, encoding="utf-8", delay=True)
+    fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s [%(threadName)s] %(name)s: %(message)s",
+                                      "%Y-%m-%d %H:%M:%S"))
+    root = logging.getLogger()
+    for h in list(root.handlers):
+        root.removeHandler(h)
+    root.addHandler(fh)
+    root.setLevel(logging.INFO)
+    _FLOG.setLevel(logging.INFO)
+    logging.captureWarnings(True)
+    warnings.simplefilter("default", FutureWarning)
+    warnings.simplefilter("default", DeprecationWarning)
+    yfl = logging.getLogger("yfinance")
+    yfl.handlers = [fh, _YF_CAPTURE]
+    yfl.propagate = False
+    yfl.setLevel(logging.WARNING)
+    for name in ("urllib3", "peewee", "curl_cffi", "requests", "charset_normalizer", "asyncio", "PIL", "fsspec"):
+        logging.getLogger(name).setLevel(logging.WARNING)
+    if redirect:
+        sys.stdout = _LibStream("stdout", orig_out, logging.INFO)
+        sys.stderr = _LibStream("stderr", orig_err, logging.WARNING)
+
+    def _hook(exc_type, exc, tb):
+        if issubclass(exc_type, KeyboardInterrupt):
+            return
+        _FLOG.error("처리되지 않은 오류", exc_info=(exc_type, exc, tb))
+        console(f"  ! 내부 오류가 기록됐습니다({exc_type.__name__}: {str(exc)[:120]}) → {path}")
+
+    sys.excepthook = _hook
+    threading.excepthook = lambda a: None if issubclass(a.exc_type, SystemExit) else _hook(a.exc_type, a.exc_value, a.exc_traceback)
+    _RT.update(log_path=path, setup=True)
+    _FLOG.info("=" * 60)
+    _FLOG.info("시작 v%s · Python %s · pandas %s · numpy %s · %s", VERSION, sys.version.split()[0], pd.__version__,
+               np.__version__, sys.platform)
+    return path
+
+
+def console(msg: str = "") -> None:
+    """화면에만(로그 파일에는 같이) 씁니다."""
+    s = str(msg)
+    pr = _RT["printer"]
+    if pr is not None:
+        pr.put(s)
+    elif _RT["setup"]:
+        pass
+    else:
+        try:
+            print(s, flush=True)
+        except Exception:  # noqa: BLE001
+            pass
+    if _RT["setup"]:
+        _FLOG.info(s)
+
+
+def log(msg: str = "", screen: bool = True) -> None:
+    """진행 메시지: 화면(검은 창) + 로그 파일 + 앱 화면(스캔 기록). screen=False면 검은 창에는 쓰지 않습니다."""
+    if screen or not _RT.get("quiet_tables"):
+        console(msg)
+    elif _RT["setup"]:
+        _FLOG.info(str(msg))
+    for hook in list(_LOG_HOOKS):
+        try:
+            hook(str(msg))
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def progress(**kw) -> None:
+    """단계·진행률 알림(앱 화면의 진행 막대용). 예: progress(stage='가격', done=300, total=6000)"""
+    for hook in list(_PROGRESS_HOOKS):
+        try:
+            hook(kw)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def flush_console(timeout: float = 2.0) -> None:
+    pr = _RT["printer"]
+    if pr is not None:
+        pr.wait_idle(timeout)
+
+
+def detail(msg: str, *args, level: int = logging.INFO) -> None:
+    """로그 파일에만 남깁니다(문제 생겼을 때 원인 확인용)."""
+    _FLOG.log(level, msg, *args)
+
+
+def _need_yf():
+    try:
+        import yfinance as yf  # noqa: WPS433
+    except ImportError as e:
+        raise RuntimeError("yfinance가 설치돼 있지 않습니다. 이 폴더에서 pip install -r requirements.txt 를 실행하세요.") from e
+    if not getattr(_need_yf, "_ready", False):
+        _need_yf._ready = True
+        try:   # 야후 시간대 캐시를 앱 폴더 안에 둡니다(사용자 폴더 권한·잠금 문제 방지)
+            cdir = _RT.get("yf_cache")
+            if cdir:
+                Path(cdir).mkdir(parents=True, exist_ok=True)
+                yf.set_tz_cache_location(str(cdir))
+        except Exception:  # noqa: BLE001
+            pass
+    return yf
+
+
+# ─────────────────────────── 네트워크·파일 도우미 ───────────────────────────
+_FILE_LOCKS: dict = collections.defaultdict(threading.Lock)
+_MISSING_URL: dict = {}      # 최근에 없던 주소(404) → 잠시 다시 묻지 않음
+
+
+def http_get(url: str, timeout=(10, 60), retries: int = 2, label: str = "", deadline: float = 600.0,
+             headers: dict | None = None) -> bytes:
+    """주소의 내용을 받습니다. 연결·읽기 시간 제한, 재시도, 큰 파일 진행 표시. 없는 주소(404)는 바로 FileNotFoundError."""
+    import requests
+    hit = _MISSING_URL.get(url)
+    if hit and time.time() - hit < 1200:
+        raise FileNotFoundError(url)
+    last: Exception | None = None
+    for attempt in range(retries + 1):
+        t0 = time.time()
+        try:
+            with requests.get(url, timeout=timeout, stream=True,
+                              headers={"User-Agent": UA, **(headers or {})}) as r:
+                if r.status_code == 404:
+                    _MISSING_URL[url] = time.time()
+                    raise FileNotFoundError(url)
+                r.raise_for_status()
+                total = int(r.headers.get("Content-Length") or 0)
+                buf, shown = bytearray(), time.time()
+                for chunk in r.iter_content(1 << 16):
+                    buf += chunk
+                    now = time.time()
+                    if now - t0 > deadline:
+                        raise TimeoutError(f"{deadline:.0f}초 안에 다 받지 못함")
+                    if label and now - shown > 3:
+                        shown = now
+                        mb = len(buf) / 1e6
+                        log(f"    {label} {mb:,.0f}" + (f"/{total / 1e6:,.0f}MB" if total else "MB"))
+                        progress(sub=label, done=len(buf), total=total or None)
+                return bytes(buf)
+        except FileNotFoundError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            last = e
+            detail("받기 실패(%d/%d) %s: %r", attempt + 1, retries + 1, url, e, level=logging.WARNING)
+            if attempt < retries:
+                time.sleep(1.5 * (attempt + 1))
+    raise last if last else RuntimeError(url)
+
+
+def read_csv_url(url: str, **kw) -> pd.DataFrame:
+    return pd.read_csv(io.BytesIO(http_get(url, timeout=(8, 30), retries=1)), **kw)
+
+
+def safe_replace(tmp: Path, path: Path, tries: int = 8) -> None:
+    """임시 파일을 제자리로 옮깁니다. 윈도우에서 백신·엑셀이 잠깐 붙잡고 있으면 잠시 뒤 다시 시도합니다."""
+    for i in range(tries):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if i == tries - 1:
+                raise
+            time.sleep(0.25 * (i + 1))
+
+
+def write_bytes_safe(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.part")
+    tmp.write_bytes(data)
+    try:
+        safe_replace(tmp, path)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+# ─────────────────────────────── 설정 ───────────────────────────────
+def parse_args(argv=None):
+    p = argparse.ArgumentParser(
+        description="추세추종 스크리너 (오닐 CAN SLIM + 미너비니 트렌드 템플릿·VCP)",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="예) python trend_screener.py --market kr --account 30000000 --risk 0.75",
+    )
+    g = p.add_argument_group("기본")
+    g.add_argument("--market", choices=["us", "kr"], default="us", help="us=미국, kr=한국(코스피·코스닥)")
+    g.add_argument("--account", type=float, default=50_000_000, help="계좌 총액(원). 기본 5천만 원")
+    g.add_argument("--fx", type=float, default=None,
+                   help="원/달러 환율. 미지정 시 자동 조회. 달러로 계산하려면 --fx 1 과 --account에 달러 금액")
+    g = p.add_argument_group("위험·비중")
+    g.add_argument("--risk", type=float, default=1.0, help="기본 1회 위험(계좌 대비 %%). 초보 0.5, 기본 1.0, 상한 2.5")
+    g.add_argument("--phase", default="보통", choices=list(PHASE_MULT) + list(PHASE_ALIAS),
+                   help="계좌 상태(점진적 노출): 확장 1.25 / 보통 1.0 / 방어 0.5 / 회복 0.25")
+    g.add_argument("--max-stop", type=float, default=8.0, help="최대 손절폭(%%). 오닐 7~8, 미너비니 상한 10")
+    g.add_argument("--min-stop", type=float, default=3.0,
+                   help="최소 손절폭(%%). 이보다 촘촘하면 일상 변동에 걸리므로 넓힘")
+    g.add_argument("--stop-buffer", type=float, default=0.5, help="마지막 수축 저점 아래 여유(%%)")
+    g.add_argument("--no-pyramid", action="store_true", help="분할 매수(50/30/20) 대신 한 번에 매수로 계산")
+    g.add_argument("--max-positions", type=int, default=6, help="최대 보유 종목 수")
+    g.add_argument("--max-heat", type=float, default=6.0, help="모든 손절이 동시에 맞을 때 총 손실 한도(%%)")
+    g.add_argument("--cap-us", type=float, default=25.0, help="미국 종목 1개 비중 상한(%%)")
+    g.add_argument("--cap-kospi", type=float, default=20.0, help="코스피 종목 1개 비중 상한(%%)")
+    g.add_argument("--cap-kosdaq", type=float, default=12.5, help="코스닥 종목 1개 비중 상한(%%)")
+    g = p.add_argument_group("필터")
+    g.add_argument("--min-price", type=float, default=10.0, help="미국: 최소 주가($)")
+    g.add_argument("--min-avg-vol", type=float, default=300_000, help="미국: 50일 평균 거래량(주) 하한")
+    g.add_argument("--min-value", type=float, default=50.0, help="한국: 50일 평균 거래대금 하한(억 원)")
+    g.add_argument("--max-1m-gain", type=float, default=None,
+                   help="최근 1개월 상승률이 이 값(%%)을 넘으면 매수 제외. 기본: 한국 35, 미국 사용 안 함")
+    g.add_argument("--eps-min", type=float, default=None, help="분기 EPS 성장 기준(%%). 기본: 미국 25, 한국 20")
+    g.add_argument("--rev-min", type=float, default=None, help="분기 매출 성장 기준(%%). 기본: 미국 25, 한국 15")
+    g = p.add_argument_group("셋업 판정")
+    g.add_argument("--buy-zone", type=float, default=5.0, help="피벗 위 매수 허용 범위(%%)")
+    g.add_argument("--near-zone", type=float, default=5.0, help="피벗 아래 '임박'으로 볼 범위(%%)")
+    g.add_argument("--piv-left", type=int, default=5, help="스윙 고점 판정: 왼쪽 봉 수")
+    g.add_argument("--piv-right", type=int, default=3, help="스윙 고점 판정: 오른쪽 확인 봉 수")
+    g.add_argument("--dry", type=float, default=0.8, help="거래량 수축 기준: 10일 평균 ÷ 50일 평균 이하")
+    g.add_argument("--breakout-vol", type=float, default=40.0, help="돌파일 거래량 기준: 50일 평균 대비 +%%")
+    g.add_argument("--ftd-pct", type=float, default=1.25, help="팔로스루 데이 최소 상승률(%%)")
+    g.add_argument("--market-state", default=None, choices=list(MARKET_RULES),
+                   help="시장 상태를 직접 지정(미지정 시 지수로 자동 판정)")
+    g = p.add_argument_group("데이터")
+    g.add_argument("--tickers", default=None,
+                   help="직접 지정한 종목만(쉼표 목록 또는 파일). 이때 RS는 이 목록 안에서의 순위")
+    g.add_argument("--limit", type=int, default=None, help="테스트용: 유니버스 앞쪽 N개만")
+    g.add_argument("--no-fundamentals", action="store_true", help="실적 조회 생략(빠름)")
+    g.add_argument("--fund-limit", type=int, default=60, help="실적을 조회할 상위 후보 수")
+    g.add_argument("--source", choices=["auto", "yahoo", "public"], default="auto",
+                   help="시세 출처. auto: 한국=한국거래소 공개 데이터, 미국=야후(실패 시 공개 미러). "
+                        "public: 공개 데이터만(미국은 S&P 500·나스닥 100)")
+    g.add_argument("--refresh", action="store_true", help="오늘 받은 캐시가 있어도 새로 다운로드")
+    g.add_argument("--top", type=int, default=20, help="화면에 보여줄 종목 수")
+    g.add_argument("--out", default="screener_output", help="결과 폴더")
+    g.add_argument("--cache", default="screener_cache", help="가격 캐시 폴더")
+    cfg = p.parse_args(argv)
+    cfg.phase = PHASE_ALIAS.get(cfg.phase, cfg.phase)
+    cfg.risk = float(np.clip(cfg.risk, 0.05, RISK_CEILING))
+    if cfg.max_1m_gain is None:
+        cfg.max_1m_gain = 35.0 if cfg.market == "kr" else 0.0
+    if cfg.eps_min is None:
+        cfg.eps_min = 25.0 if cfg.market == "us" else 20.0
+    if cfg.rev_min is None:
+        cfg.rev_min = 25.0 if cfg.market == "us" else 15.0
+    return cfg
+
+
+# ─────────────────────────────── 유니버스 ───────────────────────────────
+def _short_err(e: Exception) -> str:
+    """오류를 한 줄로(주소·긴 원문 없이)."""
+    t = type(e).__name__
+    m = str(e).split("\n")[0]
+    if "Max retries" in m or "NameResolution" in m or "ConnectTimeout" in m or "ConnectionError" in t:
+        return "인터넷 연결 실패"
+    if "Read timed out" in m or "Timeout" in t:
+        return "응답 시간 초과"
+    if isinstance(e, FileNotFoundError):
+        return "파일 없음"
+    return f"{t}: {m[:90]}"
+
+
+def get_universe_us() -> pd.DataFrame:
+    parts = []
+    for key, url in NASDAQ_URLS:
+        try:
+            txt = http_get(url, timeout=(8, 30), retries=1).decode("utf-8", "replace")
+            df = pd.read_csv(io.StringIO(txt), sep="|", dtype=str).fillna("")
+            first = df.columns[0]
+            df = df[~df[first].astype(str).str.startswith("File Creation Time")]
+            if key == "nasdaq":
+                df = df[(df["Test Issue"] == "N") & (df["ETF"] == "N") & (df["Financial Status"].isin(["N", ""]))]
+                df = df.rename(columns={"Symbol": "sym", "Security Name": "name"})
+                df["exch"] = "NASDAQ"
+            else:
+                df = df[(df["Test Issue"] == "N") & (df["ETF"] == "N")]
+                df = df.rename(columns={"ACT Symbol": "sym", "Security Name": "name"})
+                df["exch"] = df["Exchange"].map({"N": "NYSE", "A": "AMEX", "P": "AMEX", "Z": "BATS"}).fillna("")
+            parts.append(df[["sym", "name", "exch"]])
+        except Exception as e:  # noqa: BLE001
+            detail("나스닥 종목 목록(%s) 실패: %r", key, e, level=logging.WARNING)
+    if len(parts) < 2:
+        parts = []
+        log("  · 나스닥 공시 파일 대신 공개 종목 목록(깃허브)을 씁니다")
+        for ex, tv in (("nasdaq", "NASDAQ"), ("nyse", "NYSE"), ("amex", "AMEX")):
+            try:
+                import json as _json
+                js = _json.loads(http_get(US_SYMBOLS.format(ex=ex), timeout=(8, 60), retries=1))
+                parts.append(pd.DataFrame({"sym": [str(x.get("symbol", "")).strip().replace("/", ".") for x in js],
+                                           "name": [str(x.get("name", "")) for x in js], "exch": tv}))
+            except Exception as e:  # noqa: BLE001
+                detail("공개 종목 목록(%s) 실패: %r", ex, e, level=logging.WARNING)
+    if not parts:
+        raise RuntimeError("미국 종목 목록을 받지 못했습니다(인터넷 연결 확인). --tickers로 직접 지정할 수도 있습니다.")
+    u = pd.concat(parts, ignore_index=True).astype({"sym": str, "name": str, "exch": str})
+    u["sym"] = u["sym"].str.strip()
+    u = u[u["sym"] != ""]
+    bad_sym = u["sym"].str.contains(r"[\$\^=\s/]") | (
+        u["sym"].str.contains(".", regex=False) & ~u["sym"].str.fullmatch(r"[A-Z]+\.[A-C]"))
+    bad_name = (u["name"].str.contains(US_EXCLUDE_NAME, case=False, regex=True)
+                | u["name"].str.contains("%", regex=False))
+    u = u[~bad_sym & ~bad_name].drop_duplicates("sym")
+    u["yf"] = u["sym"].str.replace(".", "-", regex=False)
+    u["tv"] = np.where(u["exch"] != "", u["exch"] + ":" + u["sym"], u["sym"])
+    u["mkt"] = "US"
+    return u.reset_index(drop=True)
+
+
+def _normalize_krx_listing(df: pd.DataFrame) -> pd.DataFrame:
+    cols = {c.lower(): c for c in df.columns}
+    code_c = cols.get("code") or cols.get("종목코드") or cols.get("symbol")
+    name_c = cols.get("name") or cols.get("회사명") or cols.get("종목명")
+    out = pd.DataFrame({"sym": df[code_c].astype(str).str.strip().str.zfill(6), "name": df[name_c].astype(str)})
+    if "MarketId" in df.columns:
+        out["mkt"] = df["MarketId"].astype(str).map({"STK": "KOSPI", "KSQ": "KOSDAQ", "KNX": "KONEX"})
+    elif "Market" in df.columns:
+        m = df["Market"].astype(str).str.upper()
+        out["mkt"] = np.where(m.str.contains("KOSDAQ"), "KOSDAQ", np.where(m.str.contains("KOSPI"), "KOSPI", "KONEX"))
+    else:
+        out["mkt"] = df["_mkt"].astype(str) if "_mkt" in df.columns else "KOSPI"
+    out["dept"] = df["Dept"].astype(str) if "Dept" in df.columns else ""
+    return out
+
+
+def get_universe_kr() -> pd.DataFrame:
+    """한국 종목 목록. FinanceDataReader가 쓰는 공개 캐시(깃허브)를 직접 받습니다(가장 빠르고 로그인 불필요).
+    실패하면 한국거래소 KIND 상장법인 목록 → FinanceDataReader 순으로 시도합니다."""
+    raw = None
+    for i in range(0, 12):   # 1) 최근 영업일의 공개 캐시
+        d = (dt.date.today() - dt.timedelta(days=i))
+        if d.weekday() >= 5:
+            continue
+        try:
+            raw = read_csv_url(FDR_KRX_CACHE.format(d=d.isoformat()), dtype={"Code": str, "MarketId": str, "Dept": str})
+            if len(raw):
+                break
+        except Exception as e:  # noqa: BLE001
+            if not isinstance(e, FileNotFoundError):
+                detail("한국 종목 목록 캐시(%s) 실패: %r", d, e, level=logging.WARNING)
+            raw = None
+    if raw is None or len(raw) == 0:  # 2) KIND 상장법인 목록
+        try:
+            import requests
+            frames = []
+            for mt, mk in (("stockMkt", "KOSPI"), ("kosdaqMkt", "KOSDAQ")):
+                r = requests.get("https://kind.krx.co.kr/corpgeneral/corpList.do", timeout=(8, 30),
+                                 params={"method": "download", "searchType": "13", "marketType": mt},
+                                 headers={"User-Agent": UA})
+                r.encoding = "euc-kr"
+                t = pd.read_html(io.StringIO(r.text), header=0)[0]
+                t["_mkt"] = mk
+                frames.append(t)
+            raw = pd.concat(frames, ignore_index=True)
+            raw["MarketId"] = raw["_mkt"].map({"KOSPI": "STK", "KOSDAQ": "KSQ"})
+            log("  · 한국거래소 KIND 상장법인 목록을 씁니다")
+        except Exception as e:  # noqa: BLE001
+            detail("KIND 목록 실패: %r", e, level=logging.WARNING)
+            raw = None
+    if raw is None or len(raw) == 0:  # 3) FinanceDataReader (실패하면 오류 페이지를 print하므로 화면 출력은 로그로 돌아감)
+        try:
+            import FinanceDataReader as fdr
+            raw = fdr.StockListing("KRX")
+        except Exception as e:  # noqa: BLE001
+            raise RuntimeError(f"한국 종목 목록을 받지 못했습니다({_short_err(e)}). 인터넷 연결을 확인하세요.") from e
+    u = _normalize_krx_listing(raw)
+    u = u[u["mkt"].isin(["KOSPI", "KOSDAQ"])]
+    u = u[u["sym"].str[-1] == "0"]                       # 우선주(끝자리 5·7·9·K·L) 제외
+    u = u[~u["name"].str.contains("스팩", regex=False)]
+    u = u[~u["dept"].str.contains("관리종목|SPAC|투자주의환기", na=False)]
+    u["yf"] = u["sym"] + np.where(u["mkt"] == "KOSPI", ".KS", ".KQ")
+    u["tv"] = "KRX:" + u["sym"]
+    u["exch"] = "KRX"
+    return u.drop_duplicates("sym").reset_index(drop=True)[["sym", "name", "exch", "yf", "tv", "mkt"]]
+
+
+def load_universe(market: str, cache_dir: Path) -> pd.DataFrame:
+    """종목 목록(하루 한 번 받아 저장). 받기에 실패하면 가장 최근에 저장한 목록을 씁니다."""
+    cache_dir = Path(cache_dir)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    today = dt.date.today()
+    p = cache_dir / f"universe_{market}_{today:%Y%m%d}.parquet"
+    if p.exists():
+        try:
+            return pd.read_parquet(p)
+        except Exception as e:  # noqa: BLE001
+            detail("종목 목록 캐시 읽기 실패, 다시 받음: %r", e, level=logging.WARNING)
+    try:
+        df = get_universe_us() if market == "us" else get_universe_kr()
+        try:
+            tmp = p.with_name(p.name + f".{os.getpid()}.part")
+            df.to_parquet(tmp, index=False)
+            safe_replace(tmp, p)
+            for old in sorted(cache_dir.glob(f"universe_{market}_*.parquet"))[:-3]:
+                old.unlink(missing_ok=True)
+            for old in cache_dir.glob(f"universe_{market}_*.pkl"):
+                old.unlink(missing_ok=True)
+        except Exception as e:  # noqa: BLE001
+            detail("종목 목록 저장 실패: %r", e, level=logging.WARNING)
+        return df
+    except Exception as e:
+        olds = sorted(cache_dir.glob(f"universe_{market}_*.parquet"))
+        for old in reversed(olds):
+            try:
+                df = pd.read_parquet(old)
+                log(f"  · 오늘 종목 목록을 받지 못해 {old.stem.split('_')[-1]} 목록을 씁니다({_short_err(e)})")
+                return df
+            except Exception:  # noqa: BLE001
+                continue
+        raise
+
+
+def apply_ticker_filter(uni: pd.DataFrame, cfg) -> pd.DataFrame:
+    if cfg.tickers:
+        src = cfg.tickers
+        if os.path.exists(src):
+            src = Path(src).read_text(encoding="utf-8")
+        wanted = [t.strip().upper() for t in re.split(r"[,\s]+", src) if t.strip()]
+        wanted = [w.split(":")[-1] for w in wanted]
+        if cfg.market == "kr":
+            wanted = [w.split(".")[0].zfill(6) for w in wanted]
+        sel = uni[uni["sym"].str.upper().isin(wanted)]
+        missing = sorted(set(wanted) - set(sel["sym"].str.upper()))
+        if missing:
+            log(f"  · 목록에 없는 종목은 그대로 시도합니다: {', '.join(missing[:10])}")
+            extra = pd.DataFrame({"sym": missing, "name": missing, "exch": "", "mkt": "US" if cfg.market == "us" else "KOSPI"})
+            extra["yf"] = extra["sym"].str.replace(".", "-", regex=False) if cfg.market == "us" else extra["sym"] + ".KS"
+            extra["tv"] = extra["sym"] if cfg.market == "us" else "KRX:" + extra["sym"]
+            sel = pd.concat([sel, extra], ignore_index=True)
+        uni = sel
+        log(f"  · 직접 지정한 {len(uni)}개 종목만 분석합니다. RS 등급은 이 목록 안에서의 상대 순위입니다.")
+    if cfg.limit:
+        uni = uni.head(cfg.limit)
+    return uni.reset_index(drop=True)
+
+
+# ─────────────────────────────── 가격 데이터 ───────────────────────────────
+def _split_fields(df: pd.DataFrame, part: list) -> dict:
+    out = {}
+    if isinstance(df.columns, pd.MultiIndex):
+        lv0 = set(df.columns.get_level_values(0))
+        if "Close" not in lv0:
+            df = df.swaplevel(0, 1, axis=1)
+            lv0 = set(df.columns.get_level_values(0))
+        for f in FIELDS:
+            out[f] = df[f] if f in lv0 else pd.DataFrame(index=df.index)
+    else:
+        for f in FIELDS:
+            out[f] = df[[f]].rename(columns={f: part[0]}) if f in df.columns else pd.DataFrame(index=df.index)
+    return out
+
+
+_YF_PERMANENT = ("possibly delisted", "no price data", "no timezone", "Quote not found", "No data found",
+                 "delisted", "YFTzMissingError", "YFPricesMissingError", "Not Found", "404", "YFInvalidPeriodError")
+_YF_LIMIT = ("Too Many Requests", "Rate limit", "RateLimit", "rate-limit", " 429")
+
+
+def _parse_yf_errors(lines: list) -> tuple:
+    """yfinance 오류 메시지 → (영구 실패 종목, 일시 실패 종목, 요청 제한 여부)."""
+    perm, temp, limited = set(), set(), False
+    for ln in lines:
+        m = re.match(r"^\s*\[(.*?)\]:\s*(.*)$", ln, re.S)
+        if m:
+            syms, msg = re.findall(r"'([^']+)'", m.group(1)), m.group(2)
+        else:
+            m2 = re.match(r"^\$?([A-Z0-9][A-Z0-9.\-^=]*):\s*(.*)$", ln, re.S)
+            syms, msg = ([m2.group(1)] if m2 else []), ln
+        lim = any(k in msg for k in _YF_LIMIT)
+        limited = limited or lim
+        if not syms:
+            continue
+        if lim:
+            temp.update(syms)
+        elif any(k in msg for k in _YF_PERMANENT):
+            perm.update(syms)
+        else:
+            temp.update(syms)
+    return perm, temp, limited
+
+
+def _fmt_secs(x: float) -> str:
+    x = max(0, int(x))
+    return f"{x // 60}분 {x % 60:02d}초" if x >= 60 else f"{x}초"
+
+
+def _concat_fields(acc: dict) -> dict:
+    panel = {}
+    for f in FIELDS:
+        if acc[f]:
+            x = pd.concat(acc[f], axis=1)
+            x = x.loc[:, ~x.columns.duplicated()]
+            panel[f] = x.sort_index()
+        else:
+            panel[f] = pd.DataFrame()
+    return panel
+
+
+def _yf_call(yf, part: list, start: str, threads: int):
+    kw = dict(start=start, interval="1d", auto_adjust=True, progress=False, threads=max(1, min(threads, len(part))),
+              group_by="column")
+    try:
+        try:
+            return yf.download(part, multi_level_index=True, timeout=20, **kw)
+        except TypeError:
+            return yf.download(part, **kw)
+    except Exception as e:  # noqa: BLE001
+        detail("야후 다운로드 예외(%d개): %r", len(part), e, level=logging.WARNING)
+        _YF_CAPTURE.lines.append(f"['{part[0]}']: {e!r}")
+        _YF_CAPTURE.count += 1
+        return None
+
+
+def yf_download_ex(symbols: list, start: str, chunk: int = 200, pause: float = 1.0, label: str = "",
+                   max_rounds: int = 3) -> tuple:
+    """야후에서 여러 종목 일봉을 받습니다.
+    · 요청 제한(429)이 오면 쉬었다가(15→30→60→90초) 동시 요청 수·묶음 크기를 줄여 천천히 이어 받고,
+      제한이 풀리면 다시 속도를 올립니다. 5번 연속 제한이면 멈추고, 받지 못한 종목은 다음 스캔 때 이어 받습니다.
+    · 상장폐지 등 '시세 없음' 종목은 다시 시도하지 않고, 시간 초과 등 일시 실패만 다시 받습니다.
+    돌려주는 값: (시세 묶음, 야후에 시세가 없는 종목 집합)."""
+    yf = _need_yf()
+    symbols = list(dict.fromkeys(str(x) for x in symbols))
+    acc = {f: [] for f in FIELDS}
+    got, permanent = set(), set()
+    max_thr = max(2, min(8, os.cpu_count() or 4))
+    thr, size, gap = max_thr, chunk, pause
+    consec, clean, stopped, t0 = 0, 0, False, time.time()
+    pending, total_all = symbols[:], len(symbols)
+    for rnd in range(1, max_rounds + 1):
+        if not pending or stopped:
+            break
+        if rnd > 1:
+            if label:
+                log(f"  · 받지 못한 {len(pending):,}개 종목을 다시 받습니다({rnd}차)")
+            time.sleep(3 * (rnd - 1))
+            size, gap = min(size, 50), max(gap, 2.0)
+        retry, empty, i, n_all = [], 0, 0, len(pending)
+        while i < n_all:
+            part = pending[i:i + size]
+            i += len(part)
+            n0 = _YF_CAPTURE.count
+            df = _yf_call(yf, part, start, thr)
+            perm, _temp, limited = _parse_yf_errors(_YF_CAPTURE.since(n0))
+            ok = set()
+            if df is not None and not df.empty:
+                g = _split_fields(df, part)
+                c = g["Close"]
+                if not c.empty:
+                    ok = set(c.columns[c.notna().sum() > 0])
+                    for f in FIELDS:
+                        if not g[f].empty:
+                            acc[f].append(g[f][[x for x in g[f].columns if x in ok]])
+            got |= ok
+            permanent |= perm - ok
+            retry += [x for x in part if x not in ok and x.upper() not in ok and x.upper() not in perm]
+            if limited:
+                consec += 1
+                clean = 0
+                if consec >= 5:
+                    log("  ! 야후 요청 제한이 계속돼 여기까지만 받습니다. 30분~1시간 뒤 다시 스캔하면 나머지를 이어 받습니다.")
+                    retry += pending[i:]
+                    stopped = True
+                    break
+                thr, size, gap = max(2, thr // 2), max(50, size // 2), min(5.0, gap * 2)
+                wait = (15, 30, 60, 90)[consec - 1]
+                log(f"  · 야후가 잠시 요청을 제한했습니다. {wait}초 쉬었다가 더 천천히 이어 받습니다(정상 동작)")
+                progress(note=f"야후 요청 제한: {wait}초 대기")
+                time.sleep(wait)
+            else:
+                if ok:
+                    consec, empty = 0, 0
+                    clean += 1
+                    if clean >= 3 and (thr < max_thr or size < chunk):     # 제한이 풀리면 조금씩 다시 빠르게
+                        thr, size, gap, clean = min(max_thr, thr + 1), min(chunk, size + 25), max(pause, gap * 0.75), 0
+                else:
+                    empty += 1
+                    if not got and empty >= 2 and n_all > size:
+                        log("  ! 야후 파이낸스에서 시세를 받지 못하고 있습니다(접속 차단·일시 제한). 야후 조회를 멈춥니다.")
+                        return _concat_fields(acc), permanent
+            if label:
+                done = len(got) + len(permanent) if rnd == 1 else i
+                base = total_all if rnd == 1 else n_all
+                el = time.time() - t0
+                eta = el / max(done, 1) * (base - done) if rnd == 1 and done else 0
+                tag = label if rnd == 1 else f"{label} 재시도"
+                log(f"  {tag} {min(done, base):,}/{base:,}" + (f" · 남은 시간 약 {_fmt_secs(eta)}" if eta > 5 else ""))
+                progress(done=min(done, base), total=base, note=tag)
+            if i < n_all:
+                time.sleep(gap)
+        pending = list(dict.fromkeys(retry))
+    if label and permanent:
+        log(f"  · 야후에 시세가 없는 {len(permanent):,}개 종목(상장폐지·신규 상장·이름 변경 등)은 제외했습니다")
+    if label and pending:
+        log(f"  · 이번에 받지 못한 {len(pending):,}개 종목은 다음 스캔 때 이어 받습니다")
+        detail("끝까지 받지 못한 종목 %d개: %s", len(pending), ",".join(pending[:80]))
+    return _concat_fields(acc), permanent
+
+
+def yf_download(symbols: list, start: str, chunk: int = 200, pause: float = 1.0, label: str = "") -> dict:
+    return yf_download_ex(symbols, start, chunk=chunk, pause=pause, label=label)[0]
+
+
+def _merge_panels(a: dict, b: dict) -> dict:
+    out = {}
+    for f in FIELDS:
+        if a.get(f) is None or a[f].empty:
+            out[f] = b.get(f, pd.DataFrame())
+        elif b.get(f) is None or b[f].empty:
+            out[f] = a[f]
+        else:
+            x = pd.concat([a[f], b[f].loc[:, ~b[f].columns.isin(a[f].columns)]], axis=1)
+            out[f] = x.sort_index()
+    return out
+
+
+def _fdr_download(codes: list, start: str) -> dict:
+    """한국 종목 마지막 대체 경로: FinanceDataReader(네이버 시세). 종목당 1회 요청이라 느립니다."""
+    import FinanceDataReader as fdr
+    acc = {f: {} for f in FIELDS}
+    t0 = time.time()
+    for n, code in enumerate(codes, 1):
+        try:
+            d = fdr.DataReader(code.split(".")[0], start)
+            for f in FIELDS:
+                if f in d.columns:
+                    acc[f][code] = d[f]
+        except Exception:  # noqa: BLE001
+            pass
+        if n % 100 == 0:
+            log(f"  대체 경로 {n:,}/{len(codes):,}")
+            progress(done=n, total=len(codes), note="네이버 시세")
+        if time.time() - t0 > 900:
+            log("  · 대체 경로가 너무 오래 걸려 여기까지만 씁니다")
+            break
+    return {f: pd.DataFrame(acc[f]).sort_index() for f in FIELDS}
+
+
+_DL_FAIL: dict = {}
+
+
+def _download(url: str, path: Path, max_age_hours: float | None = 6.0, label: str = "") -> Path:
+    """파일을 받아 캐시 폴더에 둡니다. max_age_hours보다 새 파일이 있으면 그대로 씁니다(None = 있으면 항상 사용).
+    받기에 실패하면 예전 파일을 씁니다(15분 동안은 다시 시도하지 않음)."""
+    path = Path(path)
+    with _FILE_LOCKS[str(path)]:
+        if path.exists():
+            age = (time.time() - path.stat().st_mtime) / 3600
+            if max_age_hours is None or age < max_age_hours:
+                return path
+            if time.time() - _DL_FAIL.get(str(path), 0) < 900:
+                return path
+        try:
+            data = http_get(url, timeout=(10, 60), retries=2, label=label)
+            write_bytes_safe(path, data)
+        except Exception as e:  # noqa: BLE001
+            if path.exists():
+                _DL_FAIL[str(path)] = time.time()
+                log(f"  · 새 파일을 받지 못해 저장된 파일({dt.datetime.fromtimestamp(path.stat().st_mtime):%m-%d %H:%M})을 씁니다"
+                    f": {_short_err(e)}")
+            else:
+                raise
+    return path
+
+
+def _empty_panel() -> dict:
+    return {f: pd.DataFrame() for f in FIELDS}
+
+
+_MEMO: dict = {}
+_MEMO_LOCK = threading.RLock()
+KRX_COLS = ["Date", "Code", "Open", "High", "Low", "Close", "Volume", "Stocks"]
+
+
+def _krx_day(day: dt.date, cache_dir: Path):
+    """공개 데이터셋에 아직 안 올라온 최근 거래일 하루치(FinanceDataReader 일별 캐시). 지난 날짜는 디스크에 보관."""
+    p = Path(cache_dir) / "krx_days" / f"{day.isoformat()}.csv"
+    try:
+        if p.exists():
+            x = pd.read_csv(p, dtype={"Code": str})
+        else:
+            data = http_get(FDR_KRX_CACHE.format(d=day.isoformat()), timeout=(6, 25), retries=0)
+            x = pd.read_csv(io.BytesIO(data), dtype={"Code": str})
+            if day < dt.date.today():
+                write_bytes_safe(p, data)
+        if not set(KRX_COLS[1:]).issubset(x.columns) or x.empty:
+            return None
+        x["Date"] = pd.Timestamp(day)
+        return x[KRX_COLS]
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _wide(x: pd.DataFrame) -> dict:
+    """한 덩어리(긴 표: 날짜·종목·값)를 필드별 넓은 표(날짜 × 종목)로. pivot보다 메모리를 훨씬 적게 씁니다."""
+    x = x[x["Code"].notna()]
+    code = x["Code"].astype(str).str.zfill(6).to_numpy()
+    date = pd.to_datetime(x["Date"]).to_numpy()
+    keep = ~pd.DataFrame({"d": date, "c": code}).duplicated(keep="last").to_numpy()
+    code, date = code[keep], date[keep]
+    di, du = pd.factorize(date, sort=True)
+    ci, cu = pd.factorize(code, sort=True)
+    out = {}
+    for f in KRX_COLS[2:]:
+        m = np.full((len(du), len(cu)), np.nan)
+        m[di, ci] = pd.to_numeric(x[f], errors="coerce").to_numpy(dtype=float)[keep]
+        out[f] = pd.DataFrame(m, index=pd.DatetimeIndex(du, name="Date"), columns=pd.Index(cu, name="Code"))
+    return out
+
+
+def _krx_full(cache_dir: Path, start_year: int | None = None) -> dict | None:
+    """한국거래소 전 종목 보정 시세(모든 종목). 파일·추가 일자가 바뀌지 않으면 메모리에 둔 결과를 다시 씁니다."""
+    cache_dir = Path(cache_dir)
+    today = dt.date.today()
+    y0 = start_year or (today - dt.timedelta(days=760)).year
+    with _MEMO_LOCK:
+        files = []
+        for y in range(y0, today.year + 1):
+            p = cache_dir / f"krx_{y}.parquet"
+            try:
+                _download(KRX_MARCAP.format(y=y), p, max_age_hours=6 if y == today.year else None,
+                          label=f"한국 {y}년 시세 파일")
+                files.append(p)
+            except FileNotFoundError:
+                if not (y == today.year and today.timetuple().tm_yday <= 20):
+                    log(f"  ! {y}년 한국거래소 데이터 파일이 아직 없습니다")
+            except Exception as e:  # noqa: BLE001
+                log(f"  ! {y}년 한국거래소 데이터를 받지 못했습니다: {_short_err(e)}")
+        if not files:
+            return None
+        sig = tuple((p.name, int(p.stat().st_mtime)) for p in files)
+        hit = _MEMO.get("krx")
+        if hit and hit["sig"] == sig:
+            last = hit["base_last"]
+        else:
+            last = None
+            for p in files:
+                try:
+                    import pyarrow.parquet as pq
+                    t = pq.read_table(p, columns=["Date"]).column(0).to_pandas()
+                    mx = pd.to_datetime(t).max()
+                    last = mx if last is None or mx > last else last
+                except Exception:  # noqa: BLE001
+                    last = None
+                    break
+            last = last.date() if last is not None else today - dt.timedelta(days=10)
+        extra, day = [], last + dt.timedelta(days=1)
+        while day <= today:
+            if day.weekday() < 5:
+                x = _krx_day(day, cache_dir)
+                if x is not None:
+                    extra.append(x)
+            day += dt.timedelta(days=1)
+        ex_sig = tuple(str(x["Date"].iloc[0].date()) for x in extra)
+        if hit and hit["sig"] == sig and hit["ex_sig"] == ex_sig:
+            return hit["panel"]
+        pieces = [_wide(pd.read_parquet(p, columns=KRX_COLS)) for p in files] + [_wide(x) for x in extra]
+        pv = {}
+        for f in KRX_COLS[2:]:
+            w = pd.concat([pc[f] for pc in pieces], axis=0, join="outer", sort=True)
+            pv[f] = w[~w.index.duplicated(keep="last")].sort_index().astype(float)
+        del pieces
+        C = pv["Close"].where(pv["Close"] > 0)
+        S = pv["Stocks"].where(pv["Stocks"] > 0).ffill()
+        rs, rc = S / S.shift(1), C / C.shift(1)
+        event = ((rc > 1.32) | (rc < 0.68)) & ((rs > 1.25) | (rs < 0.8))   # ±30% 가격제한폭 밖 + 주식수 변화
+        ev = (1 / rs).where(event, 1.0).fillna(1.0)
+        mult = ev.iloc[::-1].cumprod().iloc[::-1].shift(-1).fillna(1.0)
+        out = {"Close": C * mult}
+        for f in ("Open", "High", "Low"):
+            out[f] = pv[f].where(pv[f] > 0).fillna(C) * mult
+        out["Volume"] = pv["Volume"] / mult
+        out = {f: out[f].sort_index() for f in FIELDS}
+        out["_events"] = event
+        _MEMO["krx"] = {"sig": sig, "ex_sig": ex_sig, "base_last": last, "panel": out}
+        detail("한국 시세 묶음 계산: %d일 × %d종목 (추가 %d일)", len(C), C.shape[1], len(extra))
+        return out
+
+
+def krx_panel(yf_syms: list, start: str, cache_dir: Path, quiet: bool = False) -> dict:
+    """한국거래소 전 종목 일별 시세(FinanceData 공개 데이터셋). 액면분할·병합·감자는 상장주식수 변화로 보정합니다."""
+    full = _krx_full(cache_dir, min(pd.Timestamp(start).year, (dt.date.today() - dt.timedelta(days=760)).year))
+    if full is None:
+        return _empty_panel()
+    codes = {str(s).split(".")[0]: s for s in yf_syms}
+    have = [c for c in codes if c in full["Close"].columns]
+    if not have:
+        return _empty_panel()
+    st = pd.Timestamp(start)
+    out = {f: full[f].loc[full[f].index >= st, have].rename(columns=codes) for f in FIELDS}
+    if not quiet:
+        n_ev = int(full["_events"].loc[full["_events"].index >= st, have].values.sum())
+        if n_ev:
+            log(f"  · 액면분할·병합 등 {n_ev}건을 주가에 반영했습니다")
+    return out
+
+
+def krx_index(key: str, start: str, cache_dir: Path):
+    """코스피(ks11)·코스닥(kq11) 일별 지수(FinanceData 공개 데이터)."""
+    start_ts = pd.Timestamp(start)
+    frames = []
+    today = dt.date.today()
+    for y in range(start_ts.year, today.year + 1):
+        p = Path(cache_dir) / f"idx_{key}_{y}.csv"
+        try:
+            _download(KRX_INDEX.format(s=key, y=y), p, max_age_hours=6 if y == today.year else None)
+            frames.append(pd.read_csv(p, index_col="Date", parse_dates=True))
+        except Exception:  # noqa: BLE001
+            continue
+    if not frames:
+        return None
+    df = pd.concat(frames).sort_index()
+    df = df[~df.index.duplicated(keep="last")]
+    return df.loc[start_ts:, [c for c in FIELDS if c in df.columns]]
+
+
+def _us_mirror(cache_dir: Path) -> pd.DataFrame:
+    p = Path(cache_dir) / "us_mirror.parquet"
+    _download(US_MIRROR, p, max_age_hours=6, label="미국 공개 미러")
+    with _MEMO_LOCK:
+        sig = int(p.stat().st_mtime)
+        hit = _MEMO.get("usm")
+        if hit and hit[0] == sig:
+            return hit[1]
+        d = pd.read_parquet(p)
+        d["date"] = pd.to_datetime(d["date"])
+        d["ticker"] = d["ticker"].astype(str)
+        d = d.drop_duplicates(["date", "ticker"], keep="last")
+        _MEMO["usm"] = (sig, d)
+        return d
+
+
+def us_mirror_panel(symbols: list, start: str, cache_dir: Path) -> dict:
+    """미국 대체 데이터: S&P 500·나스닥 100(+지수) 수정주가 2년치(깃허브 공개 미러, 원천은 야후)."""
+    d = _us_mirror(cache_dir)
+    d = d[(d["date"] >= pd.Timestamp(start)) & d["ticker"].isin(set(map(str, symbols)))]
+    if d.empty:
+        return _empty_panel()
+    return {F: d.pivot(index="date", columns="ticker", values=f).astype(float).sort_index()
+            for F, f in (("Open", "open"), ("High", "high"), ("Low", "low"), ("Close", "close"), ("Volume", "volume"))}
+
+
+def _got(panel: dict) -> set:
+    c = panel.get("Close") if panel else None
+    return set() if c is None or c.empty else set(c.columns[c.notna().sum() > 30])
+
+
+def load_symbol_history(market: str, yf_sym: str, start: str, cache_dir: Path, source: str = "auto") -> dict:
+    """한 종목 시세(앱 차트용). 스캔과 같은 출처 순서를 씁니다."""
+    order = (["public", "yahoo"] if market == "kr" else ["yahoo", "public"]) if source == "auto" else [source]
+    for src in order:
+        try:
+            if src == "public":
+                p = (krx_panel([yf_sym], start, cache_dir, quiet=True) if market == "kr"
+                     else us_mirror_panel([yf_sym], start, cache_dir))
+            else:
+                p = yf_download([yf_sym], start, chunk=1)
+            if yf_sym in _got(p):
+                return p
+        except Exception as e:  # noqa: BLE001
+            detail("한 종목 시세(%s, %s) 실패: %r", yf_sym, src, e, level=logging.WARNING)
+            continue
+    return _empty_panel()
+
+
+def load_prices(uni: pd.DataFrame, cfg, cache_dir: Path) -> dict:
+    cache_dir = Path(cache_dir)
+    syms = uni["yf"].astype(str).tolist()
+    src = getattr(cfg, "source", "auto")
+    key = hashlib.md5((",".join(syms) + src).encode()).hexdigest()[:8]
+    cache = cache_dir / f"{cfg.market}_{dt.date.today():%Y%m%d}_{key}.pkl"
+    start = (dt.date.today() - dt.timedelta(days=470)).isoformat()
+    for old in cache_dir.glob(f"{cfg.market}_*_*.pkl"):          # 지난 날짜 캐시 정리
+        if old.name[len(cfg.market) + 1:len(cfg.market) + 9] < f"{dt.date.today() - dt.timedelta(days=3):%Y%m%d}":
+            try:
+                old.unlink()
+            except OSError:
+                pass
+    panel, perm, from_yahoo = None, set(), False
+    if cache.exists() and not cfg.refresh:
+        try:
+            obj = pd.read_pickle(cache)
+            if isinstance(obj, dict) and "panel" in obj:
+                panel, perm, from_yahoo = obj["panel"], set(obj.get("perm", ())), bool(obj.get("yahoo"))
+            elif isinstance(obj, dict) and "Close" in obj:
+                panel = obj
+            log(f"  · 오늘 받은 가격 캐시 사용({len(_got(panel)):,}개 종목)")
+        except Exception as e:  # noqa: BLE001
+            detail("가격 캐시 읽기 실패, 새로 받음: %r", e, level=logging.WARNING)
+            panel = None
+    if panel is not None:
+        miss = [s for s in syms if s not in _got(panel) and s.upper() not in perm]
+        if from_yahoo and src in ("auto", "yahoo") and len(miss) > max(20, 0.01 * len(syms)):
+            log(f"  · 지난번에 받지 못한 {len(miss):,}개 종목을 이어서 받습니다")
+            more, p2 = yf_download_ex(miss, start, label="가격(이어 받기)")
+            panel, perm = _merge_panels(panel, more), perm | p2
+            _save_price_cache(cache, panel, perm, True)
+        _log_coverage(panel, syms)
+        return panel
+    panel = _empty_panel()
+    if cfg.market == "kr":
+        if src in ("auto", "public"):
+            log(f"  · 한국거래소 전 종목 시세(FinanceData 공개 데이터)를 확인하는 중: {len(syms):,}개 종목")
+            progress(note="한국거래소 공개 데이터")
+            try:
+                panel = krx_panel(syms, start, cache_dir)
+            except Exception as e:  # noqa: BLE001
+                detail("한국거래소 공개 데이터 실패: %r", e, level=logging.WARNING)
+                log(f"  ! 한국거래소 공개 데이터 실패: {_short_err(e)}")
+        if src in ("auto", "yahoo") and len(_got(panel)) < 0.5 * len(syms):
+            missing = [s for s in syms if s not in _got(panel)]
+            log(f"  · 야후 파이낸스로 {len(missing):,}개 종목을 받습니다(수 분 걸릴 수 있습니다)")
+            more, perm = yf_download_ex(missing, start, label="가격")
+            panel, from_yahoo = _merge_panels(panel, more), True
+        if len(_got(panel)) < 0.5 * len(syms):
+            try:
+                rest = [s for s in syms if s not in _got(panel)]
+                log("  · FinanceDataReader(네이버 시세)로 보충합니다")
+                panel = _merge_panels(panel, _fdr_download(rest, start))
+            except ImportError:
+                pass
+    else:
+        if src in ("auto", "yahoo"):
+            log(f"  · 야후 파이낸스에서 받는 중: {len(syms):,}개 종목(처음엔 5~15분, 같은 날 다시 하면 캐시 사용)")
+            panel, perm = yf_download_ex(syms, start, label="가격")
+            from_yahoo = True
+        if src == "public" or len(_got(panel)) < 0.5 * len(syms):
+            log("  · 대체 데이터(깃허브 공개 미러: S&P 500·나스닥 100, 원천 야후)를 씁니다. "
+                "이 경우 분석 대상이 약 550개 대형주로 줄고 RS 등급도 그 안에서의 순위입니다.")
+            try:
+                panel = _merge_panels(panel, us_mirror_panel([s for s in syms if s not in _got(panel)], start, cache_dir))
+            except Exception as e:  # noqa: BLE001
+                log(f"  ! 대체 데이터도 실패: {_short_err(e)}")
+    got = _got(panel)
+    if not got:
+        raise RuntimeError("가격 데이터를 하나도 받지 못했습니다. 인터넷 연결을 확인하고 잠시 후 다시 실행하세요.")
+    _save_price_cache(cache, panel, perm, from_yahoo)
+    _log_coverage(panel, syms)
+    return panel
+
+
+def _save_price_cache(cache: Path, panel: dict, perm: set, from_yahoo: bool) -> None:
+    try:
+        tmp = cache.with_name(cache.name + f".{os.getpid()}.part")
+        pd.to_pickle({"panel": {f: panel[f] for f in FIELDS}, "perm": sorted(perm), "yahoo": from_yahoo}, tmp)
+        safe_replace(tmp, cache)
+    except Exception as e:  # noqa: BLE001
+        detail("가격 캐시 저장 실패: %r", e, level=logging.WARNING)
+
+
+def _log_coverage(panel: dict, syms: list) -> None:
+    got = _got(panel)
+    last = panel["Close"].index.max()
+    log(f"  · 시세 확보: {len(got):,}/{len(syms):,}개 종목, 마지막 날짜 {last.date() if pd.notna(last) else '-'}")
+
+
+def load_indexes(cfg, cache_dir: Path | None = None) -> dict:
+    cache_dir = Path(cache_dir or getattr(cfg, "cache", "screener_cache"))
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    start = (dt.date.today() - dt.timedelta(days=3 * 365)).isoformat()
+    src = getattr(cfg, "source", "auto")
+    out = {}
+    for ysym, label, key in INDEX_SPECS[cfg.market]:
+        df = None
+        if cfg.market == "kr":
+            tries = ["krx", "yahoo"] if src != "yahoo" else ["yahoo", "krx"]
+        else:
+            tries = ["yahoo", "mirror"] if src != "public" else ["mirror"]
+        for t in tries:
+            try:
+                if t == "krx":
+                    df = krx_index({"KOSPI": "ks11", "KOSDAQ": "kq11"}[key], start, cache_dir)
+                elif t == "mirror":
+                    p = us_mirror_panel([ysym], (dt.date.today() - dt.timedelta(days=760)).isoformat(), cache_dir)
+                    df = pd.DataFrame({f: p[f][ysym] for f in FIELDS}) if ysym in _got(p) else None
+                else:
+                    p = yf_download([ysym], start, chunk=1)
+                    df = pd.DataFrame({f: p[f].iloc[:, 0] for f in FIELDS if not p[f].empty}) if _got(p) else None
+            except Exception as e:  # noqa: BLE001
+                detail("지수 %s(%s) 실패: %r", ysym, t, e, level=logging.WARNING)
+                df = None
+            if df is not None and "Close" in df and df["Close"].dropna().size > 60:
+                break
+            df = None
+        if df is None:
+            log(f"  ! 지수 데이터 없음: {label}")
+            continue
+        df.index = pd.to_datetime(df.index)
+        if getattr(df.index, "tz", None) is not None:
+            df.index = df.index.tz_localize(None)
+        out[key] = {"label": label, "df": df.sort_index()}
+    return out
+
+
+def get_usdkrw(cfg) -> float:
+    if getattr(cfg, "fx", None):
+        return float(cfg.fx)
+    try:
+        yf = _need_yf()
+        h = yf.Ticker("KRW=X").history(period="10d")
+        v = float(h["Close"].dropna().iloc[-1])
+        if 500 < v < 3000:
+            return v
+    except Exception as e:  # noqa: BLE001
+        detail("환율(야후) 실패: %r", e, level=logging.WARNING)
+    try:
+        import json as _json
+        j = _json.loads(http_get("https://open.er-api.com/v6/latest/USD", timeout=(6, 15), retries=0))
+        v = float(j["rates"]["KRW"])
+        if 500 < v < 3000:
+            return v
+    except Exception as e:  # noqa: BLE001
+        detail("환율(대체) 실패: %r", e, level=logging.WARNING)
+    log("  ! 환율 자동 조회 실패 → 1,400원으로 계산합니다(설정에서 환율을 직접 넣을 수 있습니다)")
+    return 1400.0
+
+
+# ─────────────────────────────── 시장 상태 ───────────────────────────────
+def _ma_state(c: pd.Series) -> str:
+    s50, s200 = c.rolling(50).mean().iloc[-1], c.rolling(200).mean().iloc[-1]
+    last = c.iloc[-1]
+    if last > s50 and s50 > s200:
+        return "상승 확인"
+    if last > s200:
+        return "압력 받는 상승"
+    return "조정"
+
+
+def market_state(df: pd.DataFrame, ftd_pct: float = 1.25) -> dict:
+    """IBD식 시장 상태 근사.
+    · 분산일: 지수가 0.2% 이상 하락 + 전일보다 거래량 증가. 25거래일이 지나거나
+      지수가 그날 종가보다 5% 이상 오르면 소멸. 팔로스루 데이 이전 분산일은 세지 않음.
+    · 조정 진입: 종가 < 50일선 이면서 (분산일 6개 이상 또는 63일 고점 대비 -8% 이하)
+    · 조정 탈출: 랠리 시도 4일째 이후 +1.25% 이상 상승 + 전일보다 거래량 증가(팔로스루 데이)
+      (보완 규칙: FTD가 없어도 50일선 위에서 63일 고점의 3% 안까지 회복하면 조정 종료로 봄)
+    · 상승 중 분산일 5개 이상 또는 50일선 아래 → '압력 받는 상승'
+    """
+    df = df.dropna(subset=["Close"])
+    c = df["Close"].astype(float).values
+    n = len(c)
+    info = {"state": "알 수 없음", "dd": None, "ftd": None, "method": "", "close": None,
+            "above50": None, "above200": None, "drawdown": None}
+    if n < 70:
+        return info
+    cs = pd.Series(c, index=df.index)
+    sma50 = cs.rolling(50).mean().values
+    sma200 = cs.rolling(200).mean().values
+    info.update(close=c[-1], above50=bool(c[-1] > sma50[-1]),
+                above200=bool(c[-1] > sma200[-1]) if not np.isnan(sma200[-1]) else None)
+    vol = df["Volume"].astype(float).values if "Volume" in df.columns else None
+    has_vol = vol is not None and np.nan_to_num(vol).astype(bool).mean() > 0.8
+    if not has_vol:
+        info.update(state=_ma_state(cs), method="이동평균 기준(지수 거래량 없음)")
+        return info
+    chg = np.r_[np.nan, c[1:] / c[:-1] - 1]
+    is_dd = np.r_[False, (chg[1:] <= -0.002) & (vol[1:] > vol[:-1])]
+    roll_hi = cs.rolling(63, min_periods=20).max().values
+    mode, rally_low, rally_day = "up", np.nan, 0
+    last_ftd = reset_t = last_recover = None
+    dd_days: list = []
+    cnt = 0
+    for t in range(60, n):
+        if is_dd[t]:
+            dd_days.append(t)
+        dd_days = [d for d in dd_days if t - d < 25]
+        active = [d for d in dd_days if c[d:t + 1].max() < c[d] * 1.05 and (reset_t is None or d > reset_t)]
+        cnt = len(active)
+        draw = c[t] / roll_hi[t] - 1
+        if mode == "up":
+            if c[t] < sma50[t] and (cnt >= 6 or draw <= -0.08):
+                mode, rally_low, rally_day = "corr", c[t], 0
+        else:
+            if np.isnan(rally_low) or c[t] < rally_low:
+                rally_low, rally_day = c[t], 0
+            elif rally_day == 0:
+                if c[t] > c[t - 1]:
+                    rally_day = 1
+            else:
+                rally_day += 1
+                if rally_day >= 4 and chg[t] >= ftd_pct / 100 and vol[t] > vol[t - 1]:
+                    mode, last_ftd, reset_t = "up", t, t
+                    continue
+            if mode == "corr" and c[t] > sma50[t] and draw >= -0.03:
+                mode, last_recover, reset_t = "up", t, t
+    t = n - 1
+    if mode == "corr":
+        state = "조정"
+    elif c[t] >= sma50[t] and cnt <= 4:
+        state = "상승 확인"
+    elif last_ftd is not None and reset_t == last_ftd and t - last_ftd <= 25 and c[t] < sma50[t]:
+        state = "상승 시도(FTD 후)"
+    else:
+        state = "압력 받는 상승"
+    info.update(state=state, dd=cnt, method="분산일·팔로스루 데이",
+                ftd=df.index[last_ftd].date() if last_ftd is not None else None,
+                recover=df.index[last_recover].date() if last_recover is not None and reset_t == last_recover else None,
+                drawdown=c[t] / roll_hi[t] - 1)
+    return info
+
+
+def summarize_market(idx: dict, cfg) -> dict:
+    states = {}
+    for key, v in idx.items():
+        s = market_state(v["df"], cfg.ftd_pct)
+        s["label"] = v["label"]
+        states[key] = s
+    return states
+
+
+def state_rules(state: str):
+    return MARKET_RULES.get(state, (0.5, 50.0))
+
+
+# ─────────────────────────────── 지표 계산 ───────────────────────────────
+def tt_frames(C, H, L) -> dict:
+    """트렌드 템플릿·RS 원재료. 여러 종목(DataFrame)과 한 종목(Series)에 똑같이 쓰입니다."""
+    sma50 = C.rolling(50, min_periods=50).mean()
+    sma150 = C.rolling(150, min_periods=150).mean()
+    sma200 = C.rolling(200, min_periods=200).mean()
+    hi52 = H.rolling(252, min_periods=252).max()
+    lo52 = L.rolling(252, min_periods=252).min()
+    # IBD식 RS 원점수: 최근 3개월 40%, 6·9·12개월 누적수익률 각 20%
+    rs_raw = (0.4 * (C / C.shift(63) - 1) + 0.2 * (C / C.shift(126) - 1)
+              + 0.2 * (C / C.shift(189) - 1) + 0.2 * (C / C.shift(252) - 1))
+    cond = {
+        "c1": (C > sma150) & (C > sma200),
+        "c2": sma150 > sma200,
+        "c3": sma200 > sma200.shift(22),
+        "c4": (sma50 > sma150) & (sma50 > sma200),
+        "c5": C > sma50,
+        "c6": C >= lo52 * 1.30,
+        "c7": C >= hi52 * 0.75,
+    }
+    price_ok = cond["c1"] & cond["c2"] & cond["c3"] & cond["c4"] & cond["c5"] & cond["c6"] & cond["c7"]
+    return {"sma50": sma50, "sma150": sma150, "sma200": sma200, "hi52": hi52, "lo52": lo52,
+            "rs_raw": rs_raw, "cond": cond, "price_ok": price_ok}
+
+
+def compute_cross_section(panel: dict) -> tuple:
+    C = panel["Close"].astype(float).ffill(limit=3)
+    H = panel["High"].reindex_like(C).astype(float).fillna(C)
+    L = panel["Low"].reindex_like(C).astype(float).fillna(C)
+    V = panel["Volume"].reindex_like(C).astype(float).fillna(0)
+    fr = tt_frames(C, H, L)
+    cond, price_ok, rs_raw = fr["cond"], fr["price_ok"], fr["rs_raw"]
+    rs = (rs_raw.rank(axis=1, pct=True) * 98 + 1).round()     # 전 종목 백분위 1~99
+    tt = price_ok & (rs >= 70)
+    valid = C.iloc[-1].notna() & rs.iloc[-1].notna()
+    i20 = -21 if len(C) > 21 else 0
+    breadth = {
+        "date": C.index[-1].date(),
+        "universe": int(valid.sum()),
+        "tt_now": int(tt.iloc[-1].sum()),
+        "tt_20d": int(tt.iloc[i20].sum()),
+        "above200": float((C.iloc[-1] > fr["sma200"].iloc[-1])[valid].mean() * 100) if valid.any() else float("nan"),
+    }
+    last = pd.DataFrame({
+        "close": C.iloc[-1], "prev_close": C.iloc[-2] if len(C) > 1 else np.nan,
+        "sma50": fr["sma50"].iloc[-1], "sma150": fr["sma150"].iloc[-1], "sma200": fr["sma200"].iloc[-1],
+        "hi52": fr["hi52"].iloc[-1], "lo52": fr["lo52"].iloc[-1], "rs": rs.iloc[-1], "rs_raw": rs_raw.iloc[-1],
+        "ret1m": C.iloc[-1] / C.iloc[-22] - 1 if len(C) > 22 else np.nan,
+        "avgvol50": V.rolling(50).mean().iloc[-1],
+        "value50": (C * V).rolling(50).mean().iloc[-1],
+        **{k: v.iloc[-1] for k, v in cond.items()},
+        "price_ok": price_ok.iloc[-1], "tt": tt.iloc[-1],
+    })
+    last["tt_count"] = last[list(cond)].sum(axis=1) + (last["rs"] >= 70)
+    return last, breadth, (C, H, L, V)
+
+
+def analyze_base(high, low, lb: int = 5, rb: int = 3, recover: float = 0.5, keep: int = 6, max_span: int = 400):
+    """스윙 고점으로 베이스 안의 수축(VCP)을 찾습니다. TradingView 지표와 같은 규칙입니다.
+    · 스윙 고점: 왼쪽 lb개 봉보다 높고 오른쪽 rb개 봉 이상인 고가 (rb봉 뒤에 확정)
+    · 베이스 최고점(왼쪽 고점)보다 높은 스윙 고점 → 새 베이스 시작(수축 목록 초기화)
+    · 그 아래의 스윙 고점이 진행 중인 수축 폭의 50% 이상을 회복 → 그 수축 확정, 새 수축 시작
+    · 피벗 = 진행 중인 수축의 시작 고점, 손절 기준 = 그 이후 최저가
+    """
+    h = np.asarray(high, dtype=float)
+    lo = np.asarray(low, dtype=float)
+    n = len(h)
+    if n < lb + rb + 10:
+        return None
+    s = pd.Series(h)
+    left_max = s.shift(1).rolling(lb, min_periods=lb).max().values
+    right_max = s[::-1].shift(1).rolling(rb, min_periods=rb).max()[::-1].values
+    is_ph = (h > left_max) & (h >= right_max)
+    cur_h, cur_bar, base_start, base_high, depths = np.nan, -1, -1, np.nan, []
+    for k in np.flatnonzero(is_ph):
+        v = h[k]
+        if np.isnan(base_high) or v > base_high:
+            cur_h, cur_bar, base_start, base_high, depths = v, k, k, v, []
+            continue
+        span = min(k - cur_bar - 1, max_span)
+        if span <= 0:
+            continue
+        seg = lo[k - span:k]
+        if np.all(np.isnan(seg)):
+            continue
+        trough = np.nanmin(seg)
+        if v >= trough + recover * (cur_h - trough):
+            depths.append((cur_h - trough) / cur_h)
+            depths = depths[-keep:]
+            cur_h, cur_bar = v, k
+    if cur_bar < 0:
+        return None
+    tail = lo[cur_bar + 1:]
+    low_since = np.nanmin(tail) if tail.size and not np.all(np.isnan(tail)) else np.nan
+    cur_depth = (cur_h - low_since) / cur_h if not np.isnan(low_since) else 0.0
+    return {"pivot": cur_h, "pivot_idx": cur_bar, "stop_low": low_since, "cur_depth": cur_depth,
+            "contractions": depths + [cur_depth], "base_start": base_start, "base_len": n - 1 - base_start,
+            "base_high": base_high}
+
+
+def vcp_sequence(contr: list) -> list:
+    """가장 큰 수축부터 센 수축 순서. 고점 부근의 작은 흔들림은 왼쪽 벽의 일부로 보고 뺍니다."""
+    if not contr:
+        return []
+    j = int(np.argmax(contr))
+    return list(contr[j:])
+
+
+TIGHT = 0.06            # 6% 이하 수축은 '촘촘한 구간'의 흔들림으로 보고 순서 위반으로 치지 않음
+MAX_BASE_DEPTH = 0.40   # 가장 큰 수축이 40%를 넘는 깊은 베이스는 VCP로 인정하지 않음(실패 확률이 높음)
+
+
+def vcp_shape_ok(contr: list) -> bool:
+    """가장 큰 수축부터 2회 이상, 매번 직전의 1.1배 이하(6% 이하 흔들림은 허용),
+    마지막이 가장 큰 수축의 60% 이하."""
+    seq = vcp_sequence(contr)
+    if len(seq) < 2 or seq[0] <= 0:
+        return False
+    prev = seq[0]
+    for d in seq[1:]:
+        if d > prev * 1.1 and d > TIGHT:
+            return False
+        prev = d
+    return seq[-1] <= seq[0] * 0.6 and seq[0] <= MAX_BASE_DEPTH
+
+
+def base_series(high, low, lb: int = 5, rb: int = 3, recover: float = 0.5, keep: int = 6, max_span: int = 400) -> dict:
+    """analyze_base와 같은 규칙을 봉마다 흘려 보내며 계산합니다(차트에 피벗·손절선을 그리는 용도).
+    마지막 봉의 결과는 analyze_base와 같습니다. 수축마다 시작 고점·저점의 위치도 돌려줍니다."""
+    h = np.asarray(high, dtype=float)
+    lo = np.asarray(low, dtype=float)
+    n = len(h)
+    piv = np.full(n, np.nan)
+    lows = np.full(n, np.nan)
+    if n < lb + rb + 2:
+        return {"pivot": piv, "low_since": lows, "contractions": [], "base_start": -1}
+    s = pd.Series(h)
+    left_max = s.shift(1).rolling(lb, min_periods=lb).max().values
+    right_max = s[::-1].shift(1).rolling(rb, min_periods=rb).max()[::-1].values
+    is_ph = (h > left_max) & (h >= right_max)
+    cur_h, cur_bar, base_start, base_high = np.nan, -1, -1, np.nan
+    done: list = []
+    low_since, low_idx = np.nan, -1
+
+    def _min_after(k, t):
+        seg = lo[k + 1:t + 1]
+        if seg.size == 0 or np.all(np.isnan(seg)):
+            return np.nan, -1
+        j = int(np.nanargmin(seg))
+        return seg[j], k + 1 + j
+
+    for t in range(n):
+        if cur_bar >= 0 and t > cur_bar and not np.isnan(lo[t]) and (np.isnan(low_since) or lo[t] < low_since):
+            low_since, low_idx = lo[t], t
+        k = t - rb
+        if k >= lb and is_ph[k]:
+            v = h[k]
+            if np.isnan(base_high) or v > base_high:
+                cur_h, cur_bar, base_start, base_high, done = v, k, k, v, []
+                low_since, low_idx = _min_after(k, t)
+            else:
+                span = min(k - cur_bar - 1, max_span)
+                if span > 0:
+                    seg = lo[k - span:k]
+                    if not np.all(np.isnan(seg)):
+                        j = int(np.nanargmin(seg))
+                        trough = seg[j]
+                        if v >= trough + recover * (cur_h - trough):
+                            done.append({"start": cur_bar, "trough": k - span + j, "high": cur_h, "low": trough,
+                                         "depth": (cur_h - trough) / cur_h})
+                            done = done[-keep:]
+                            cur_h, cur_bar = v, k
+                            low_since, low_idx = _min_after(k, t)
+        piv[t] = cur_h
+        lows[t] = low_since
+    contr = list(done)
+    if cur_bar >= 0 and not np.isnan(low_since):
+        contr.append({"start": cur_bar, "trough": low_idx, "high": cur_h, "low": low_since,
+                      "depth": (cur_h - low_since) / cur_h, "current": True})
+    return {"pivot": piv, "low_since": lows, "contractions": contr, "base_start": base_start, "base_high": base_high}
+
+
+# ─────────────────────────────── 실적·수급 ───────────────────────────────
+def fetch_fundamentals(yf_sym: str) -> dict:
+    res = {"eps_g": None, "eps_accel": None, "turnaround": False, "rev_g": None, "roe": None, "next_earn": None}
+    yf = _need_yf()
+    try:
+        tk = yf.Ticker(yf_sym)
+    except Exception:  # noqa: BLE001
+        return res
+    try:
+        q = tk.quarterly_income_stmt
+        if q is not None and not q.empty:
+            q = q.reindex(columns=sorted(q.columns, reverse=True))
+
+            def row(names):
+                for nm in names:
+                    if nm in q.index:
+                        x = pd.to_numeric(q.loc[nm], errors="coerce").values.astype(float)
+                        if np.sum(~np.isnan(x)) >= 5:
+                            return x
+                return None
+
+            def yoy(a, i):
+                if a is None or len(a) <= i + 4:
+                    return None
+                cur, base = a[i], a[i + 4]
+                if np.isnan(cur) or np.isnan(base) or base == 0:
+                    return None
+                return (cur - base) / abs(base)
+
+            eps = row(["Diluted EPS", "Basic EPS"])
+            if eps is None:
+                eps = row(["Net Income Common Stockholders", "Net Income"])
+            rev = row(["Total Revenue", "Operating Revenue"])
+            if eps is not None and len(eps) > 4 and not np.isnan(eps[0]) and not np.isnan(eps[4]):
+                if eps[4] <= 0 < eps[0]:
+                    res["turnaround"] = True
+                elif eps[0] > 0:
+                    res["eps_g"] = yoy(eps, 0)
+                else:
+                    res["eps_g"] = -1.0
+                g1 = yoy(eps, 1)
+                if res["eps_g"] is not None and g1 is not None:
+                    res["eps_accel"] = bool(res["eps_g"] > g1)
+            res["rev_g"] = yoy(rev, 0)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        info = tk.info or {}
+        if res["eps_g"] is None and not res["turnaround"] and info.get("earningsQuarterlyGrowth") is not None:
+            res["eps_g"] = float(info["earningsQuarterlyGrowth"])
+        if res["rev_g"] is None and info.get("revenueGrowth") is not None:
+            res["rev_g"] = float(info["revenueGrowth"])
+        if info.get("returnOnEquity") is not None:
+            res["roe"] = float(info["returnOnEquity"])
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        cal = tk.calendar
+        ed = None
+        if isinstance(cal, dict):
+            ed = cal.get("Earnings Date")
+        elif isinstance(cal, pd.DataFrame) and "Earnings Date" in cal.index:
+            ed = cal.loc["Earnings Date"].iloc[0]
+        if isinstance(ed, (list, tuple)):
+            ed = ed[0] if ed else None
+        if ed is not None:
+            res["next_earn"] = pd.Timestamp(ed).date()
+    except Exception:  # noqa: BLE001
+        pass
+    return res
+
+
+def _fund_ok(f) -> bool:
+    return bool(f) and any(v not in (None, False) for v in f.values())
+
+
+def fetch_fundamentals_many(syms: list, fetcher=None, workers: int = 4, budget: float = 150.0) -> dict:
+    """여러 종목 실적을 동시에 조회합니다. 전체 시간 상한(budget초)을 넘기거나, 처음부터 계속 실패하거나,
+    요청 제한으로 연속 실패하면 멈추고 받은 것까지만 돌려줍니다(멈춘 조회가 있어도 기다리지 않음)."""
+    fetcher = fetcher or fetch_fundamentals
+    syms = list(dict.fromkeys(syms))
+    results: dict = {}
+    if not syms:
+        return results
+    q: queue.Queue = queue.Queue()
+    for x in syms:
+        q.put(x)
+    lock = threading.Lock()
+    st = {"done": 0, "ok": 0, "fail": 0, "streak": 0, "stop": False}
+
+    def work():
+        while not st["stop"]:
+            try:
+                sym = q.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                f = fetcher(sym)
+            except Exception as e:  # noqa: BLE001
+                detail("실적 조회 실패 %s: %r", sym, e, level=logging.WARNING)
+                f = {}
+            with lock:
+                results[sym] = f or {}
+                st["done"] += 1
+                if _fund_ok(f):
+                    st["ok"] += 1
+                    st["streak"] = 0
+                else:
+                    st["fail"] += 1
+                    st["streak"] += 1
+
+    ths = [threading.Thread(target=work, daemon=True, name=f"fund{i}") for i in range(max(1, min(workers, len(syms))))]
+    for t in ths:
+        t.start()
+    t0, shown, why = time.time(), 0.0, ""
+    while any(t.is_alive() for t in ths):
+        time.sleep(0.3)
+        with lock:
+            done, ok, fail, streak = st["done"], st["ok"], st["fail"], st["streak"]
+        now = time.time()
+        progress(done=done, total=len(syms), note="실적 조회")
+        if now - shown > 6:
+            shown = now
+            log(f"    실적 {done}/{len(syms)}")
+        if ok == 0 and fail >= 6:
+            why = "실적 데이터(야후)를 받지 못해 실적 조회를 건너뜁니다. 순위는 RS·셋업·신고가 근접으로만 매깁니다."
+        elif ok > 0 and streak >= 12:
+            why = "야후 실적 조회가 연속으로 실패해(요청 제한으로 보임) 여기까지만 반영합니다."
+        elif now - t0 > budget:
+            why = f"실적 조회가 {budget:.0f}초를 넘겨 {done}개까지만 반영합니다."
+        if why:
+            st["stop"] = True
+            log("  ! " + why if ok == 0 else "  · " + why)
+            break
+    with lock:
+        out = dict(results)
+    if not why:
+        log(f"    실적 {len(out)}/{len(syms)} 완료 (자료 있음 {sum(_fund_ok(v) for v in out.values())}개)")
+    return out
+
+
+def fund_score(f: dict, eps_min: float, rev_min: float):
+    parts = []
+    if f.get("turnaround"):
+        parts.append((30, 40))
+    elif f.get("eps_g") is not None:
+        g = f["eps_g"]
+        parts.append((40 if g >= eps_min / 100 else 20 if g >= 0.10 else 0, 40))
+    if f.get("eps_accel") is not None:
+        parts.append((15 if f["eps_accel"] else 0, 15))
+    if f.get("rev_g") is not None:
+        r = f["rev_g"]
+        parts.append((25 if r >= rev_min / 100 else 12 if r >= 0.10 else 0, 25))
+    if f.get("roe") is not None:
+        e = f["roe"]
+        parts.append((20 if e >= 0.17 else 10 if e >= 0.10 else 0, 20))
+    if not parts:
+        return None
+    return 100.0 * sum(a for a, _ in parts) / sum(b for _, b in parts)
+
+
+def fetch_flows_kr(code: str, days: int = 5):
+    """외국인·기관 최근 N일 순매수(억 원). pykrx는 KRX 로그인이 필요해 KRX_ID·KRX_PW 환경변수가 있을 때만 사용."""
+    if not (os.getenv("KRX_ID") and os.getenv("KRX_PW")):
+        return None
+    try:
+        from pykrx import stock
+        end = dt.date.today()
+        df = stock.get_market_trading_value_by_date((end - dt.timedelta(days=21)).strftime("%Y%m%d"),
+                                                    end.strftime("%Y%m%d"), code)
+        tail = df.tail(days)
+        f = tail["외국인합계"].sum() / 1e8 if "외국인합계" in tail else np.nan
+        i = tail["기관합계"].sum() / 1e8 if "기관합계" in tail else np.nan
+        return float(f), float(i)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+# ─────────────────────────────── 가격 반올림 ───────────────────────────────
+def krx_tick(p: float) -> float:
+    for lim, tick in ((2000, 1), (5000, 5), (20000, 10), (50000, 50), (200000, 100), (500000, 500)):
+        if p < lim:
+            return tick
+    return 1000
+
+
+def round_price(p: float, market: str, up: bool) -> float:
+    if p is None or not np.isfinite(p):
+        return np.nan
+    tick = 0.01 if market == "us" else krx_tick(p)
+    q = p / tick
+    q = math.ceil(q - 1e-9) if up else math.floor(q + 1e-9)
+    v = q * tick
+    return round(v, 2) if market == "us" else float(v)
+
+
+# ─────────────────────────────── 비중 계산 ───────────────────────────────
+def size_position(entry: float, stop: float, equity: float, risk_pct: float, cap_pct: float,
+                  market: str, pyramid: bool = True) -> dict:
+    """위험 기반 수량 계산.
+    수량 = (계좌 × 위험%) ÷ (평균단가 − 손절가), 단 (수량 × 평균단가) ≤ 계좌 × 비중상한
+    분할 매수면 피벗 +0/+2.5/+5%에 50/30/20%를 사는 것으로 보고, 세 번 모두 체결돼도
+    손절 시 손실이 위험 한도를 넘지 않도록 평균단가 기준으로 수량을 정합니다."""
+    out = {"shares": 0, "tranches": [], "avg": np.nan, "value": 0.0, "weight": 0.0, "risk_act": 0.0,
+           "cap_bound": False}
+    if not (np.isfinite(entry) and np.isfinite(stop)) or entry <= 0 or equity <= 0:
+        return out
+    steps = PYRAMID if pyramid else [(1.0, 1.0)]
+    prices = [round_price(entry * m, market, up=True) for _, m in steps]
+    weights = [w for w, _ in steps]
+    avg = float(np.dot(weights, prices))
+    out["avg"] = avg
+    per_share = avg - stop
+    if risk_pct <= 0 or per_share <= 0:
+        out["tranches"] = [(0, p) for p in prices]
+        return out
+    by_risk = math.floor(equity * risk_pct / 100 / per_share)
+    by_cap = math.floor(equity * cap_pct / 100 / avg)
+    n = max(min(by_risk, by_cap), 0)
+    out["cap_bound"] = by_cap < by_risk
+    if pyramid and n > 0:
+        n1 = int(round(n * 0.5))
+        n2 = int(round(n * 0.3))
+        n3 = n - n1 - n2
+        counts = [n1, n2, n3]
+    else:
+        counts = [n]
+    out["tranches"] = list(zip(counts, prices))
+    cost = sum(cn * pr for cn, pr in out["tranches"])
+    out.update(shares=n, value=cost, weight=cost / equity * 100,
+               risk_act=sum(cn * (pr - stop) for cn, pr in out["tranches"]) / equity * 100)
+    return out
+
+
+def grade_from(prereq: bool, q: list) -> str:
+    if not prereq:
+        return "D"
+    k = sum(bool(x) for x in q)
+    return {4: "A", 3: "B", 2: "C"}.get(k, "D")
+
+
+# ─────────────────────────────── 종목 단위 계산 (스크리너·앱 공용) ───────────────────────────────
+def stock_market_state(market: str, mkt: str, states: dict, cfg) -> tuple:
+    """종목에 적용할 시장 상태와 표시 이름. 미국은 나스닥·S&P 중 나쁜 쪽, 한국은 소속 지수."""
+    if getattr(cfg, "market_state", None):
+        return cfg.market_state, f"{cfg.market_state} (직접 지정)"
+    if market == "us":
+        cand = [s for s in states.values() if s.get("state") not in (None, "알 수 없음")]
+        if not cand:
+            return "알 수 없음", "알 수 없음(지수 데이터 없음)"
+        worst = min(cand, key=lambda s: state_rules(s["state"])[0])
+        return worst["state"], f"{worst['state']} ({worst['label']} 기준)"
+    key = mkt if mkt in ("KOSPI", "KOSDAQ") else "KOSPI"
+    st = states.get(key, {}).get("state", "알 수 없음")
+    return st, f"{st} ({'코스피' if key == 'KOSPI' else '코스닥'})"
+
+
+def exposure_cap_for(market: str, states: dict, cfg) -> float:
+    if getattr(cfg, "market_state", None):
+        return state_rules(cfg.market_state)[1]
+    if market == "us":
+        return state_rules(stock_market_state("us", "", states, cfg)[0])[1]
+    caps = [state_rules(v["state"])[1] for v in states.values() if v.get("state") != "알 수 없음"]
+    return max(caps) if caps else 50.0
+
+
+def _wperf(x: pd.Series) -> float:
+    x = x.dropna()
+    if len(x) < 253:
+        return np.nan
+    e = x.iloc[-1]
+    return (0.4 * (e / x.iloc[-64] - 1) + 0.2 * (e / x.iloc[-127] - 1)
+            + 0.2 * (e / x.iloc[-190] - 1) + 0.2 * (e / x.iloc[-253] - 1))
+
+
+def symbol_metrics(c: pd.Series, h: pd.Series, l: pd.Series, v: pd.Series, bench, cfg):
+    """한 종목의 셋업(수축·피벗)·거래량·RS선 지표. 입력은 같은 날짜 인덱스의 Series."""
+    hs = h.dropna()
+    if hs.empty:
+        return None
+    base = analyze_base(hs.values[-320:], l.reindex(hs.index).values[-320:], cfg.piv_left, cfg.piv_right)
+    if base is None:
+        return None
+    vv = v.reindex(c.index).astype(float).values
+    cc = c.astype(float).values
+    avg50p = np.nanmean(vv[-51:-1]) if len(vv) > 51 else np.nan
+    vol10p = np.nanmean(vv[-11:-1])
+    min10p = np.nanmin(vv[-11:-1])
+    diff = np.diff(cc[-51:])
+    vlast = vv[-len(diff):] if len(diff) else vv[:0]
+    upv, dnv = np.nansum(vlast[diff > 0]), np.nansum(vlast[diff < 0])
+    hh, ll = h.reindex(c.index).values, l.reindex(c.index).values
+    rng20 = np.nanmax(hh[-20:]) / np.nanmin(ll[-20:]) - 1 if len(hh) >= 20 else np.nan
+    rng10 = np.nanmax(hh[-10:]) / np.nanmin(ll[-10:]) - 1 if len(hh) >= 10 else np.nan
+    out = dict(base)
+    out.update(avg50p=avg50p, range20=rng20, range10=rng10,
+               vol10_ratio=vol10p / avg50p if avg50p > 0 else np.nan,
+               min10_ratio=min10p / avg50p if avg50p > 0 else np.nan,
+               ud=upv / dnv if dnv > 0 else np.nan,
+               vol_today=vv[-1] / avg50p if avg50p > 0 else np.nan,
+               rs_line_hi=False, rs_line_near=False, rs_line_above_ma=False, rs_score=np.nan)
+    if bench is not None:
+        b = bench.reindex(c.index).ffill()
+        rl = (c / b).dropna()
+        if len(rl) >= 200:
+            hi = rl.rolling(252, min_periods=200).max().iloc[-1]
+            out["rs_line_hi"] = bool(rl.iloc[-1] >= hi * 0.999)
+            out["rs_line_near"] = bool(rl.iloc[-1] >= hi * 0.97)
+        if len(rl) >= 50:
+            out["rs_line_above_ma"] = bool(rl.iloc[-1] > rl.rolling(50).mean().iloc[-1])
+        ws, wb = _wperf(c), _wperf(b)
+        if np.isfinite(ws) and np.isfinite(wb):
+            out["rs_score"] = 100 * (1 + ws) / (1 + wb)
+    return out
+
+
+def derive_quality(r: dict, cfg) -> dict:
+    """품질 점검 4개와 RS 판정. RS 등급이 없으면(단일 종목) RS선으로 근사합니다."""
+    r["prox"] = float(np.clip(100 * (1 - (1 - r["close"] / r["hi52"]) / 0.25), 0, 100)) if r.get("hi52", 0) > 0 else 0.0
+    r["stop_nat"] = r["stop_low"] * (1 - cfg.stop_buffer / 100)
+    r["dist"] = r["close"] / r["pivot"] - 1
+    r["q2"] = vcp_shape_ok(r["contractions"])
+    r["q3"] = bool((r["vol10_ratio"] <= cfg.dry) or (r["min10_ratio"] <= 0.5))
+    rs = r.get("rs")
+    if rs is not None and np.isfinite(rs):
+        r["rs_ok"], r["q4"] = bool(rs >= 70), bool(rs >= 80)
+        r.setdefault("rs_src", "유니버스 순위")
+    else:
+        r["rs_ok"] = bool(r.get("rs_score", np.nan) > 100 and r.get("rs_line_above_ma", False))
+        r["q4"] = bool(r.get("rs_line_near", False))
+        r["rs_src"] = "근사(RS선)"
+    return r
+
+
+def make_plan_row(r: dict, m, f: dict, fl, st: str, st_label: str, cfg, equity: float, fx: float, today) -> dict:
+    """등급·매수 시점·손절·비중을 계산해 결과 표의 한 줄을 만듭니다."""
+    market = cfg.market
+    mk = m.get("mkt", "")
+    fs = fund_score(f, cfg.eps_min, cfg.rev_min) if f else None
+    d = r["dist"]
+    if d > cfg.buy_zone / 100:
+        status = "추격 금지"
+    elif d >= 0:
+        status = "매수 범위"
+    elif d >= -cfg.near_zone / 100:
+        status = "피벗 임박"
+    else:
+        status = "대기"
+    entry_raw = r["close"] if status == "매수 범위" else r["pivot"]
+    entry = round_price(entry_raw, market, up=True)
+    cap_stop = entry * (1 - cfg.max_stop / 100)
+    floor_stop = entry * (1 - cfg.min_stop / 100)
+    capped = bool(r["stop_nat"] < cap_stop)
+    widened = bool(r["stop_nat"] > floor_stop)
+    stop = round_price(min(max(r["stop_nat"], cap_stop), floor_stop), market, up=False)
+    q1 = not capped
+    prereq = bool(r["price_ok"]) and bool(r["rs_ok"])
+    grade = grade_from(prereq, [q1, r["q2"], r["q3"], r["q4"]])
+    m_mult = state_rules(st)[0]
+    notes = []
+    surge = bool(cfg.max_1m_gain and cfg.max_1m_gain > 0 and r["ret1m"] > cfg.max_1m_gain / 100)
+    risk = min(cfg.risk * m_mult * GRADE_MULT[grade] * PHASE_MULT[cfg.phase], RISK_CEILING)
+    if status == "추격 금지":
+        notes.append("피벗에서 너무 멀어짐: 다음 베이스·눌림 대기")
+        risk = 0.0
+    r10, r20 = r.get("range10", np.nan), r.get("range20", np.nan)
+    pinned = bool((np.isfinite(r10) and r10 < 0.02) or (np.isfinite(r20) and r20 < 0.025))
+    if pinned:
+        k, v = (10, r10) if np.isfinite(r10) and r10 < 0.02 else (20, r20)
+        notes.append(f"최근 {k}일 변동폭 {v * 100:.1f}%: 공개매수·합병 등으로 가격이 묶였을 수 있어 제외")
+        risk = 0.0
+        grade = "D"
+    seq0 = vcp_sequence(r["contractions"])
+    if seq0 and seq0[0] > 0.35:
+        notes.append(f"베이스가 깊음(최대 수축 {seq0[0] * 100:.0f}%): 깊은 베이스는 실패가 잦음")
+    if surge:
+        notes.append(f"1개월 +{r['ret1m'] * 100:.0f}% 급등: 단기 반전 위험으로 제외")
+        risk = 0.0
+    if m_mult == 0:
+        notes.append("시장 조정: 신규 매수 금지(관심목록만 유지)")
+    if grade == "D":
+        notes.append("등급 D: 매수 대상 아님")
+    if capped:
+        notes.append(f"마지막 수축 저점이 {cfg.max_stop:g}% 밖: 최대 손절선 적용, 수축 더 기다리기 권장")
+    if widened:
+        notes.append(f"수축이 매우 촘촘해 손절폭을 최소 {cfg.min_stop:g}%로 넓힘")
+    cap = cfg.cap_us if market == "us" else (cfg.cap_kospi if mk == "KOSPI" else cfg.cap_kosdaq)
+    pos = size_position(entry, stop, equity, risk, cap, market, pyramid=not cfg.no_pyramid)
+    if pos["cap_bound"] and pos["shares"] > 0:
+        notes.append(f"비중 상한 {cap:g}% 적용")
+    crossed = bool(r["prev_close"] <= r["pivot"] < r["close"])
+    brk = ""
+    if crossed:
+        ok = r["vol_today"] >= 1 + cfg.breakout_vol / 100
+        brk = f"돌파 {'거래량 확인' if ok else '거래량 부족'}({r['vol_today']:.1f}배)"
+        if not ok:
+            notes.append("거래량 없는 돌파: 다음 날 확인")
+    if r["rs_line_hi"]:
+        notes.append("RS선 52주 신고가")
+    if r["base_len"] < 15:
+        notes.append("베이스가 3주 미만으로 짧음")
+    ne = f.get("next_earn") if f else None
+    if ne and isinstance(ne, dt.date):
+        dd = (ne - today).days
+        if 0 <= dd <= 10:
+            notes.append(f"실적 발표 D-{dd}: 발표 전 신규 매수는 위험")
+    w = SCORE_WEIGHTS[market]
+    rs_val = r.get("rs")
+    rs_for_score = rs_val if rs_val is not None and np.isfinite(rs_val) else (85.0 if r["q4"] else 70.0 if r["rs_ok"] else 40.0)
+    sc_parts = {"rs": rs_for_score, "setup": 100 * (int(q1) + int(r["q2"]) + int(r["q3"])) / 3, "prox": r["prox"]}
+    if fs is not None:
+        sc_parts["fund"] = fs
+    score = sum(w[k] * v for k, v in sc_parts.items()) / sum(w[k] for k in sc_parts)
+    if pinned:
+        score *= 0.5
+    tr = pos["tranches"] + [(0, np.nan)] * (3 - len(pos["tranches"]))
+    sym = m.get("yf", "")
+    return {
+        "종목": m.get("sym", sym), "종목명": m.get("name", sym), "시장": mk,
+        "종가": r["close"], "등급": grade, "종합점수": round(score, 1),
+        "RS등급": int(rs_val) if rs_val is not None and np.isfinite(rs_val) else None, "RS출처": r.get("rs_src", ""),
+        "RS선신고가": "O" if r["rs_line_hi"] else ("근접" if r["rs_line_near"] else ""),
+        "52주고가대비%": round((r["close"] / r["hi52"] - 1) * 100, 1) if r.get("hi52") else None,
+        "1개월%": round(r["ret1m"] * 100, 1) if np.isfinite(r["ret1m"]) else None,
+        "템플릿충족": f"{int(r['tt_count'])}/8",
+        "수축(%)": " > ".join((f"{x * 100:.0f}" if x >= 0.01 else f"{x * 100:.1f}") for x in vcp_sequence(r["contractions"])),
+        "VCP형태": "O" if r["q2"] else "X",
+        "베이스(일)": int(r["base_len"]),
+        "피벗": round_price(r["pivot"], market, up=True),
+        "피벗대비%": round(d * 100, 1), "상태": status, "오늘돌파": brk,
+        "손절가": stop, "손절폭%": round((entry - stop) / entry * 100, 1),
+        "손절적정": "O" if q1 else "X",
+        "거래량10/50": round(r["vol10_ratio"], 2) if np.isfinite(r["vol10_ratio"]) else None,
+        "최저거래량/50": round(r["min10_ratio"], 2) if np.isfinite(r["min10_ratio"]) else None,
+        "거래량수축": "O" if r["q3"] else "X",
+        "U/D거래량비": round(r["ud"], 2) if np.isfinite(r["ud"]) else None,
+        "오늘거래량배": round(r["vol_today"], 2) if np.isfinite(r["vol_today"]) else None,
+        "EPS성장%": None if not f or f.get("eps_g") is None else round(f["eps_g"] * 100, 0),
+        "흑자전환": "O" if f and f.get("turnaround") else "",
+        "EPS가속": {True: "O", False: "X"}.get(f.get("eps_accel") if f else None, ""),
+        "매출성장%": None if not f or f.get("rev_g") is None else round(f["rev_g"] * 100, 0),
+        "ROE%": None if not f or f.get("roe") is None else round(f["roe"] * 100, 0),
+        "실적점수": None if fs is None else round(fs, 0),
+        "다음실적발표": (f.get("next_earn") if f else None) or "",
+        "외국인5일(억)": round(fl[0], 1) if fl else None, "기관5일(억)": round(fl[1], 1) if fl else None,
+        "시장상태": st_label,
+        "위험%": round(risk, 2), "총수량": pos["shares"],
+        "1차수량": tr[0][0], "1차가격": tr[0][1], "2차수량": tr[1][0], "2차가격": tr[1][1],
+        "3차수량": tr[2][0], "3차가격": tr[2][1],
+        "평균단가": round(pos["avg"], 2) if np.isfinite(pos["avg"]) else None,
+        "투자금(현지)": round(pos["value"], 2), "투자금(원)": round(pos["value"] * fx),
+        "비중%": round(pos["weight"], 1), "실제위험%": round(pos["risk_act"], 2),
+        "최대손실(원)": round(pos["risk_act"] / 100 * equity * fx),
+        "비고": " / ".join(notes), "TV심볼": m.get("tv", sym),
+        # 앱 화면용 내부 값(CSV에는 저장하지 않음)
+        "_yf": sym, "_entry": entry, "_cap": cap, "_capped": capped, "_widened": widened, "_q": [q1, r["q2"], r["q3"], r["q4"]],
+        "_m_mult": m_mult, "_g_mult": GRADE_MULT[grade], "_p_mult": PHASE_MULT[cfg.phase], "_state": st,
+        "_surge": surge, "_pinned": pinned, "_noBuy": risk == 0.0,
+    }
+
+
+def holding_signals(c: pd.Series, h: pd.Series, v: pd.Series, avg: float, stop: float, buy_date, cfg) -> dict:
+    """보유 종목 관리 신호. 손절 → 50일선 대량 이탈 → 클라이맥스 → 8주 규칙·+20% → 2R → 21일 지수이평."""
+    c = c.dropna()
+    last = float(c.iloc[-1])
+    stop = float(stop) if stop and stop > 0 else avg * (1 - cfg.max_stop / 100)
+    sma50 = c.rolling(50).mean().iloc[-1]
+    sma200 = c.rolling(200).mean().iloc[-1]
+    ema21 = c.ewm(span=21, adjust=False).mean().iloc[-1]
+    vv = v.reindex(c.index).astype(float)
+    avg50p = vv.rolling(50).mean().shift(1).iloc[-1]
+    R = avg - stop
+    gain = last / avg - 1
+    rmult = (last - avg) / R if R > 0 else np.nan
+    sig = []
+    eight = False
+    if last <= stop:
+        sig.append(("danger", "손절가 도달: 규칙대로 매도"))
+    else:
+        if np.isfinite(sma50) and last < sma50 and avg50p > 0 and vv.iloc[-1] >= avg50p * (1 + cfg.breakout_vol / 100):
+            sig.append(("danger", "50일선 대량 이탈: 매도 신호"))
+        ret15 = last / c.iloc[-16] - 1 if len(c) > 16 else np.nan
+        if (np.isfinite(ret15) and ret15 >= 0.25) or (np.isfinite(sma200) and last >= sma200 * 1.7):
+            sig.append(("warn", "클라이맥스 징후: 강세일 때 일부 매도"))
+        if buy_date:
+            bd = pd.Timestamp(buy_date)
+            after = c.index[c.index >= bd]
+            if len(after):
+                early = h.reindex(after[:16]).max() / avg - 1
+                eight = bool(early >= 0.20 and len(after) - 1 <= 40)
+        if eight:
+            sig.append(("info", "8주 보유 규칙: 매수 후 3주 안에 +20%, 손절선만 지키며 보유"))
+        elif gain >= 0.20:
+            sig.append(("info", "+20% 이상: 일부(1/4~1/2) 이익 실현 검토"))
+        if np.isfinite(rmult) and rmult >= 2:
+            sig.append(("info", "2R 도달: 손절가를 매수가로 올리기"))
+        if np.isfinite(ema21) and last < ema21:
+            sig.append(("warn", "21일 지수이평 아래 종가: 비중 축소 검토"))
+        if not buy_date:
+            sig.append(("muted", "매수일을 넣으면 8주 규칙도 판단합니다"))
+        if not [s for s in sig if s[0] != "muted"]:
+            sig.insert(0, ("ok", "보유 유지"))
+    return {"last": last, "gain": gain, "rmult": rmult, "stop": stop, "eight_week": eight,
+            "signals": [{"level": a, "text": b} for a, b in sig]}
+
+
+# ─────────────────────────────── 메인 스크리닝 ───────────────────────────────
+def run_screen(uni: pd.DataFrame, panel: dict, idx: dict, fx: float, cfg,
+               fund_fetcher=fetch_fundamentals, flow_fetcher=fetch_flows_kr) -> dict:
+    market = cfg.market
+    meta = uni.drop_duplicates("yf").set_index("yf", drop=False)
+    cols = [c for c in panel["Close"].columns if c in meta.index]
+    panel = {f: (panel[f][cols] if not panel[f].empty else panel[f]) for f in FIELDS}
+    last, breadth, (C, H, L, V) = compute_cross_section(panel)
+    states = summarize_market(idx, cfg)
+    exposure_cap = exposure_cap_for(market, states, cfg)
+
+    if market == "us":
+        liquid = (last["close"] >= cfg.min_price) & (last["avgvol50"] >= cfg.min_avg_vol)
+    else:
+        liquid = last["value50"] >= cfg.min_value * 1e8
+    pool = last[last["tt"] & liquid].copy()
+    equity = cfg.account / fx if market == "us" else cfg.account
+    base_out = {"states": states, "breadth": breadth, "exposure_cap": exposure_cap, "fx": fx, "equity": equity,
+                "pool": len(pool), "rs_all": last["rs"], "rs_raw_all": last["rs_raw"]}
+
+    rows = []
+    for sym, r in pool.iterrows():
+        mk = meta.at[sym, "mkt"] if sym in meta.index else ""
+        bk = "SP500" if market == "us" else (mk if mk in ("KOSPI", "KOSDAQ") else "KOSPI")
+        bench = idx[bk]["df"]["Close"] if bk in idx else None
+        sm = symbol_metrics(C[sym], H[sym], L[sym], V[sym], bench, cfg)
+        if sm is None:
+            continue
+        row = {"yf": sym, **r.to_dict(), **sm}
+        rows.append(derive_quality(row, cfg))
+    if not rows:
+        return {"table": pd.DataFrame(), **base_out}
+
+    w = SCORE_WEIGHTS[market]
+    for row in rows:
+        row["pre_score"] = (w["rs"] * row["rs"] + w["setup"] * 100 * (int(row["q2"]) + int(row["q3"])) / 2
+                            + w["prox"] * row["prox"])
+    rows.sort(key=lambda x: x["pre_score"], reverse=True)
+    funds = {}
+    if not cfg.no_fundamentals and fund_fetcher is not None and cfg.fund_limit > 0:
+        todo = [x["yf"] for x in rows[:cfg.fund_limit]]
+        log(f"  · 상위 {len(todo)}개 종목 실적 조회 중…(최대 약 2분)")
+        progress(stage="실적", done=0, total=len(todo))
+        funds = fetch_fundamentals_many(todo, fetcher=fund_fetcher)
+    flows = {}
+    if market == "kr" and flow_fetcher is not None:
+        for x in rows[:cfg.fund_limit]:
+            fl = flow_fetcher(x["yf"].split(".")[0])
+            if fl:
+                flows[x["yf"]] = fl
+
+    today = breadth["date"]
+    out_rows = []
+    for r in rows:
+        sym = r["yf"]
+        m = meta.loc[sym] if sym in meta.index else pd.Series({"sym": sym, "name": sym, "mkt": "", "tv": sym, "yf": sym})
+        st, st_label = stock_market_state(market, m.get("mkt", ""), states, cfg)
+        out_rows.append(make_plan_row(r, m, funds.get(sym, {}), flows.get(sym), st, st_label, cfg, equity, fx, today))
+    table = pd.DataFrame(out_rows).sort_values("종합점수", ascending=False).reset_index(drop=True)
+    table.insert(0, "순위", range(1, len(table) + 1))
+    allocate_portfolio(table, exposure_cap, cfg)
+    return {"table": table, "funds": funds, **base_out}
+
+
+def allocate_portfolio(table: pd.DataFrame, exposure_cap: float, cfg, used_weight: float = 0.0,
+                       used_risk: float = 0.0, used_count: int = 0) -> None:
+    """매수 범위·피벗 임박 종목을 점수순으로 종목 수·총 비중·총 위험 한도 안에 배정합니다."""
+    table["포트폴리오"] = ""
+    cum_w, cum_r, k = used_weight, used_risk, used_count
+    for i, r in table.iterrows():
+        if r["상태"] not in ("매수 범위", "피벗 임박") or r["총수량"] <= 0:
+            continue
+        if k >= cfg.max_positions:
+            table.at[i, "포트폴리오"] = "종목 수 한도 초과"
+            continue
+        if cum_w + r["비중%"] > exposure_cap + 1e-9:
+            table.at[i, "포트폴리오"] = f"총 비중 한도({exposure_cap:g}%) 초과"
+            continue
+        if cum_r + r["실제위험%"] > cfg.max_heat + 1e-9:
+            table.at[i, "포트폴리오"] = f"총 위험 한도({cfg.max_heat:g}%) 초과"
+            continue
+        k += 1
+        cum_w += r["비중%"]
+        cum_r += r["실제위험%"]
+        table.at[i, "포트폴리오"] = f"편입 {k} (누적 {cum_w:.0f}% / 위험 {cum_r:.1f}%)"
+
+
+# ─────────────────────────────── 출력 ───────────────────────────────
+def market_report(result: dict, cfg) -> str:
+    b = result["breadth"]
+    lines = [f"[시장 상태] 기준일 {b['date']}"]
+    for key, s in result["states"].items():
+        extra = []
+        if s.get("dd") is not None:
+            extra.append(f"분산일 {s['dd']}개(25일)")
+        if s.get("ftd"):
+            extra.append(f"최근 FTD {s['ftd']}")
+        if s.get("recover"):
+            extra.append(f"FTD 없이 회복 {s['recover']}")
+        if s.get("above50") is not None:
+            extra.append("50일선 " + ("위" if s["above50"] else "아래"))
+        if s.get("drawdown") is not None:
+            extra.append(f"63일 고점 대비 {s['drawdown'] * 100:+.1f}%")
+        mult, cap = state_rules(s["state"])
+        lines.append(f"  {s.get('label', key)}: {s['state']}  → 위험 계수 {mult:g}, 총 비중 상한 {cap:g}%"
+                     + (f"  ({', '.join(extra)})" if extra else "") + (f" [{s['method']}]" if s.get("method") else ""))
+    chg = b["tt_now"] - b["tt_20d"]
+    lines.append(f"  트렌드 템플릿 통과: {b['tt_now']:,}개 / 분석 {b['universe']:,}개 (20거래일 전 {b['tt_20d']:,}개, {chg:+,})"
+                 + "  ← 늘면 주도주가 생기는 중, 줄면 비중 축소 신호")
+    if np.isfinite(b["above200"]):
+        lines.append(f"  200일선 위 종목 비율: {b['above200']:.0f}%")
+    lines.append(f"  유동성 통과 + 템플릿 통과 후보: {result['pool']:,}개")
+    if cfg.market == "us":
+        lines.append(f"  환율 {result['fx']:,.1f}원/달러 · 계좌 {cfg.account:,.0f}원 = ${result['equity']:,.0f}")
+    else:
+        lines.append(f"  계좌 {cfg.account:,.0f}원")
+    lines.append(f"  기본 위험 {cfg.risk:g}% · 계좌 상태 '{cfg.phase}'(×{PHASE_MULT[cfg.phase]:g}) · 최대 손절 {cfg.max_stop:g}%"
+                 f" · 최대 {cfg.max_positions}종목 · 총 위험 한도 {cfg.max_heat:g}%")
+    return "\n".join(lines)
+
+
+def _write_text_safe(path: Path, text: str, encoding: str = "utf-8") -> Path:
+    """파일을 씁니다. 엑셀 등에서 열려 있어 잠겨 있으면 이름 뒤에 (2), (3)…을 붙여 저장합니다."""
+    for k in range(0, 6):
+        target = path if k == 0 else path.with_name(f"{path.stem}({k + 1}){path.suffix}")
+        try:
+            target.write_text(text, encoding=encoding)
+            if k:
+                log(f"  · {path.name} 파일이 다른 프로그램(엑셀 등)에서 열려 있어 {target.name}(으)로 저장했습니다")
+            return target
+        except PermissionError:
+            continue
+    raise PermissionError(f"{path} 파일을 쓸 수 없습니다(다른 프로그램에서 열려 있음)")
+
+
+def write_outputs(result: dict, cfg, out_dir: Path) -> dict:
+    """결과를 파일로 저장하고 저장한 경로를 돌려줍니다."""
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    table = result["table"]
+    stamp = f"{result['breadth']['date']:%Y%m%d}_{cfg.market}"
+    rep = market_report(result, cfg)
+    log("\n" + rep, screen=False)
+    saved = {"report": _write_text_safe(out_dir / f"{stamp}_시장상태.txt", rep + "\n")}
+    if table.empty:
+        log("\n오늘은 조건을 통과한 종목이 없습니다. 시장이 약할 때는 자연스러운 결과입니다.")
+        return saved
+    csv_text = table[[c for c in table.columns if not str(c).startswith("_")]].to_csv(index=False)
+    saved["csv"] = _write_text_safe(out_dir / f"{stamp}_후보.csv", csv_text, encoding="utf-8-sig")
+    act = table[table["상태"].isin(["매수 범위", "피벗 임박"]) & (table["등급"] != "D")]
+    cols = ["순위", "종목", "종목명", "등급", "종합점수", "RS등급", "수축(%)", "피벗", "피벗대비%", "상태",
+            "손절가", "손절폭%", "위험%", "총수량", "비중%", "포트폴리오"]
+    log(f"\n[지금 볼 종목] 피벗 근처·매수 범위, 등급 C 이상: {len(act)}개", screen=False)
+    if len(act):
+        log(act[cols].head(cfg.top).to_string(index=False), screen=False)
+    log(f"\n[관심 상위 {min(cfg.top, len(table))}개] 종합점수 순", screen=False)
+    log(table[["순위", "종목", "종목명", "등급", "종합점수", "RS등급", "52주고가대비%", "수축(%)", "상태", "실적점수"]]
+        .head(cfg.top).to_string(index=False), screen=False)
+    order = pd.concat([act, table[~table.index.isin(act.index)]]).head(100)
+    saved["tv"] = _write_text_safe(out_dir / f"{stamp}_tradingview.txt", ",".join(order["TV심볼"].astype(str)))
+    log(f"\n저장: {saved['csv']}\n      {saved['tv']}  (TradingView 관심목록 가져오기용)")
+    return saved
+
+
+def main(argv=None) -> None:
+    cfg = parse_args(argv)
+    t0 = time.time()
+    out_dir = Path(cfg.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cache_dir = Path(cfg.cache)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    _RT["yf_cache"] = str(cache_dir / "yfinance")
+    lp = setup_runtime(out_dir.parent / "logs" if out_dir.parent != Path(".") else Path("logs"))
+    log(f"추세추종 스크리너 v{VERSION} — {'미국' if cfg.market == 'us' else '한국'} 시장  (상세 기록: {lp})")
+    log("1) 종목 목록")
+    uni = load_universe(cfg.market, cache_dir)
+    uni = apply_ticker_filter(uni, cfg)
+    log(f"  · {len(uni):,}개 종목")
+    log("2) 가격 데이터")
+    panel = load_prices(uni, cfg, cache_dir)
+    log("3) 지수·환율")
+    idx = load_indexes(cfg, cache_dir)
+    fx = get_usdkrw(cfg) if cfg.market == "us" else 1.0
+    log("4) 분석")
+    result = run_screen(uni, panel, idx, fx, cfg)
+    write_outputs(result, cfg, out_dir)
+    log(f"\n완료 ({time.time() - t0:.0f}초). 투자 권유가 아니며, 주문 전 차트로 꼭 확인하세요.")
+
+
+if __name__ == "__main__":
+    code = 0
+    try:
+        main()
+    except KeyboardInterrupt:
+        console("\n중단했습니다.")
+        code = 130
+    except Exception as e:  # noqa: BLE001
+        _FLOG.error("스크리너 오류", exc_info=True)
+        console(f"\n오류: {e}" + (f"\n(자세한 기록: {_RT['log_path']})" if _RT.get("log_path") else ""))
+        code = 1
+    flush_console()
+    sys.exit(code)

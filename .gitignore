@@ -1,0 +1,4 @@
+site/
+trend_data/
+__pycache__/
+*.pyc

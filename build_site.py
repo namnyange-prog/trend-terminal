@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""GitHub Actions에서 실행하는 빌드: 한국·미국 스캔 → 휴대폰용 정적 웹앱(site/)을 만듭니다.
+
+  python build_site.py                 # 두 시장 모두
+  python build_site.py --markets kr    # 한국만(시험용)
+
+만드는 것
+  site/index.html, static/…            화면(PC 앱과 같은 화면, '정적 모드'로 동작)
+  site/data/state.json                 기준일·시장 상태·기본 설정
+  site/data/{us,kr}/results.json       스캔 결과(PC 앱의 스캔 결과 목록과 같음)
+  site/data/{us,kr}/c/<종목>.json       후보·관심 종목 차트와 계산 결과(PC 앱의 차트 화면과 같음)
+  site/data/{us,kr}/index.json          검색용 목록
+계좌 금액·위험 설정·보유 종목은 휴대폰에만 저장되고, 수량·비중·보유 신호는 휴대폰에서 다시 계산합니다.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import re
+import shutil
+import sys
+import threading
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import trend_screener as ts  # noqa: E402
+import trend_app as ta  # noqa: E402
+
+SITE = HERE / "site"
+
+
+def jdump(path: Path, obj) -> int:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = json.dumps(ta.clean(obj), ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    path.write_bytes(data)
+    return len(data)
+
+
+def safe_name(sym: str) -> str:
+    return re.sub(r"[^0-9A-Za-z.\-^=_]", "_", str(sym))
+
+
+def load_cfg() -> dict:
+    """저장소의 config.json(스캔 설정)과 watchlist.json(관심 종목)."""
+    cfg = {}
+    try:
+        cfg = json.loads((HERE / "config.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        pass
+    wl = {"us": [], "kr": []}
+    try:
+        w = json.loads((HERE / "watchlist.json").read_text(encoding="utf-8"))
+        for m in wl:
+            wl[m] = [str(x).strip() for x in w.get(m, []) if str(x).strip()]
+    except FileNotFoundError:
+        pass
+    return {"settings": {k: v for k, v in cfg.items() if k in ta.DEFAULTS}, "watchlist": wl}
+
+
+def build(markets: list) -> int:
+    t0 = time.time()
+    for d in (ta.DATA, ta.OUT, ta.CACHE, ta.LOGS):
+        d.mkdir(parents=True, exist_ok=True)
+    ts._RT["yf_cache"] = str(ta.CACHE / "yfinance")
+    ts.setup_runtime(ta.LOGS, redirect=False)
+    conf = load_cfg()
+    app = ta.App()
+    ta.APP = app
+    if conf["settings"]:
+        app.save_settings(conf["settings"])
+    if SITE.exists():
+        shutil.rmtree(SITE)
+    (SITE / "data").mkdir(parents=True)
+    summary = {}
+    threading.current_thread().name = "scan-build"   # 스캔 기록 수집 대상
+    for m in markets:
+        name = "미국" if m == "us" else "한국"
+        ts.console(f"\n===== {name} 스캔 =====")
+        app.scan_busy.acquire()
+        app.scanning = m
+        app.scan[m].update(running=True, log=[], error=None, started=time.time(), finished=None)
+        app._scan_job(m)
+        S = app.scan[m]
+        res = app.results(m)
+        res["fx"] = app.fx_rate() if m == "us" else 1.0
+        res["exposure_cap"] = (S.get("result") or {}).get("exposure_cap")
+        log_lines = [x for x in S["log"] if not x.startswith(" 순위") and "    " not in x[:6]]
+        cover = next((x for x in reversed(S["log"]) if "시세 확보" in x), "")
+        res["scan_log"] = log_lines[-60:]
+        res["coverage"] = cover.strip(" ·")
+        res["error"] = S.get("error")
+        jdump(SITE / "data" / m / "results.json", res)
+        if S.get("error"):
+            ts.console(f"  ! {name} 스캔 실패: {S['error']}")
+        # 차트: 스캔 후보 전부 + 관심 종목
+        syms = [str(r["종목"]) for r in res["rows"]] + conf["watchlist"][m]
+        syms = list(dict.fromkeys(syms))
+        index, nbytes, fails = [], 0, []
+        for i, sym in enumerate(syms, 1):
+            try:
+                d = app.build_chart(m, sym)
+                key = (m, d["meta"]["yf"])
+                f = app.fund_cache.get(key)
+                d["fund"] = None if not f else {"fund": f[1], "score": ts.fund_score(f[1], *(lambda c: (c.eps_min, c.rev_min))(ta.cfg_for(m, app.settings))),
+                                                "eps_min": ta.cfg_for(m, app.settings).eps_min, "rev_min": ta.cfg_for(m, app.settings).rev_min}
+                d["holding"] = None
+                fn = safe_name(d["meta"]["sym"])
+                nbytes += jdump(SITE / "data" / m / "c" / f"{fn}.json", d)
+                index.append({"sym": d["meta"]["sym"], "name": d["meta"].get("name"), "mkt": d["meta"].get("mkt"), "f": fn})
+            except Exception as e:  # noqa: BLE001
+                fails.append(f"{sym}: {ta.friendly(e)}")
+            if i % 50 == 0:
+                ts.console(f"  차트 {i}/{len(syms)}")
+        jdump(SITE / "data" / m / "index.json", index)
+        summary[m] = {"date": S.get("date"), "count": len(res["rows"]), "charts": len(index), "chart_mb": round(nbytes / 1e6, 1),
+                      "coverage": res["coverage"], "error": S.get("error"), "chart_fail": fails[:20]}
+        ts.console(f"  {name}: 후보 {len(res['rows'])}개, 차트 {len(index)}개({nbytes / 1e6:.1f}MB), {res['coverage']}")
+        if fails:
+            ts.console(f"  차트 실패 {len(fails)}개: {'; '.join(fails[:5])}")
+    state = app.state(False)
+    state.update(static=True, built=dt.datetime.now(ta.KST).strftime("%Y-%m-%d %H:%M"), summary=summary,
+                 repo=os.environ.get("GITHUB_REPOSITORY", ""))
+    jdump(SITE / "data" / "state.json", state)
+    make_shell(state)
+    ts.console(f"\n완료: {time.time() - t0:.0f}초 · {json.dumps(summary, ensure_ascii=False)}")
+    ts.flush_console()
+    bad = [m for m in markets if summary.get(m, {}).get("error")]
+    return 1 if len(bad) == len(markets) else 0
+
+
+def make_shell(state: dict) -> None:
+    """화면 파일을 하위 경로(…github.io/저장소/)에서 동작하도록 상대 경로로 바꿔 복사합니다."""
+    st = ta.STATIC
+    shutil.copytree(st, SITE / "static", ignore=shutil.ignore_patterns("index.html", "sw.js", "manifest.webmanifest"))
+    html = (st / "index.html").read_text(encoding="utf-8")
+    repo = state.get("repo") or ""
+    conf = {"repo": repo, "built": state.get("built"),
+            "actions": f"https://github.com/{repo}/actions/workflows/scan.yml" if repo else "",
+            "config": f"https://github.com/{repo}/blob/main/config.json" if repo else "",
+            "watchlist": f"https://github.com/{repo}/edit/main/watchlist.json" if repo else ""}
+    html = html.replace('href="/manifest.webmanifest"', 'href="manifest.webmanifest"')
+    html = html.replace('"/static/', '"static/').replace("'/static/", "'static/").replace('url("/static/', 'url("static/')
+    html = html.replace('navigator.serviceWorker.register("/sw.js")', 'navigator.serviceWorker.register("sw.js")')
+    html = html.replace("<script>\n\"use strict\";", "<script>window.TT_STATIC = " + json.dumps(conf, ensure_ascii=False)
+                        + ";</script>\n<script>\n\"use strict\";", 1)
+    (SITE / "index.html").write_text(html, encoding="utf-8")
+    man = json.loads((st / "manifest.webmanifest").read_text(encoding="utf-8"))
+    man.update(id="./", start_url="./?source=pwa", scope="./")
+    for ic in man.get("icons", []):
+        ic["src"] = ic["src"].lstrip("/")
+    for sc in man.get("shortcuts", []):
+        sc["url"] = "./" + sc["url"].lstrip("/")
+        for ic in sc.get("icons", []):
+            ic["src"] = ic["src"].lstrip("/")
+    (SITE / "manifest.webmanifest").write_text(json.dumps(man, ensure_ascii=False, indent=1), encoding="utf-8")
+    sw = (st / "sw.js").read_text(encoding="utf-8")
+    sw = sw.replace('const SHELL_FILES = ["/", "/manifest.webmanifest", "/static/lightweight-charts.standalone.production.js?v=4.0",\n  "/static/qrcode.js?v=4.0", "/static/fonts/PretendardVariable.woff2", "/static/icons/icon-192.png"];',
+                    'const SHELL_FILES = ["./", "manifest.webmanifest", "static/lightweight-charts.standalone.production.js?v=4.0",\n  "static/qrcode.js?v=4.0", "static/fonts/PretendardVariable.woff2", "static/icons/icon-192.png",\n  "data/state.json", "data/kr/results.json", "data/us/results.json", "data/kr/index.json", "data/us/index.json"];')
+    sw = sw.replace('const hit = await caches.match(req, {cacheName: DATA});', 'const hit = await caches.match(req);')
+    sw = sw.replace('const CACHE_API = /^\\/api\\/(state|results|chart|positions|fund)$/;', 'const CACHE_API = /\\/data\\/.+\\.json$/;')
+    sw = sw.replace('return req.mode === "navigate" ? "/" : req;', 'return req.mode === "navigate" ? new URL("./", self.registration.scope).href : req;')
+    sw = sw.replace('if (url.pathname.startsWith("/api/")) {\n    if (CACHE_API.test(url.pathname)) e.respondWith(apiFirst(req));\n    return;\n  }',
+                    'if (CACHE_API.test(url.pathname)) { e.respondWith(apiFirst(req)); return; }')
+    sw = sw.replace('const home = await caches.match("/");', 'const home = await caches.match(new URL("./", self.registration.scope).href);')
+    sw = sw.replace('const VERSION = "4.0.0";', f'const VERSION = "4.0.0-{state.get("built", "").replace(" ", "T")}";')
+    for need in ('"./", "manifest.webmanifest"', "CACHE_API = /\\/data\\/", "registration.scope", "caches.match(req);"):
+        assert need in sw, f"sw.js 변환 실패: {need}"
+    (SITE / "sw.js").write_text(sw, encoding="utf-8")
+    (SITE / ".nojekyll").write_text("")
+    (SITE / "data" / "build_log.txt").write_text(
+        "\n".join(f"[{m}] {json.dumps(v, ensure_ascii=False)}" for m, v in (state.get("summary") or {}).items()), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--markets", default="kr,us")
+    a = ap.parse_args()
+    sys.exit(build([m for m in a.markets.split(",") if m in ("us", "kr")]))
