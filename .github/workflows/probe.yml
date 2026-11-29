@@ -3,15 +3,41 @@ on:
   push:
     branches: [probe-crypto]
 permissions:
-  contents: read
+  contents: write
 jobs:
-  probe:
+  backtest:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 150
+    env:
+      PYTHONUTF8: "1"
+      BT_CACHE: bt_cache
+      BT_OUT: bt_out
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -q requests
-      - run: python tools/probe_crypto2.py
+      - run: pip install -q -r requirements.txt
+      - uses: actions/cache/restore@v4
+        with:
+          path: bt_cache
+          key: crypto-bt-${{ github.run_id }}
+          restore-keys: crypto-bt-
+      - name: 백테스트
+        id: bt
+        run: python tools/crypto_backtest.py
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: bt_cache
+          key: crypto-bt-${{ github.run_id }}
+      - name: 결과 저장(crypto-bt 브랜치)
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p bt_out && cd bt_out
+          git init -q -b crypto-bt
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "백테스트 결과 $(date +%F_%H%M)" || exit 0
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" crypto-bt
