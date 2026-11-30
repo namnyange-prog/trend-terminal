@@ -635,6 +635,15 @@ class App:
                    for t, a, b, cc, d in zip(times, o.values, h.values, lo.values, c.values)]
         up = c.values >= np.r_[c.values[0], c.values[:-1]]
         vol = [{"time": t, "value": float(x), "up": bool(u)} for t, x, u in zip(times, v.values, up)]
+        # 장중(미완성) 봉: 분석·신호엔 쓰지 않고 차트에만 흐리게 그립니다
+        live = None
+        pb = ts.partial_bar(market, meta["yf"])
+        if pb and pb["date"] > times[-1]:
+            candles.append({"time": pb["date"], "open": round(pb["open"], pr), "high": round(pb["high"], pr),
+                            "low": round(pb["low"], pr), "close": round(pb["close"], pr), "partial": True})
+            vol.append({"time": pb["date"], "value": pb["volume"], "up": pb["close"] >= float(c.iloc[-1]), "partial": True})
+            live = {"date": pb["date"], "close": pb["close"], "change": pb["close"] / float(c.iloc[-1]) - 1,
+                    "asof": dt.datetime.now().strftime("%m-%d %H:%M")}
         ema21 = c.ewm(span=21, adjust=False).mean()
         ok = fr["price_ok"].values.astype(bool)
         off = max(0, len(c) - 320)   # 스크리너와 같은 창(최근 320봉)으로 수축을 추적
@@ -725,6 +734,7 @@ class App:
             "market": market, "currency": "USD" if market in USD_MARKETS else "KRW", "precision": dig,
             "last": {"date": times[-1], "close": float(cl[-1]),
                      "change": float(cl[-1] / cl[-2] - 1) if len(cl) > 1 else None},
+            "live": live,
             "series": {"candles": candles, "volume": vol,
                        "sma50": series_points(times, fr["sma50"].values, pr), "sma150": series_points(times, fr["sma150"].values, pr),
                        "sma200": series_points(times, fr["sma200"].values, pr), "ema21": series_points(times, ema21.values, pr),

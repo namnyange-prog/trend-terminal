@@ -668,7 +668,7 @@ function allocate(rows, expCap, s) {
 }
 const lastVal = (arr, i) => arr && arr[i] && arr[i].value != null ? arr[i].value : NaN;
 function holdSignals(d, p) {   // 파이썬 holding_signals와 같은 규칙
-  const cs = d.series.candles, n = cs.length, c = cs.map((x) => x.close), h = cs.map((x) => x.high), v = d.series.volume.map((x) => x.value);
+  const cs = d.series.candles.filter((x) => !x.partial), n = cs.length, c = cs.map((x) => x.close), h = cs.map((x) => x.high), v = d.series.volume.filter((x) => !x.partial).map((x) => x.value);
   const avg = Number(p.avg), last = c[n - 1];
   const st0 = S.settings || {}, ms = Number((d.market === "crypto" ? st0.crypto_max_stop : st0.max_stop)) || (d.market === "crypto" ? 15 : 8);
   const stop = Number(p.stop) > 0 ? Number(p.stop) : avg * (1 - ms / 100);   // 손절가를 안 넣으면 설정의 최대 손절폭
@@ -904,8 +904,9 @@ function priceFormatFor(d) {
 function applyChart(d) {
   const pf = priceFormatFor(d);
   [C.candles, C.sma50, C.sma150, C.sma200, C.ema21, C.pivot, C.stop].forEach((s) => s.applyOptions({priceFormat: pf}));
-  C.candles.setData(d.series.candles);
-  C.vol.setData(d.series.volume.map((x) => ({time: x.time, value: x.value, color: x.up ? COL.upVol : COL.downVol})));
+  const PART = "rgba(168,178,198,0.55)";   // 장중(미완성) 봉: 흐리게, 신호 계산엔 안 씀
+  C.candles.setData(d.series.candles.map((x) => x.partial ? Object.assign({}, x, {color: PART, borderColor: PART, wickColor: PART}) : x));
+  C.vol.setData(d.series.volume.map((x) => ({time: x.time, value: x.value, color: x.partial ? "rgba(168,178,198,0.22)" : x.up ? COL.upVol : COL.downVol})));
   C.band.setData(d.series.band.map((x) => ({time: x.time, value: 1, color: x.ok ? COL.bandOn : COL.bandOff})));
   C.sma50.setData(d.series.sma50); C.sma150.setData(d.series.sma150); C.sma200.setData(d.series.sma200);
   C.ema21.setData(d.series.ema21);
@@ -930,7 +931,7 @@ function updateLegend(time) {
   if (S.toggles.ma) l2 += `<span style="color:${COL.ma50}"><i>MA50</i>${pick(d.series.sma50)}</span><span style="color:${COL.ma150}"><i>MA150</i>${pick(d.series.sma150)}</span><span style="color:${COL.ma200}"><i>MA200</i>${pick(d.series.sma200)}</span>`;
   if (S.toggles.ema) l2 += `<span style="color:${COL.ema21}"><i>EMA21</i>${pick(d.series.ema21)}</span>`;
   if (S.toggles.lv) l2 += `<span style="color:${COL.mint}"><i>피벗</i>${pick(d.series.pivot)}</span><span style="color:${COL.down}"><i>손절</i>${pick(d.series.stop)}</span>`;
-  $("#legend").innerHTML = `<div class="l1 num"><span class="muted">${esc(k.time)}</span><span><i>시</i>${f(k.open)}</span><span><i>고</i>${f(k.high)}</span><span><i>저</i>${f(k.low)}</span><span><i>종</i><b class="${cls}">${f(k.close)}</b></span><span class="${cls}">${fmtPct(ch, 2)}</span><span><i>거래량</i>${vol}</span></div><div class="l2 num">${l2}</div>`;
+  $("#legend").innerHTML = `<div class="l1 num"><span class="muted">${esc(k.time)}${k.partial ? " · 장중(미완성)" : ""}</span><span><i>시</i>${f(k.open)}</span><span><i>고</i>${f(k.high)}</span><span><i>저</i>${f(k.low)}</span><span><i>종</i><b class="${cls}">${f(k.close)}</b></span><span class="${cls}">${fmtPct(ch, 2)}</span><span><i>거래량</i>${vol}</span></div><div class="l2 num">${l2}</div>`;
 }
 
 // ═════════════ 목록 ═════════════
@@ -1094,9 +1095,11 @@ function renderHeader(d) {
   $("#hName").textContent = isUS() ? shortName(d.meta.name || "") : d.meta.sym;
   const tag = d.meta.mkt && d.meta.mkt !== "US" ? d.meta.mkt : (d.meta.tv || "").split(":")[0];
   $("#hTag").textContent = (isCrypto() ? "BINANCE" : tag || (isUS() ? "US" : "KRX")) + " · 일봉"; $("#hTag").classList.remove("hidden");
-  $("#hPrice").textContent = fmtPx(d.last.close, d.currency);
-  const ch = d.last.change != null ? d.last.change * 100 : null;
-  $("#hChg").innerHTML = `<span class="${ch >= 0 ? "up" : "down"}">${fmtPct(ch, 2)}</span>`;
+  const L = d.live || d.last;
+  $("#hPrice").textContent = fmtPx(L.close, d.currency);
+  const ch = L.change != null ? L.change * 100 : null;
+  $("#hChg").innerHTML = `<span class="${ch >= 0 ? "up" : "down"}">${fmtPct(ch, 2)}</span>` +
+    (d.live ? ` <span class="muted" style="font-size:11px" title="장이 끝나기 전 봉은 흐리게 그리고, 피벗·등급·신호는 ${esc(d.last.date)} 종가로 계산합니다">장중 ${esc(d.live.asof || "")} · 신호는 ${esc(d.last.date.slice(5))} 종가 기준</span>` : "");
 }
 function renderMbar(d) {
   const p = d.plan, el = $("#mbar");

@@ -1179,6 +1179,30 @@ def last_complete_day(market: str, now_utc: dt.datetime | None = None) -> dt.dat
     return n.date() if (n.hour, n.minute) >= (h, m) else n.date() - dt.timedelta(days=1)
 
 
+_PARTIAL: dict = {}          # {시장: {종목: 장중 봉}} — 분석에선 빼지만 차트엔 '장중'으로 그려 줌
+
+
+def partial_bar(market: str, sym: str):
+    return (_PARTIAL.get(market) or {}).get(str(sym))
+
+
+def _stash_partial(panel: dict, market: str, rows) -> None:
+    """뺀 장중 봉(마지막 날 하나)을 종목별로 보관."""
+    C = panel["Close"]
+    d = C.index[rows][-1]
+    c = C.loc[d]
+    c = c[c.notna() & (c > 0)]
+    if c.empty:
+        return
+    box = _PARTIAL.setdefault(market, {})
+    get = lambda f, s: panel[f].at[d, s] if (f in panel and s in panel[f].columns) else np.nan  # noqa: E731
+    for sym, close in c.items():
+        o, h, lo, v = (get(f, sym) for f in ("Open", "High", "Low", "Volume"))
+        box[str(sym)] = {"date": pd.Timestamp(d).strftime("%Y-%m-%d"), "close": float(close),
+                         "open": float(o) if o == o else float(close), "high": float(h) if h == h else float(close),
+                         "low": float(lo) if lo == lo else float(close), "volume": float(v) if v == v else 0.0}
+
+
 def clean_panel(panel: dict, market: str, now_utc: dt.datetime | None = None) -> dict:
     """가격이 거의 없는 날짜(장 전 빈 줄 등)와 아직 장이 안 끝난 오늘 봉을 뺍니다."""
     if not panel or panel.get("Close") is None or panel["Close"].empty:
@@ -1191,7 +1215,13 @@ def clean_panel(panel: dict, market: str, now_utc: dt.datetime | None = None) ->
         keep &= ~(cnt < 0.2 * ref)
     lc = last_complete_day(market, now_utc)
     if lc is not None:
-        keep &= pd.to_datetime(C.index).normalize() <= pd.Timestamp(lc)
+        late = (pd.to_datetime(C.index).normalize() > pd.Timestamp(lc)) & keep.values
+        if late.any():
+            try:
+                _stash_partial(panel, market, np.asarray(late))
+            except Exception as e:  # noqa: BLE001
+                detail("장중 봉 보관 실패: %r", e)
+        keep &= ~late
     if keep.all():
         return panel
     out = {k: (v.loc[keep.values] if isinstance(v, pd.DataFrame) and len(v.index) == len(keep) and v.index.equals(C.index) else v)
