@@ -1240,9 +1240,7 @@ def _load_symbol_history(market: str, yf_sym: str, start: str, cache_dir: Path, 
 
 def load_prices(uni: pd.DataFrame, cfg, cache_dir: Path) -> dict:
     panel = clean_panel(_load_prices(uni, cfg, cache_dir), cfg.market)
-    c = panel.get("Close") if panel else None
-    if c is not None and not c.empty:
-        log(f"  · 분석 기준일(마지막 완성 거래일): {pd.Timestamp(c.index.max()).date()}")
+    _log_coverage(panel, uni["yf"].astype(str).tolist())
     return panel
 
 
@@ -1279,7 +1277,6 @@ def _load_prices(uni: pd.DataFrame, cfg, cache_dir: Path) -> dict:
             more, p2 = yf_download_ex(miss, start, label="가격(이어 받기)")
             panel, perm = _merge_panels(panel, more), perm | p2
             _save_price_cache(cache, panel, perm, True)
-        _log_coverage(panel, syms)
         return panel
     panel = _empty_panel()
     if cfg.market == "crypto":
@@ -1326,7 +1323,6 @@ def _load_prices(uni: pd.DataFrame, cfg, cache_dir: Path) -> dict:
     if not got:
         raise RuntimeError("가격 데이터를 하나도 받지 못했습니다. 인터넷 연결을 확인하고 잠시 후 다시 실행하세요.")
     _save_price_cache(cache, panel, perm, from_yahoo)
-    _log_coverage(panel, syms)
     return panel
 
 
@@ -1342,7 +1338,7 @@ def _save_price_cache(cache: Path, panel: dict, perm: set, from_yahoo: bool) -> 
 def _log_coverage(panel: dict, syms: list) -> None:
     got = _got(panel)
     last = panel["Close"].index.max()
-    log(f"  · 시세 확보: {len(got):,}/{len(syms):,}개 종목, 마지막 날짜 {last.date() if pd.notna(last) else '-'}")
+    log(f"  · 시세 확보: {len(got):,}/{len(syms):,}개 종목, 분석 기준일(마지막 완성 거래일) {last.date() if pd.notna(last) else '-'}")
 
 
 def load_indexes(cfg, cache_dir: Path | None = None) -> dict:
