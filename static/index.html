@@ -1099,7 +1099,7 @@ function renderHeader(d) {
   $("#hPrice").textContent = fmtPx(L.close, d.currency);
   const ch = L.change != null ? L.change * 100 : null;
   $("#hChg").innerHTML = `<span class="${ch >= 0 ? "up" : "down"}">${fmtPct(ch, 2)}</span>` +
-    (d.live ? ` <span class="muted" style="font-size:11px" title="장이 끝나기 전 봉은 흐리게 그리고, 피벗·등급·신호는 ${esc(d.last.date)} 종가로 계산합니다">장중 ${esc(d.live.asof || "")} · 신호는 ${esc(d.last.date.slice(5))} 종가 기준</span>` : "");
+    (d.live ? ` <span class="muted" style="font-size:11px" title="장이 끝나기 전 봉은 흐리게 그리고, 피벗·등급·신호는 ${esc(d.last.date)} 종가로 계산합니다">장중(받은 시점) · 신호는 ${esc(d.last.date.slice(5))} 종가 기준</span>` : "");
 }
 function renderMbar(d) {
   const p = d.plan, el = $("#mbar");

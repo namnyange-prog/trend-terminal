@@ -925,14 +925,32 @@ def _fdr_download(codes: list, start: str) -> dict:
 _DL_FAIL: dict = {}
 
 
-def _download(url: str, path: Path, max_age_hours: float | None = 6.0, label: str = "") -> Path:
+def session_close_epoch(market: str) -> float | None:
+    """마지막 완성 거래일의 장 마감(데이터 확정) 시각. 이보다 먼저 받은 '올해/최신' 파일은 장중 것이라 다시 받습니다."""
+    lc = last_complete_day(market)
+    if lc is None:
+        return None
+    h, m = SESSION_END[market]
+    local = dt.datetime.combine(lc, dt.time(h, m))
+    if market == "kr":
+        utc = local - dt.timedelta(hours=9)
+    else:
+        off = (_us_eastern_now(dt.datetime.combine(lc, dt.time(12), dt.timezone.utc)) - dt.datetime.combine(lc, dt.time(12))).total_seconds() / 3600
+        utc = local - dt.timedelta(hours=off)
+    return utc.replace(tzinfo=dt.timezone.utc).timestamp()
+
+
+def _download(url: str, path: Path, max_age_hours: float | None = 6.0, label: str = "",
+              fresh_after: float | None = None) -> Path:
     """파일을 받아 캐시 폴더에 둡니다. max_age_hours보다 새 파일이 있으면 그대로 씁니다(None = 있으면 항상 사용).
+    fresh_after(유닉스 시각)보다 먼저 받은 파일은 장중 것으로 보고 다시 받습니다.
     받기에 실패하면 예전 파일을 씁니다(15분 동안은 다시 시도하지 않음)."""
     path = Path(path)
     with _FILE_LOCKS[str(path)]:
         if path.exists():
-            age = (time.time() - path.stat().st_mtime) / 3600
-            if max_age_hours is None or age < max_age_hours:
+            mt = path.stat().st_mtime
+            age = (time.time() - mt) / 3600
+            if (max_age_hours is None or age < max_age_hours) and not (fresh_after and mt < fresh_after):
                 return path
             if time.time() - _DL_FAIL.get(str(path), 0) < 900:
                 return path
@@ -1013,7 +1031,7 @@ def _krx_full(cache_dir: Path, start_year: int | None = None) -> dict | None:
             p = cache_dir / f"krx_{y}.parquet"
             try:
                 _download(KRX_MARCAP.format(y=y), p, max_age_hours=6 if y == today.year else None,
-                          label=f"한국 {y}년 시세 파일")
+                          label=f"한국 {y}년 시세 파일", fresh_after=session_close_epoch("kr") if y == today.year else None)
                 files.append(p)
             except FileNotFoundError:
                 if not (y == today.year and today.timetuple().tm_yday <= 20):
@@ -1045,7 +1063,8 @@ def _krx_full(cache_dir: Path, start_year: int | None = None) -> dict | None:
                 if x is not None:
                     extra.append(x)
             day += dt.timedelta(days=1)
-        ex_sig = tuple(str(x["Date"].iloc[0].date()) for x in extra)
+        # 날짜만이 아니라 내용(거래량 합계)도 서명에 넣어, 장중에 받은 오늘치가 마감 뒤 바뀌면 다시 계산
+        ex_sig = tuple((str(x["Date"].iloc[0].date()), float(pd.to_numeric(x["Volume"], errors="coerce").sum())) for x in extra)
         if hit and hit["sig"] == sig and hit["ex_sig"] == ex_sig:
             return hit["panel"]
         pieces = [_wide(pd.read_parquet(p, columns=KRX_COLS)) for p in files] + [_wide(x) for x in extra]
@@ -1097,7 +1116,8 @@ def krx_index(key: str, start: str, cache_dir: Path):
     for y in range(start_ts.year, today.year + 1):
         p = Path(cache_dir) / f"idx_{key}_{y}.csv"
         try:
-            _download(KRX_INDEX.format(s=key, y=y), p, max_age_hours=6 if y == today.year else None)
+            _download(KRX_INDEX.format(s=key, y=y), p, max_age_hours=6 if y == today.year else None,
+                      fresh_after=session_close_epoch("kr") if y == today.year else None)
             frames.append(pd.read_csv(p, index_col="Date", parse_dates=True))
         except Exception:  # noqa: BLE001
             continue
@@ -1110,7 +1130,7 @@ def krx_index(key: str, start: str, cache_dir: Path):
 
 def _us_mirror(cache_dir: Path) -> pd.DataFrame:
     p = Path(cache_dir) / "us_mirror.parquet"
-    _download(US_MIRROR, p, max_age_hours=6, label="미국 공개 미러")
+    _download(US_MIRROR, p, max_age_hours=6, label="미국 공개 미러", fresh_after=session_close_epoch("us"))
     with _MEMO_LOCK:
         sig = int(p.stat().st_mtime)
         hit = _MEMO.get("usm")
@@ -1229,6 +1249,15 @@ def clean_panel(panel: dict, market: str, now_utc: dt.datetime | None = None) ->
     return out
 
 
+def cache_stamp(market: str) -> str:
+    """오늘 받은 가격 캐시를 다시 써도 되는지 가르는 표시: 마지막 완성 거래일이 바뀌면(장이 끝나면) 새로 받습니다.
+    예) 09:30에 받은 한국 시세(장중)를 16:40 스캔이 그대로 쓰면 오늘 종가가 아니라 아침 시세로 분석하게 됨."""
+    lc = last_complete_day(market)
+    if lc is None:                                   # 코인: UTC 0시에 일봉 마감
+        lc = dt.datetime.now(dt.timezone.utc).date() - dt.timedelta(days=1)
+    return lc.isoformat()
+
+
 def clean_df(df: pd.DataFrame, market: str, now_utc: dt.datetime | None = None) -> pd.DataFrame:
     """한 종목·지수 표(열 = OHLCV)용."""
     if df is None or df.empty:
@@ -1291,11 +1320,11 @@ def _load_prices(uni: pd.DataFrame, cfg, cache_dir: Path) -> dict:
     if cache.exists() and not cfg.refresh:
         try:
             obj = pd.read_pickle(cache)
-            if isinstance(obj, dict) and "panel" in obj:
+            if isinstance(obj, dict) and "panel" in obj and obj.get("stamp") == cache_stamp(cfg.market):
                 panel, perm, from_yahoo = obj["panel"], set(obj.get("perm", ())), bool(obj.get("yahoo"))
-            elif isinstance(obj, dict) and "Close" in obj:
-                panel = obj
-            log(f"  · 오늘 받은 가격 캐시 사용({len(_got(panel)):,}개 종목)")
+                log(f"  · 오늘 받은 가격 캐시 사용({len(_got(panel)):,}개 종목)")
+            else:
+                log("  · 캐시를 받은 뒤 장이 마감돼서(또는 형식이 옛것이라) 시세를 새로 받습니다")
         except Exception as e:  # noqa: BLE001
             detail("가격 캐시 읽기 실패, 새로 받음: %r", e, level=logging.WARNING)
             panel = None
@@ -1359,7 +1388,9 @@ def _load_prices(uni: pd.DataFrame, cfg, cache_dir: Path) -> dict:
 def _save_price_cache(cache: Path, panel: dict, perm: set, from_yahoo: bool) -> None:
     try:
         tmp = cache.with_name(cache.name + f".{os.getpid()}.part")
-        pd.to_pickle({"panel": {f: panel[f] for f in FIELDS}, "perm": sorted(perm), "yahoo": from_yahoo}, tmp)
+        market = cache.name.split("_")[0]
+        pd.to_pickle({"panel": {f: panel[f] for f in FIELDS}, "perm": sorted(perm), "yahoo": from_yahoo,
+                      "stamp": cache_stamp(market)}, tmp)
         safe_replace(tmp, cache)
     except Exception as e:  # noqa: BLE001
         detail("가격 캐시 저장 실패: %r", e, level=logging.WARNING)
