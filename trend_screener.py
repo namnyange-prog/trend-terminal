@@ -107,13 +107,11 @@ PYRAMID = [(0.5, 1.000), (0.3, 1.025), (0.2, 1.050)]  # 오닐식 50/30/20, 피�
 SCORE_WEIGHTS = {
     "us": {"rs": 0.35, "fund": 0.25, "setup": 0.30, "prox": 0.10},
     "kr": {"rs": 0.25, "fund": 0.20, "setup": 0.30, "prox": 0.25},
-    "crypto": {"rs": 0.35, "fund": 0.20, "setup": 0.30, "prox": 0.15},
 }
 
 INDEX_SPECS = {
     "us": [("^IXIC", "나스닥 종합", "NASDAQ"), ("^GSPC", "S&P 500", "SP500")],
     "kr": [("^KS11", "코스피", "KOSPI"), ("^KQ11", "코스닥", "KOSDAQ")],
-    "crypto": [("BTCUSDT", "비트코인", "BTC")],
 }
 
 NASDAQ_URLS = [
@@ -468,7 +466,7 @@ def parse_args(argv=None):
         epilog="예) python trend_screener.py --market kr --account 30000000 --risk 0.75",
     )
     g = p.add_argument_group("기본")
-    g.add_argument("--market", choices=["us", "kr", "crypto"], default="us", help="us=미국, kr=한국(코스피·코스닥), crypto=코인(바이낸스 USDT)")
+    g.add_argument("--market", choices=["us", "kr"], default="us", help="us=미국, kr=한국(코스피·코스닥)")
     g.add_argument("--account", type=float, default=50_000_000, help="계좌 총액(원). 기본 5천만 원")
     g.add_argument("--fx", type=float, default=None,
                    help="원/달러 환율. 미지정 시 자동 조회. 달러로 계산하려면 --fx 1 과 --account에 달러 금액")
@@ -484,8 +482,6 @@ def parse_args(argv=None):
     g.add_argument("--max-positions", type=int, default=6, help="최대 보유 종목 수")
     g.add_argument("--max-heat", type=float, default=6.0, help="모든 손절이 동시에 맞을 때 총 손실 한도(%%)")
     g.add_argument("--cap-us", type=float, default=25.0, help="미국 종목 1개 비중 상한(%%)")
-    g.add_argument("--cap-crypto", type=float, default=10.0, help="코인 1개 비중 상한(%%)")
-    g.add_argument("--crypto-min-value", type=float, default=1.0, help="코인: 50일 평균 거래대금 하한(백만 달러)")
     g.add_argument("--cap-kospi", type=float, default=20.0, help="코스피 종목 1개 비중 상한(%%)")
     g.add_argument("--cap-kosdaq", type=float, default=12.5, help="코스닥 종목 1개 비중 상한(%%)")
     g = p.add_argument_group("필터")
@@ -670,11 +666,7 @@ def load_universe(market: str, cache_dir: Path) -> pd.DataFrame:
         except Exception as e:  # noqa: BLE001
             detail("종목 목록 캐시 읽기 실패, 다시 받음: %r", e, level=logging.WARNING)
     try:
-        if market == "crypto":
-            import crypto_data as cd
-            df = cd.get_universe_crypto(cache_dir)
-        else:
-            df = get_universe_us() if market == "us" else get_universe_kr()
+        df = get_universe_us() if market == "us" else get_universe_kr()
         try:
             tmp = p.with_name(p.name + f".{os.getpid()}.part")
             df.to_parquet(tmp, index=False)
@@ -1191,7 +1183,7 @@ def market_now(market: str, now_utc: dt.datetime | None = None) -> dt.datetime:
 
 
 def last_complete_day(market: str, now_utc: dt.datetime | None = None) -> dt.date | None:
-    """오늘 봉을 써도 되면 오늘, 아니면 어제까지(None = 제한 없음: 코인은 이미 마감 봉만 받음)."""
+    """오늘 봉을 써도 되면 오늘, 아니면 어제까지(None = 제한 없음)."""
     if market not in SESSION_END:
         return None
     n = market_now(market, now_utc)
@@ -1253,9 +1245,7 @@ def cache_stamp(market: str) -> str:
     """오늘 받은 가격 캐시를 다시 써도 되는지 가르는 표시: 마지막 완성 거래일이 바뀌면(장이 끝나면) 새로 받습니다.
     예) 09:30에 받은 한국 시세(장중)를 16:40 스캔이 그대로 쓰면 오늘 종가가 아니라 아침 시세로 분석하게 됨."""
     lc = last_complete_day(market)
-    if lc is None:                                   # 코인: UTC 0시에 일봉 마감
-        lc = dt.datetime.now(dt.timezone.utc).date() - dt.timedelta(days=1)
-    return lc.isoformat()
+    return lc.isoformat() if lc else dt.date.today().isoformat()
 
 
 def clean_df(df: pd.DataFrame, market: str, now_utc: dt.datetime | None = None) -> pd.DataFrame:
@@ -1274,13 +1264,6 @@ def load_symbol_history(market: str, yf_sym: str, start: str, cache_dir: Path, s
 
 
 def _load_symbol_history(market: str, yf_sym: str, start: str, cache_dir: Path, source: str = "auto") -> dict:
-    if market == "crypto":
-        import crypto_data as cd
-        try:
-            return cd.crypto_panel([yf_sym], start, cache_dir, workers=1)
-        except Exception as e:  # noqa: BLE001
-            detail("코인 시세(%s) 실패: %r", yf_sym, e, level=logging.WARNING)
-            return _empty_panel()
     order = (["public", "yahoo"] if market == "kr" else ["yahoo", "public"]) if source == "auto" else [source]
     for src in order:
         try:
@@ -1338,11 +1321,7 @@ def _load_prices(uni: pd.DataFrame, cfg, cache_dir: Path) -> dict:
             _save_price_cache(cache, panel, perm, True)
         return panel
     panel = _empty_panel()
-    if cfg.market == "crypto":
-        import crypto_data as cd
-        log(f"  · 바이낸스 현물 USDT 일봉을 받는 중: {len(syms):,}개 코인")
-        panel = cd.crypto_panel(syms, start, cache_dir, progress=lambda d, n: progress(stage="가격 데이터", done=d, total=n))
-    elif cfg.market == "kr":
+    if cfg.market == "kr":
         if src in ("auto", "public"):
             log(f"  · 한국거래소 전 종목 시세(FinanceData 공개 데이터)를 확인하는 중: {len(syms):,}개 종목")
             progress(note="한국거래소 공개 데이터")
@@ -1410,19 +1389,13 @@ def load_indexes(cfg, cache_dir: Path | None = None) -> dict:
     out = {}
     for ysym, label, key in INDEX_SPECS[cfg.market]:
         df = None
-        if cfg.market == "crypto":
-            tries = ["binance"]
-        elif cfg.market == "kr":
+        if cfg.market == "kr":
             tries = ["krx", "yahoo"] if src != "yahoo" else ["yahoo", "krx"]
         else:
             tries = ["yahoo", "mirror"] if src != "public" else ["mirror"]
         for t in tries:
             try:
-                if t == "binance":
-                    import crypto_data as cd
-                    p = cd.crypto_panel([ysym], start, cache_dir, workers=1)
-                    df = pd.DataFrame({f: p[f][ysym] for f in FIELDS}) if ysym in _got(p) else None
-                elif t == "krx":
+                if t == "krx":
                     df = krx_index({"KOSPI": "ks11", "KOSDAQ": "kq11"}[key], start, cache_dir)
                 elif t == "mirror":
                     p = us_mirror_panel([ysym], (dt.date.today() - dt.timedelta(days=760)).isoformat(), cache_dir)
@@ -1488,7 +1461,7 @@ def market_state(df: pd.DataFrame, ftd_pct: float = 1.25, scale: float = 1.0, ye
     · 조정 탈출: 랠리 시도 4일째 이후 +1.25% 이상 상승 + 전일보다 거래량 증가(팔로스루 데이)
       (보완 규칙: FTD가 없어도 50일선 위에서 63일 고점의 3% 안까지 회복하면 조정 종료로 봄)
     · 상승 중 분산일 5개 이상 또는 50일선 아래 → '압력 받는 상승'
-    scale: 변동성이 큰 시장(코인=3)은 하락·상승 폭 기준을 그만큼 넓힘(분산일 0.6%, FTD 3.75%, 조정 -24% 등)
+    scale: 변동성이 큰 시장은 하락·상승 폭 기준을 그만큼 넓힘(기본 1)
     """
     df = df.dropna(subset=["Close"])
     c = df["Close"].astype(float).values
@@ -1557,7 +1530,7 @@ def summarize_market(idx: dict, cfg) -> dict:
     states = {}
     for key, v in idx.items():
         mk = getattr(cfg, "market", "")
-        s = market_state(v["df"], cfg.ftd_pct, 3.0 if mk == "crypto" else 1.0, year_bars(mk))
+        s = market_state(v["df"], cfg.ftd_pct, 1.0, year_bars(mk))
         s["label"] = v["label"]
         states[key] = s
     return states
@@ -1568,7 +1541,7 @@ def state_rules(state: str):
 
 
 # ─────────────────────────────── 지표 계산 ───────────────────────────────
-YEAR_BARS = {"us": 252, "kr": 252, "crypto": 365}     # 1년 = 봉 수(코인은 주말에도 거래)
+YEAR_BARS = {"us": 252, "kr": 252}     # 1년 = 봉 수
 
 
 def year_bars(market: str) -> int:
@@ -1577,7 +1550,7 @@ def year_bars(market: str) -> int:
 
 def tt_frames(C, H, L, year: int = 252) -> dict:
     """트렌드 템플릿·RS 원재료. 여러 종목(DataFrame)과 한 종목(Series)에 똑같이 쓰입니다.
-    year: 1년의 봉 수(주식 252, 코인 365). 52주 고저·RS 기간·'200일선 1개월 상승'에 씁니다.
+    year: 1년의 봉 수(252). 52주 고저·RS 기간·'200일선 1개월 상승'에 씁니다.
     이동평균(50·150·200)은 차트 관례대로 봉 수 그대로."""
     q, m1 = round(year / 4), round(year / 12)
     sma50 = C.rolling(50, min_periods=50).mean()
@@ -1839,22 +1812,12 @@ def _fund_ok(f) -> bool:
 
 def primary_ready(market: str) -> bool:
     import primary_data as pdx
-    if market == "crypto":
-        return True
     return bool(pdx.sec_ua()) if market == "us" else bool(pdx.dart_key())
 
 
 def fetch_fund_combined(yf_sym: str, market: str, cache_dir, use_yahoo: bool = True) -> dict:
     """원본 공시(미국 SEC, 한국 DART 키가 있으면 DART)를 먼저 쓰고, 빈 곳과 다음 실적 발표일은 야후로 채웁니다."""
     import primary_data as pdx
-    if market == "crypto":
-        import crypto_data as cd
-        base = re.sub(r"USDT$", "", yf_sym)
-        try:
-            return cd.crypto_fundamentals_many([base], Path(cache_dir), log=lambda *a: None).get(base, {})
-        except Exception as e:  # noqa: BLE001
-            detail("코인 지표 실패 %s: %r", yf_sym, e, level=logging.WARNING)
-            return {}
     f: dict = {}
     try:
         if market == "us" and pdx.sec_ua() and not pdx.SEC_BLOCK["why"]:
@@ -1977,11 +1940,6 @@ def fund_view(f: dict, cfg) -> dict:
     """화면용 실적 묶음: 원자료 + 실적 점수·등급·근거."""
     import primary_data as pdx
     f = f or {}
-    if cfg.market == "crypto":
-        import crypto_data as cd
-        sc, g, why = cd.token_grade(f)
-        return {"fund": f, "score": sc, "grade": g, "why": why, "crypto": True,
-                "flags": cd.token_flags(f, dt.date.today())}
     sc, g, why = pdx.earnings_grade(f, cfg.eps_min, cfg.rev_min)
     if f.get("annual_only") and g is None:
         why = ["외국 기업: 분기 실적 공시 없음(연간만)"]
@@ -2042,12 +2000,6 @@ def krx_tick(p: float) -> float:
 def round_price(p: float, market: str, up: bool) -> float:
     if p is None or not np.isfinite(p):
         return np.nan
-    if market == "crypto":
-        import crypto_data as cd
-        tick = cd.price_tick(p)
-        q = p / tick
-        q = math.ceil(q - 1e-9) if up else math.floor(q + 1e-9)
-        return float(round(q * tick, cd.price_digits(p) + 1))
     tick = 0.01 if market == "us" else krx_tick(p)
     q = p / tick
     q = math.ceil(q - 1e-9) if up else math.floor(q + 1e-9)
@@ -2076,9 +2028,6 @@ def size_position(entry: float, stop: float, equity: float, risk_pct: float, cap
         out["tranches"] = [(0, p) for p in prices]
         return out
     unit = 1.0
-    if market == "crypto":                      # 코인은 소수 수량: 1단위 가치 0.1~1달러
-        import crypto_data as cd
-        unit = cd.qty_step(avg)
     by_risk = math.floor(equity * risk_pct / 100 / per_share / unit)
     by_cap = math.floor(equity * cap_pct / 100 / avg / unit)
     n = max(min(by_risk, by_cap), 0)
@@ -2113,7 +2062,7 @@ def stock_market_state(market: str, mkt: str, states: dict, cfg) -> tuple:
     """종목에 적용할 시장 상태와 표시 이름. 미국은 나스닥·S&P 중 나쁜 쪽, 한국은 소속 지수."""
     if getattr(cfg, "market_state", None):
         return cfg.market_state, f"{cfg.market_state} (직접 지정)"
-    if market in ("us", "crypto"):
+    if market == "us":
         cand = [s for s in states.values() if s.get("state") not in (None, "알 수 없음")]
         if not cand:
             return "알 수 없음", "알 수 없음(지수 데이터 없음)"
@@ -2126,8 +2075,6 @@ def stock_market_state(market: str, mkt: str, states: dict, cfg) -> tuple:
 
 def bench_key(market: str, mk: str = "") -> str:
     """RS선의 기준 지수."""
-    if market == "crypto":
-        return "BTC"
     if market == "us":
         return "SP500"
     return mk if mk in ("KOSPI", "KOSDAQ") else "KOSPI"
@@ -2136,7 +2083,7 @@ def bench_key(market: str, mk: str = "") -> str:
 def exposure_cap_for(market: str, states: dict, cfg) -> float:
     if getattr(cfg, "market_state", None):
         return state_rules(cfg.market_state)[1]
-    if market in ("us", "crypto"):
+    if market == "us":
         return state_rules(stock_market_state(market, "", states, cfg)[0])[1]
     caps = [state_rules(v["state"])[1] for v in states.values() if v.get("state") != "알 수 없음"]
     return max(caps) if caps else 50.0
@@ -2215,13 +2162,8 @@ def make_plan_row(r: dict, m, f: dict, fl, st: str, st_label: str, cfg, equity: 
     market = cfg.market
     mk = m.get("mkt", "")
     import primary_data as pdx
-    if market == "crypto":
-        import crypto_data as cd
-        fs, egrade, ewhy = cd.token_grade(f or {})
-        flags = cd.token_flags(f or {}, today if isinstance(today, dt.date) else dt.date.today())
-    else:
-        fs, egrade, ewhy = pdx.earnings_grade(f or {}, cfg.eps_min, cfg.rev_min)
-        flags = list((f or {}).get("flags") or [])
+    fs, egrade, ewhy = pdx.earnings_grade(f or {}, cfg.eps_min, cfg.rev_min)
+    flags = list((f or {}).get("flags") or [])
     if f and f.get("annual_only") and egrade is None:
         ewhy = ["외국 기업: 분기 실적 공시 없음(연간만)"]
     for x in flags:     # dilute=True 이면 등급 −1 (일상적인 증권신고서 S-3·F-3은 표시만)
@@ -2246,7 +2188,7 @@ def make_plan_row(r: dict, m, f: dict, fl, st: str, st_label: str, cfg, equity: 
     q1 = not capped
     prereq = bool(r["price_ok"]) and bool(r["rs_ok"])
     chart_grade = grade_from(prereq, [q1, r["q2"], r["q3"], r["q4"]])
-    grade, gwhy = combine_grade(chart_grade, egrade, flags, "코인 지표" if market == "crypto" else "실적")
+    grade, gwhy = combine_grade(chart_grade, egrade, flags, "실적")
     m_mult = state_rules(st)[0]
     notes = []
     surge = bool(cfg.max_1m_gain and cfg.max_1m_gain > 0 and r["ret1m"] > cfg.max_1m_gain / 100)
@@ -2273,14 +2215,14 @@ def make_plan_row(r: dict, m, f: dict, fl, st: str, st_label: str, cfg, equity: 
         notes.append("등급 D: 매수 대상 아님" if chart_grade == "D" else f"최종 등급 D(차트 {chart_grade}): {gwhy[-1]}")
     for x in flags:
         if x.get("level") == "severe" or (x.get("level") == "caution" and x.get("dilute")):
-            notes.append(x["text"] if market == "crypto" else f"공시 {x['date']}: {x['text']}")
+            notes.append(f"공시 {x['date']}: {x['text']}")
     if f and f.get("stale"):
         notes.append(f"실적 자료가 오래됨(최근 분기 {f.get('last_end')})")
     if capped:
         notes.append(f"마지막 수축 저점이 {cfg.max_stop:g}% 밖: 최대 손절선 적용, 수축 더 기다리기 권장")
     if widened:
         notes.append(f"수축이 매우 촘촘해 손절폭을 최소 {cfg.min_stop:g}%로 넓힘")
-    cap = cfg.cap_us if market == "us" else cfg.cap_crypto if market == "crypto" else (cfg.cap_kospi if mk == "KOSPI" else cfg.cap_kosdaq)
+    cap = cfg.cap_us if market == "us" else (cfg.cap_kospi if mk == "KOSPI" else cfg.cap_kosdaq)
     pos = size_position(entry, stop, equity, risk, cap, market, pyramid=not cfg.no_pyramid)
     if pos["cap_bound"] and pos["shares"] > 0:
         notes.append(f"비중 상한 {cap:g}% 적용")
@@ -2333,7 +2275,7 @@ def make_plan_row(r: dict, m, f: dict, fl, st: str, st_label: str, cfg, equity: 
         "거래량수축": "O" if r["q3"] else "X",
         "U/D거래량비": round(r["ud"], 2) if np.isfinite(r["ud"]) else None,
         "오늘거래량배": round(r["vol_today"], 2) if np.isfinite(r["vol_today"]) else None,
-        "돌파거래량": (round(float(r["avg50p"]) * (1 + cfg.breakout_vol / 100), 4 if market == "crypto" else 0)
+        "돌파거래량": (round(float(r["avg50p"]) * (1 + cfg.breakout_vol / 100))
                      if np.isfinite(r.get("avg50p", np.nan)) and r.get("avg50p", 0) > 0 else None),   # 피벗 돌파일에 필요한 거래량
         "EPS성장%": None if not f or f.get("eps_g") is None else round(f["eps_g"] * 100, 0),
         "흑자전환": "O" if f and f.get("turnaround") else "",
@@ -2347,7 +2289,7 @@ def make_plan_row(r: dict, m, f: dict, fl, st: str, st_label: str, cfg, equity: 
         "위험%": round(risk, 2), "총수량": pos["shares"],
         "1차수량": tr[0][0], "1차가격": tr[0][1], "2차수량": tr[1][0], "2차가격": tr[1][1],
         "3차수량": tr[2][0], "3차가격": tr[2][1],
-        "평균단가": (round_price(pos["avg"], market, up=True) if market == "crypto" else round(pos["avg"], 2)) if np.isfinite(pos["avg"]) else None,
+        "평균단가": round(pos["avg"], 2) if np.isfinite(pos["avg"]) else None,
         "투자금(현지)": round(pos["value"], 2), "투자금(원)": round(pos["value"] * fx),
         "비중%": round(pos["weight"], 1), "실제위험%": round(pos["risk_act"], 2),
         "최대손실(원)": round(pos["risk_act"] / 100 * equity * fx),
@@ -2418,12 +2360,10 @@ def run_screen(uni: pd.DataFrame, panel: dict, idx: dict, fx: float, cfg,
 
     if market == "us":
         liquid = (last["close"] >= cfg.min_price) & (last["avgvol50"] >= cfg.min_avg_vol)
-    elif market == "crypto":
-        liquid = last["value50"] >= cfg.crypto_min_value * 1e6
     else:
         liquid = last["value50"] >= cfg.min_value * 1e8
     pool = last[last["tt"] & liquid].copy()
-    equity = cfg.account / fx if market in ("us", "crypto") else cfg.account
+    equity = cfg.account / fx if market == "us" else cfg.account
     base_out = {"states": states, "breadth": breadth, "exposure_cap": exposure_cap, "fx": fx, "equity": equity,
                 "pool": len(pool), "rs_all": last["rs"], "rs_raw_all": last["rs_raw"]}
 
@@ -2446,20 +2386,12 @@ def run_screen(uni: pd.DataFrame, panel: dict, idx: dict, fx: float, cfg,
                             + w["prox"] * row["prox"])
     rows.sort(key=lambda x: x["pre_score"], reverse=True)
     funds = {}
-    if market == "crypto" and not cfg.no_fundamentals:
-        import crypto_data as cd
-        log(f"  · {len(rows)}개 코인의 코인 지표(락업 해제·공급량·프로토콜 수익·롱숏 비율) 조회 중")
-        progress(stage="실적", done=0, total=len(rows))
-        base_of = {x["yf"]: str(meta.at[x["yf"], "sym"]) if x["yf"] in meta.index else x["yf"][:-4] for x in rows}
-        cm = cd.crypto_fundamentals_many(sorted(set(base_of.values())), Path(getattr(cfg, "cache", "screener_cache")), log=log)
-        funds = {y: cm.get(b, {}) for y, b in base_of.items()}
-        progress(stage="실적", done=len(rows), total=len(rows))
-    elif not cfg.no_fundamentals and fund_fetcher is not None and cfg.fund_limit > 0:      # 직접 넘긴 조회 함수(시험용)
+    if not cfg.no_fundamentals and fund_fetcher is not None and cfg.fund_limit > 0:      # 직접 넘긴 조회 함수(시험용)
         todo = [x["yf"] for x in rows[:cfg.fund_limit]]
         log(f"  · 상위 {len(todo)}개 종목 실적 조회 중…(최대 약 2분)")
         progress(stage="실적", done=0, total=len(todo))
         funds = fetch_fundamentals_many(todo, fetcher=fund_fetcher)
-    elif not cfg.no_fundamentals and market != "crypto":
+    elif not cfg.no_fundamentals:
         import primary_data as pdx
         top = {x["yf"] for x in rows[:max(cfg.fund_limit, 0)]}
         primary = bool(pdx.sec_ua()) if market == "us" else bool(pdx.dart_key())
@@ -2540,12 +2472,12 @@ def market_report(result: dict, cfg) -> str:
         lines.append(f"  {s.get('label', key)}: {s['state']}  → 위험 계수 {mult:g}, 총 비중 상한 {cap:g}%"
                      + (f"  ({', '.join(extra)})" if extra else "") + (f" [{s['method']}]" if s.get("method") else ""))
     chg = b["tt_now"] - b["tt_20d"]
-    lines.append(f"  트렌드 템플릿 통과: {b['tt_now']:,}개 / 분석 {b['universe']:,}개 ({'20일' if getattr(cfg, 'market', '') == 'crypto' else '20거래일'} 전 {b['tt_20d']:,}개, {chg:+,})"
+    lines.append(f"  트렌드 템플릿 통과: {b['tt_now']:,}개 / 분석 {b['universe']:,}개 (20거래일 전 {b['tt_20d']:,}개, {chg:+,})"
                  + "  ← 늘면 주도주가 생기는 중, 줄면 비중 축소 신호")
     if np.isfinite(b["above200"]):
         lines.append(f"  200일선 위 종목 비율: {b['above200']:.0f}%")
     lines.append(f"  유동성 통과 + 템플릿 통과 후보: {result['pool']:,}개")
-    if cfg.market in ("us", "crypto"):
+    if cfg.market == "us":
         lines.append(f"  환율 {result['fx']:,.1f}원/달러 · 계좌 {cfg.account:,.0f}원 = ${result['equity']:,.0f}")
     else:
         lines.append(f"  계좌 {cfg.account:,.0f}원")
@@ -2615,7 +2547,7 @@ def main(argv=None) -> None:
     panel = load_prices(uni, cfg, cache_dir)
     log("3) 지수·환율")
     idx = load_indexes(cfg, cache_dir)
-    fx = get_usdkrw(cfg) if cfg.market in ("us", "crypto") else 1.0
+    fx = get_usdkrw(cfg) if cfg.market == "us" else 1.0
     log("4) 분석")
     result = run_screen(uni, panel, idx, fx, cfg)
     write_outputs(result, cfg, out_dir)

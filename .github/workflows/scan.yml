@@ -4,7 +4,6 @@ on:
   schedule:
     - cron: "40 7 * * 1-5"    # 한국 시간 평일 16:40 (한국장 마감 뒤)
     - cron: "10 22 * * 1-5"   # 한국 시간 화~토 07:10 (미국장 마감 뒤)
-    - cron: "30 0 * * *"      # 한국 시간 매일 09:30 (바이낸스 일봉 마감 09:00 뒤, 코인)
   workflow_dispatch:          # GitHub 화면의 'Run workflow' 버튼으로 바로 실행
 permissions:
   contents: write             # 사실 정리표를 facts 브랜치에 저장
@@ -22,7 +21,6 @@ jobs:
       PYTHONUTF8: "1"
       SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}   # 저장소 Settings → Secrets → Actions 에 넣은 값
       DART_API_KEY: ${{ secrets.DART_API_KEY }}
-      MOLIT_API_KEY: ${{ secrets.MOLIT_API_KEY }}     # 공공데이터포털 인증키(국토부 실거래·법정동코드)
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

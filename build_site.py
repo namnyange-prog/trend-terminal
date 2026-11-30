@@ -8,9 +8,9 @@
 만드는 것
   site/index.html, static/…            화면(PC 앱과 같은 화면, '정적 모드'로 동작)
   site/data/state.json                 기준일·시장 상태·기본 설정
-  site/data/{us,kr,crypto}/results.json       스캔 결과(PC 앱의 스캔 결과 목록과 같음)
-  site/data/{us,kr,crypto}/c/<종목>.json       후보·관심 종목 차트와 계산 결과(PC 앱의 차트 화면과 같음)
-  site/data/{us,kr,crypto}/index.json          검색용 목록
+  site/data/{us,kr}/results.json       스캔 결과(PC 앱의 스캔 결과 목록과 같음)
+  site/data/{us,kr}/c/<종목>.json       후보·관심 종목 차트와 계산 결과(PC 앱의 차트 화면과 같음)
+  site/data/{us,kr}/index.json          검색용 목록
 계좌 금액·위험 설정·보유 종목은 휴대폰에만 저장되고, 수량·비중·보유 신호는 휴대폰에서 다시 계산합니다.
 """
 from __future__ import annotations
@@ -52,7 +52,7 @@ def load_cfg() -> dict:
         cfg = json.loads((HERE / "config.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
         pass
-    wl = {"us": [], "kr": [], "crypto": []}
+    wl = {"us": [], "kr": []}
     try:
         w = json.loads((HERE / "watchlist.json").read_text(encoding="utf-8"))
         for m in wl:
@@ -107,45 +107,7 @@ def consistency(rows: list, mdir: Path) -> list:
     return out
 
 
-def build_re(summary: dict) -> None:
-    """부동산: 실거래 받기(실패해도 계속) → 받아 둔 자료로 지수 계산. 받기가 실패해도 지난 자료로 화면을 채웁니다."""
-    import realestate as rex
-    out = SITE / "data" / "re"
-    out.mkdir(parents=True, exist_ok=True)
-    root = ta.CACHE / "re"
-    ts.console("\n===== 부동산 =====")
-    ta.load_keys()
-    upd_err = None
-    if rex.api_key():
-        try:
-            rex.update(root, ts.console)
-        except Exception as e:  # noqa: BLE001
-            upd_err = ta.friendly(e)
-            ts.console(f"  ! 실거래 받기 실패: {upd_err}")
-    else:
-        upd_err = "MOLIT_API_KEY 없음"
-        ts.console("  · 국토부 인증키(MOLIT_API_KEY)가 없어 새 자료를 받지 않습니다.")
-    if not rex.has_data(root):
-        jdump(out / "results.json", {"market": "re", "rows": [], "aggs": [], "date": None, "empty": True,
-                                     "need_key": not rex.api_key(), "error": upd_err})
-        summary["re"] = {"date": None, "count": 0, "error": upd_err}
-        return
-    try:
-        res = rex.build(root, out, ts.console)
-        if upd_err and rex.api_key():
-            res["stale"] = f"이번 실거래 받기 실패({upd_err}) — 받아 둔 자료로 계산"
-            jdump(out / "results.json", res)
-        summary["re"] = {"date": res["date"], "count": len(res["rows"]), "coverage": res.get("coverage"),
-                         "trades": res.get("trades"), "error": upd_err}
-    except Exception as e:  # noqa: BLE001
-        err = ta.friendly(e)
-        ts._FLOG.exception("부동산 계산 실패")
-        ts.console(f"  ! 부동산 계산 실패: {err}")
-        jdump(out / "results.json", {"market": "re", "rows": [], "aggs": [], "date": None, "empty": True, "error": err})
-        summary["re"] = {"date": None, "count": 0, "error": err}
-
-
-def build(markets: list, with_re: bool = False) -> int:
+def build(markets: list) -> int:
     t0 = time.time()
     for d in (ta.DATA, ta.OUT, ta.CACHE, ta.LOGS):
         d.mkdir(parents=True, exist_ok=True)
@@ -229,8 +191,6 @@ def build(markets: list, with_re: bool = False) -> int:
                 shutil.copytree(SITE / "data" / m, last_good)
             except OSError as e:
                 ts.console(f"  (지난 결과 보관 실패: {e})")
-    if with_re:
-        build_re(summary)
     state = app.state(False)
     state.update(static=True, built=dt.datetime.now(ta.KST).strftime("%Y-%m-%d %H:%M"), summary=summary,
                  repo=os.environ.get("GITHUB_REPOSITORY", ""))
@@ -239,7 +199,7 @@ def build(markets: list, with_re: bool = False) -> int:
     ts.console(f"\n완료: {time.time() - t0:.0f}초 · {json.dumps(summary, ensure_ascii=False)}")
     ts.flush_console()
     bad = [m for m in markets if summary.get(m, {}).get("error")]
-    return 1 if markets and len(bad) == len(markets) else 0
+    return 1 if len(bad) == len(markets) else 0
 
 
 def make_shell(state: dict) -> None:
@@ -269,7 +229,7 @@ def make_shell(state: dict) -> None:
     (SITE / "manifest.webmanifest").write_text(json.dumps(man, ensure_ascii=False, indent=1), encoding="utf-8")
     sw = (st / "sw.js").read_text(encoding="utf-8")
     sw = sw.replace('const SHELL_FILES = ["/", "/manifest.webmanifest", "/static/lightweight-charts.standalone.production.js?v=4.0",\n  "/static/qrcode.js?v=4.0", "/static/fonts/PretendardVariable.woff2", "/static/icons/icon-192.png"];',
-                    'const SHELL_FILES = ["./", "manifest.webmanifest", "static/lightweight-charts.standalone.production.js?v=4.0",\n  "static/qrcode.js?v=4.0", "static/fonts/PretendardVariable.woff2", "static/icons/icon-192.png",\n  "data/state.json", "data/kr/results.json", "data/us/results.json", "data/crypto/results.json",\n  "data/kr/index.json", "data/us/index.json", "data/crypto/index.json", "data/re/results.json"];')
+                    'const SHELL_FILES = ["./", "manifest.webmanifest", "static/lightweight-charts.standalone.production.js?v=4.0",\n  "static/qrcode.js?v=4.0", "static/fonts/PretendardVariable.woff2", "static/icons/icon-192.png",\n  "data/state.json", "data/kr/results.json", "data/us/results.json",\n  "data/kr/index.json", "data/us/index.json"];')
     sw = sw.replace('const hit = await caches.match(req, {cacheName: DATA});', 'const hit = await caches.match(req);')
     sw = sw.replace('const CACHE_API = /^\\/api\\/(state|results|chart|positions|fund)$/;', 'const CACHE_API = /\\/data\\/.+\\.json$/;')
     sw = sw.replace('return req.mode === "navigate" ? "/" : req;', 'return req.mode === "navigate" ? new URL("./", self.registration.scope).href : req;')
@@ -287,7 +247,6 @@ def make_shell(state: dict) -> None:
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--markets", default="kr,us,crypto,re")
+    ap.add_argument("--markets", default="kr,us")
     a = ap.parse_args()
-    ms = a.markets.split(",")
-    sys.exit(build([m for m in ms if m in ta.MARKETS], with_re="re" in ms))
+    sys.exit(build([m for m in a.markets.split(",") if m in ta.MARKETS]))
