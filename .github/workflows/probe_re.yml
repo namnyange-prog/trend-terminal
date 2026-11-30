@@ -4,13 +4,24 @@ jobs:
   p:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
       - run: |
-          UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
-          echo "=== naver polling (no origin)"
-          curl -s -m 20 -A "$UA" "https://polling.finance.naver.com/api/realtime/domestic/stock/005930,000660" | head -c 1500; echo
-          echo "=== naver polling world"
-          curl -s -m 20 -A "$UA" "https://polling.finance.naver.com/api/realtime/worldstock/stock/AAPL.O,EXPD" | head -c 1200; echo
-          echo "=== yahoo spark"
-          curl -s -m 20 -A "$UA" "https://query1.finance.yahoo.com/v7/finance/spark?symbols=AAPL,EXPD,005930.KS&range=1d&interval=1d" | python3 -c "import json,sys;d=json.load(sys.stdin);[print(r['symbol'], {k:v for k,v in r['response'][0]['meta'].items() if k in ('regularMarketPrice','chartPreviousClose','previousClose','regularMarketTime','currentTradingPeriod','marketState')}) for r in d['spark']['result']]"
-          echo "=== tv scanner many"
-          curl -s -m 20 -A "$UA" -H "Content-Type: text/plain;charset=UTF-8" --data '{"symbols":{"tickers":["NASDAQ:AAPL","NYSE:EXPD","KRX:005930","KRX:008930","NASDAQ:OKTA"],"query":{"types":[]}},"columns":["close","change","volume","update_mode","currency","name"]}' https://scanner.tradingview.com/global/scan; echo
+          python - <<'PY'
+          import quotes, json
+          print("KR", json.dumps(quotes.get_quotes("kr", ["005930","008930","251970"]), ensure_ascii=False))
+          print("US", json.dumps(quotes.get_quotes("us", ["AAPL","OKTA","BRK.B","EXPD"]), ensure_ascii=False))
+          print("TV", json.dumps(quotes.tv_scan({"OKTA":"NASDAQ:OKTA","005930":"KRX:005930"}), ensure_ascii=False))
+          PY
+      - run: |
+          cp tools/quote_worker.js /tmp/w.mjs
+          node -e '
+          import("/tmp/w.mjs").then(async (m) => {
+            for (const q of ["market=kr&syms=005930,008930", "market=us&syms=AAPL,BRK.B,OKTA"]) {
+              const r = await m.default.fetch(new Request("https://x.workers.dev/?" + q, {headers: {Origin: "https://namnyange-prog.github.io"}}));
+              console.log(r.status, r.headers.get("access-control-allow-origin"), (await r.text()).slice(0, 400));
+            }
+          });'
