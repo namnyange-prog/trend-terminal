@@ -57,7 +57,7 @@ except ImportError as _e:   # 실행 파일(run_windows.bat)이 종료 코드 3�
           "이 폴더에서 아래 명령을 실행한 뒤 다시 시작하세요:\n  python -m pip install -r requirements.txt")
     sys.exit(3)
 
-VERSION = "4.4"
+VERSION = "4.5"
 STATIC = APP_DIR / "static"
 DATA = APP_DIR / "trend_data"
 OUT = DATA / "output"
@@ -68,6 +68,8 @@ POS_FILE = DATA / "positions.json"
 KEY_FILE = DATA / "access_key.txt"
 MARKETS = ("us", "kr", "crypto")
 MARKET_NAME = {"us": "미국", "kr": "한국", "crypto": "코인"}
+RE_DIR = DATA / "realestate"           # 부동산 계산 결과(results.json, c/코드.json)
+SCAN_KEYS = MARKETS + ("re",)          # 스캔 상태를 따로 관리하는 시장(부동산 포함)
 USD_MARKETS = ("us", "crypto")
 KEY_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 CLOUD = os.environ.get("TT_CLOUD") == "1"          # 클라우드(Hugging Face Space)에서 실행 중
@@ -308,6 +310,8 @@ def load_keys() -> dict:
         os.environ["SEC_USER_AGENT"] = f"TrendTerminal {k['sec_email']}"
     if k.get("dart_key") and not os.environ.get("DART_API_KEY"):
         os.environ["DART_API_KEY"] = k["dart_key"]
+    if k.get("molit_key") and not os.environ.get("MOLIT_API_KEY"):
+        os.environ["MOLIT_API_KEY"] = k["molit_key"]
     return k
 
 
@@ -315,11 +319,18 @@ def save_keys(body: dict) -> dict:
     k = load_keys()
     email = str(body.get("sec_email", k.get("sec_email", "")) or "").strip()
     dart = re.sub(r"[^0-9A-Za-z]", "", str(body.get("dart_key", k.get("dart_key", "")) or ""))
+    molit = re.sub(r"\s", "", str(body.get("molit_key", k.get("molit_key", "")) or ""))
+    if "%" in molit:
+        import urllib.parse as _up
+        molit = _up.unquote(molit)
+    if molit and not re.fullmatch(r"[A-Za-z0-9+/=]{20,200}", molit):
+        raise ValueError("공공데이터포털 인증키 형식이 아닙니다(마이페이지의 일반 인증키를 그대로 붙여 넣으세요)")
     if email and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
         raise ValueError("이메일 형식이 아닙니다")
     if dart and len(dart) != 40:
         raise ValueError("DART 인증키는 영문·숫자 40자입니다")
-    save_json(KEYS_PATH, {"sec_email": email, "dart_key": dart})
+    save_json(KEYS_PATH, {"sec_email": email, "dart_key": dart, "molit_key": molit})
+    os.environ.pop("MOLIT_API_KEY", None) if not molit else os.environ.__setitem__("MOLIT_API_KEY", molit)
     os.environ.pop("SEC_USER_AGENT", None) if not email else os.environ.__setitem__("SEC_USER_AGENT", f"TrendTerminal {email}")
     os.environ.pop("DART_API_KEY", None) if not dart else os.environ.__setitem__("DART_API_KEY", dart)
     return keys_status()
@@ -329,7 +340,8 @@ def keys_status() -> dict:
     import primary_data as pdx
     k = load_json(KEYS_PATH, {}) if KEYS_PATH.exists() else {}
     return {"sec": bool(pdx.sec_ua()), "dart": bool(pdx.dart_key()),
-            "sec_email": (k or {}).get("sec_email", ""), "dart_set": bool((k or {}).get("dart_key"))}
+            "sec_email": (k or {}).get("sec_email", ""), "dart_set": bool((k or {}).get("dart_key")),
+            "molit": bool(os.environ.get("MOLIT_API_KEY")), "molit_set": bool((k or {}).get("molit_key"))}
 
 
 def load_access_key() -> str:
@@ -374,8 +386,13 @@ class App:
         self.fails: dict = {}
         self.scan = {m: {"running": False, "log": [], "error": None, "result": None, "table": None, "panel": None,
                          "date": None, "finished": None, "report": "", "source": "", "progress": {}, "started": None}
-                     for m in MARKETS}
+                     for m in SCAN_KEYS}
         self._load_last_results()
+        try:
+            r = json.loads((RE_DIR / "results.json").read_text(encoding="utf-8"))
+            self.scan["re"].update(date=r.get("date"), source="저장된 결과")
+        except (OSError, ValueError):
+            pass
 
     def note(self, msg: str) -> None:
         m = str(msg).strip()
@@ -748,7 +765,7 @@ class App:
 
     # ── 스캔 ──
     def start_scan(self, market: str) -> dict:
-        if market not in MARKETS:
+        if market not in SCAN_KEYS:
             return {"ok": False, "error": "시장 값이 잘못됐습니다"}
         if not self.scan_busy.acquire(blocking=False):
             other = MARKET_NAME.get(self.scanning or "", "다른")
@@ -758,7 +775,8 @@ class App:
                  progress={"step": 0, "steps": 5, "label": "준비"})
         self.scanning = market
         try:
-            threading.Thread(target=self._scan_job, args=(market,), daemon=True, name=f"scan-{market}").start()
+            target = self._re_job if market == "re" else self._scan_job
+            threading.Thread(target=target, args=(market,), daemon=True, name=f"scan-{market}").start()
         except Exception as e:  # noqa: BLE001
             S["running"] = False
             self.scanning = None
@@ -834,6 +852,64 @@ class App:
             S["finished"] = S.get("finished") or time.time()
             self.scanning = None
             self.scan_busy.release()
+
+    def _re_job(self, market: str = "re"):
+        """부동산: 국토부 실거래를 받고(하루 한도 안에서) 지수·지표를 계산합니다."""
+        import realestate as rex
+        S = self.scan["re"]
+
+        def logf(msg):
+            ts.console(msg)
+            for line in str(msg).splitlines():
+                if line.strip():
+                    S["log"].append(line.rstrip())
+
+        def prog(kw):
+            pr = dict(S.get("progress") or {})
+            pr.update({k: v for k, v in kw.items() if k in ("done", "total", "note")})
+            pr["t"] = time.time()
+            S["progress"] = pr
+        t0 = time.time()
+        try:
+            load_keys()
+            logf(f"[부동산 스캔 시작] {dt.datetime.now():%Y-%m-%d %H:%M}")
+            S["progress"] = {"step": 1, "steps": 2, "label": "실거래 받기", "t": time.time()}
+            if rex.api_key():
+                rex.update(CACHE / "re", logf, prog)
+            elif not rex.has_data(CACHE / "re"):
+                raise RuntimeError("국토부 인증키가 없습니다. 설정 → '공공데이터포털 인증키'에 넣으세요.")
+            S["progress"] = {"step": 2, "steps": 2, "label": "지수 계산", "t": time.time()}
+            res = rex.build(CACHE / "re", RE_DIR, logf)
+            with self.lock:
+                S.update(result=res, date=res["date"], source="방금 스캔", finished=time.time())
+            logf(f"완료: 지역 {len(res['rows'])}곳 · {time.time() - t0:.0f}초")
+        except Exception as e:  # noqa: BLE001
+            ts._FLOG.exception("부동산 스캔 실패")
+            S["error"] = friendly(e)
+            S["log"].append("오류: " + S["error"])
+            ts.console(f"  ! 부동산 스캔 실패: {S['error']}")
+        finally:
+            S["running"] = False
+            S["finished"] = S.get("finished") or time.time()
+            self.scanning = None
+            self.scan_busy.release()
+
+    def re_results(self) -> dict:
+        fn = RE_DIR / "results.json"
+        if not fn.exists():
+            return {"rows": [], "aggs": [], "date": None, "source": "", "empty": True,
+                    "need_key": not bool(os.environ.get("MOLIT_API_KEY"))}
+        r = json.loads(fn.read_text(encoding="utf-8"))
+        r["source"] = self.scan["re"].get("source") or "저장된 결과"
+        r["need_key"] = not bool(os.environ.get("MOLIT_API_KEY"))
+        return r
+
+    def re_chart(self, code: str) -> dict:
+        code = re.sub(r"[^0-9A-Za-z_가-힣]", "", code or "")
+        fn = RE_DIR / "c" / f"{code}.json"
+        if not code or not fn.exists():
+            raise ValueError("이 지역 자료가 없습니다")
+        return json.loads(fn.read_text(encoding="utf-8"))
 
     def scan_status(self, market: str, since: int = 0) -> dict:
         S = self.scan[market]
@@ -979,6 +1055,7 @@ class App:
                                 "count": 0 if self.scan[m]["table"] is None else len(self.scan[m]["table"]),
                                 "source": self.scan[m]["source"]} for m in MARKETS},
                 "positions": len(self.positions), "keys": keys_status() if local else None,
+                "re": {"running": self.scan["re"]["running"], "date": self.scan["re"]["date"]},
                 "options": {"phase": list(ts.PHASE_MULT), "market_state": ["자동"] + list(ts.MARKET_RULES)}}
 
     def warm_up(self) -> None:
@@ -1175,6 +1252,8 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
         mk = q.get("market") if q.get("market") in MARKETS else "us"
+        if u.path == "/api/scan" and q.get("market") == "re":
+            mk = "re"
         path = u.path
         try:
             if path in ("/", "/index.html"):
@@ -1206,6 +1285,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(APP.scan_status(mk, int(q.get("since", 0) or 0)))
             if path == "/api/results":
                 return self._json(APP.results(mk))
+            if path == "/api/re/results":
+                return self._json(APP.re_results())
+            if path == "/api/re/chart":
+                return self._json(APP.re_chart(q.get("code", "")))
             if path == "/api/search":
                 return self._json(APP.search(mk, q.get("q", "")))
             if path == "/api/chart":

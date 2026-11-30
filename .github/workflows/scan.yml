@@ -22,6 +22,7 @@ jobs:
       PYTHONUTF8: "1"
       SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}   # 저장소 Settings → Secrets → Actions 에 넣은 값
       DART_API_KEY: ${{ secrets.DART_API_KEY }}
+      MOLIT_API_KEY: ${{ secrets.MOLIT_API_KEY }}     # 공공데이터포털 인증키(국토부 실거래·법정동코드)
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
