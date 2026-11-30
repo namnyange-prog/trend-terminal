@@ -971,6 +971,14 @@ def _krx_day(day: dt.date, cache_dir: Path):
                 write_bytes_safe(p, data)
         if not set(KRX_COLS[1:]).issubset(x.columns) or x.empty:
             return None
+        # 장 시작 전에는 가격이 '-'(빈 값)이고 상장주식수만 든 파일이 올라옵니다 → 거래일로 치지 않음
+        for f in ("Open", "High", "Low", "Close", "Volume"):
+            x[f] = pd.to_numeric(x[f], errors="coerce")
+        ok = (x["Close"] > 0).sum()
+        if ok < 0.5 * len(x) or ok < 300:
+            if p.exists():
+                p.unlink(missing_ok=True)
+            return None
         x["Date"] = pd.Timestamp(day)
         return x[KRX_COLS]
     except Exception:  # noqa: BLE001
@@ -1131,8 +1139,82 @@ def _got(panel: dict) -> set:
     return set() if c is None or c.empty else set(c.columns[c.notna().sum() > 30])
 
 
+# ── 완성된 일봉만 쓰기 ──
+# 장이 끝나기 전의 오늘 봉은 거래량이 덜 찼고(거래량 마름·돌파 거래량 판단이 틀어짐), 장 시작 전에는
+# 가격 없이 날짜만 있는 줄이 섞이기도 합니다(스캔은 앞 값으로 채우고 차트는 버려서 서로 달라짐).
+# 그래서 스캔·차트·지수 모두 '마지막 완성 거래일'까지만 씁니다.
+SESSION_END = {"kr": (15, 45), "us": (16, 15)}       # 현지 시각, 이 시각이 지나야 오늘 봉을 완성으로 봄
+
+
+def _us_eastern_now(now_utc: dt.datetime | None = None) -> dt.datetime:
+    """미국 동부 시각(서머타임: 3월 둘째 일요일 ~ 11월 첫째 일요일). tzdata 없이 계산."""
+    u = now_utc or dt.datetime.now(dt.timezone.utc)
+    y = u.year
+
+    def nth_sunday(month, n):
+        d = dt.date(y, month, 1)
+        d += dt.timedelta(days=(6 - d.weekday()) % 7)
+        return d + dt.timedelta(weeks=n - 1)
+    start = dt.datetime.combine(nth_sunday(3, 2), dt.time(7), dt.timezone.utc)    # 02:00 EST = 07:00 UTC
+    end = dt.datetime.combine(nth_sunday(11, 1), dt.time(6), dt.timezone.utc)     # 02:00 EDT = 06:00 UTC
+    off = -4 if start <= u < end else -5
+    return (u + dt.timedelta(hours=off)).replace(tzinfo=None)
+
+
+def market_now(market: str, now_utc: dt.datetime | None = None) -> dt.datetime:
+    u = now_utc or dt.datetime.now(dt.timezone.utc)
+    if market == "us":
+        return _us_eastern_now(u)
+    if market == "kr":
+        return (u + dt.timedelta(hours=9)).replace(tzinfo=None)
+    return u.replace(tzinfo=None)
+
+
+def last_complete_day(market: str, now_utc: dt.datetime | None = None) -> dt.date | None:
+    """오늘 봉을 써도 되면 오늘, 아니면 어제까지(None = 제한 없음: 코인은 이미 마감 봉만 받음)."""
+    if market not in SESSION_END:
+        return None
+    n = market_now(market, now_utc)
+    h, m = SESSION_END[market]
+    return n.date() if (n.hour, n.minute) >= (h, m) else n.date() - dt.timedelta(days=1)
+
+
+def clean_panel(panel: dict, market: str, now_utc: dt.datetime | None = None) -> dict:
+    """가격이 거의 없는 날짜(장 전 빈 줄 등)와 아직 장이 안 끝난 오늘 봉을 뺍니다."""
+    if not panel or panel.get("Close") is None or panel["Close"].empty:
+        return panel
+    C = panel["Close"]
+    keep = pd.Series(True, index=C.index)
+    if C.shape[1] >= 20:
+        cnt = C.notna().sum(axis=1)
+        ref = cnt.rolling(20, min_periods=5).median().shift(1)
+        keep &= ~(cnt < 0.2 * ref)
+    lc = last_complete_day(market, now_utc)
+    if lc is not None:
+        keep &= pd.to_datetime(C.index).normalize() <= pd.Timestamp(lc)
+    if keep.all():
+        return panel
+    out = {k: (v.loc[keep.values] if isinstance(v, pd.DataFrame) and len(v.index) == len(keep) and v.index.equals(C.index) else v)
+           for k, v in panel.items()}
+    return out
+
+
+def clean_df(df: pd.DataFrame, market: str, now_utc: dt.datetime | None = None) -> pd.DataFrame:
+    """한 종목·지수 표(열 = OHLCV)용."""
+    if df is None or df.empty:
+        return df
+    lc = last_complete_day(market, now_utc)
+    if lc is not None:
+        df = df[pd.to_datetime(df.index).normalize() <= pd.Timestamp(lc)]
+    return df[df["Close"].notna()] if "Close" in df else df
+
+
 def load_symbol_history(market: str, yf_sym: str, start: str, cache_dir: Path, source: str = "auto") -> dict:
     """한 종목 시세(앱 차트용). 스캔과 같은 출처 순서를 씁니다."""
+    return clean_panel(_load_symbol_history(market, yf_sym, start, cache_dir, source), market)
+
+
+def _load_symbol_history(market: str, yf_sym: str, start: str, cache_dir: Path, source: str = "auto") -> dict:
     if market == "crypto":
         import crypto_data as cd
         try:
@@ -1157,6 +1239,14 @@ def load_symbol_history(market: str, yf_sym: str, start: str, cache_dir: Path, s
 
 
 def load_prices(uni: pd.DataFrame, cfg, cache_dir: Path) -> dict:
+    panel = clean_panel(_load_prices(uni, cfg, cache_dir), cfg.market)
+    c = panel.get("Close") if panel else None
+    if c is not None and not c.empty:
+        log(f"  · 분석 기준일(마지막 완성 거래일): {pd.Timestamp(c.index.max()).date()}")
+    return panel
+
+
+def _load_prices(uni: pd.DataFrame, cfg, cache_dir: Path) -> dict:
     cache_dir = Path(cache_dir)
     syms = uni["yf"].astype(str).tolist()
     src = getattr(cfg, "source", "auto")
@@ -1295,7 +1385,7 @@ def load_indexes(cfg, cache_dir: Path | None = None) -> dict:
         df.index = pd.to_datetime(df.index)
         if getattr(df.index, "tz", None) is not None:
             df.index = df.index.tz_localize(None)
-        out[key] = {"label": label, "df": df.sort_index()}
+        out[key] = {"label": label, "df": clean_df(df.sort_index(), cfg.market)}
     return out
 
 
