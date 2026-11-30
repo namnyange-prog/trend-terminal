@@ -1,0 +1,18 @@
+name: probe-symbol
+on: push
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      TZ: Asia/Seoul
+      PYTHONUTF8: "1"
+      SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v4
+        with: {path: trend_data/cache, key: data-${{ github.run_id }}, restore-keys: data-}
+      - run: python tools/probe_symbol.py OKTA
