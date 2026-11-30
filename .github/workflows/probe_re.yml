@@ -6,18 +6,24 @@ jobs:
     steps:
       - run: |
           O="Origin: https://namnyange-prog.github.io"
+          UA="Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"
           for u in \
-            "https://polling.finance.naver.com/api/realtime/domestic/stock/005930,000660" \
-            "https://polling.finance.naver.com/api/realtime/worldstock/stock/AAPL.O" \
-            "https://m.stock.naver.com/api/stock/005930/basic" \
-            "https://api.stock.naver.com/stock/AAPL.O/basic" \
-            "https://query1.finance.yahoo.com/v8/finance/chart/AAPL?interval=1m&range=1d" \
-            "https://query2.finance.yahoo.com/v8/finance/chart/005930.KS?interval=1d&range=1d" \
-            "https://finnhub.io/api/v1/quote?symbol=AAPL&token=demo" \
-            "https://api.nasdaq.com/api/quote/AAPL/info?assetclass=stocks" \
-            "https://stooq.com/q/l/?s=aapl.us&f=sd2t2ohlcv&h&e=json" \
-            "https://data-api.binance.vision/api/v3/ticker/price?symbol=BTCUSDT" ; do
-            echo "=================== $u"
-            curl -s -m 20 -D - -o /tmp/b -H "$O" -A "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)" "$u" | grep -iE "^HTTP|access-control-allow|content-type"
-            head -c 400 /tmp/b; echo
+            "https://query1.finance.yahoo.com/v7/finance/spark?symbols=AAPL,005930.KS&range=1d&interval=5m" \
+            "https://fchart.stock.naver.com/sise.nhn?symbol=005930&timeframe=day&count=2&requestType=0" \
+            "https://api.finance.naver.com/siseJson.naver?symbol=005930&requestType=1&startTime=20261128&endTime=20261201&timeframe=day" \
+            "https://finance.daum.net/api/quotes/A005930" \
+            "https://wts-info-api.tossinvest.com/api/v1/stock-prices/details?productCodes=A005930" \
+            "https://api.twelvedata.com/quote?symbol=AAPL&apikey=demo" ; do
+            echo "=================== GET $u"
+            curl -s -m 20 -D - -o /tmp/b -H "$O" -A "$UA" "$u" | grep -iE "^HTTP|access-control-allow-origin|content-type"
+            head -c 300 /tmp/b; echo
+          done
+          for mk in america korea global; do
+            echo "=================== POST scanner $mk"
+            curl -s -m 20 -D - -o /tmp/b -H "$O" -A "$UA" -H "Content-Type: text/plain;charset=UTF-8" \
+              --data '{"symbols":{"tickers":["NASDAQ:AAPL","KRX:005930","NYSE:EXPD"],"query":{"types":[]}},"columns":["close","change","volume","update_mode","currency"]}' \
+              "https://scanner.tradingview.com/$mk/scan" | grep -iE "^HTTP|access-control-allow-origin|content-type"
+            head -c 500 /tmp/b; echo
+            echo "-- preflight"
+            curl -s -m 20 -X OPTIONS -D - -o /dev/null -H "$O" -H "Access-Control-Request-Method: POST" -H "Access-Control-Request-Headers: content-type" "https://scanner.tradingview.com/$mk/scan" | grep -iE "^HTTP|access-control"
           done
