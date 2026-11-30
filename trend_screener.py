@@ -2236,7 +2236,7 @@ def make_plan_row(r: dict, m, f: dict, fl, st: str, st_label: str, cfg, equity: 
         notes.append("베이스가 3주 미만으로 짧음")
     ne = f.get("next_earn") if f else None
     if ne and isinstance(ne, dt.date):
-        dd = (ne - today).days
+        dd = (ne - market_now(market).date()).days      # 데이터 기준일이 아니라 실제 오늘 기준
         if 0 <= dd <= 10:
             notes.append(f"실적 발표 D-{dd}: 발표 전 신규 매수는 위험")
     w = SCORE_WEIGHTS[market]
