@@ -1,0 +1,11 @@
+name: probe-re
+on: push
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          for u in "https://apis.data.go.kr/1613000/RTMSDataSvcAptTradeDev/getRTMSDataSvcAptTradeDev?LAWD_CD=11680&DEAL_YMD=202610&numOfRows=1" \
+                   "https://apis.data.go.kr/1613000/RTMSDataSvcAptRent/getRTMSDataSvcAptRent?LAWD_CD=11680&DEAL_YMD=202610&numOfRows=1" \
+                   "https://www.reb.or.kr/r-one/openapi/SttsApiTblData.do?Type=json&pIndex=1&pSize=1"; do
+            echo "== $u"; curl -s -m 30 -w "\nHTTP %{http_code}\n" "$u" | head -c 600; echo; done
