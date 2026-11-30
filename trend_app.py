@@ -1201,6 +1201,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(APP.results(mk))
             if path == "/api/search":
                 return self._json(APP.search(mk, q.get("q", "")))
+            if path == "/api/quotes":
+                import quotes
+                syms = [x for x in (q.get("syms") or "").split(",") if x][:120]
+                tvs = (q.get("tv") or "").split(",")
+                tv = {s: t for s, t in zip(syms, tvs) if t}
+                return self._json({"quotes": quotes.get_quotes(mk, syms, tv), "realtime": True})
             if path == "/api/chart":
                 return self._json(APP.build_chart(mk, q.get("symbol", "")))
             if path == "/api/fund":

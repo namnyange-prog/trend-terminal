@@ -102,6 +102,12 @@ aside{background:var(--bg);overflow:hidden;display:flex;flex-direction:column;mi
 .r1 .nm{color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1}
 .r2{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;margin-top:4px;font-size:11.5px;color:var(--muted)}
 .r2 .sc{margin-left:auto;color:var(--text);font-weight:600}
+.r1 .lp{margin-left:auto;white-space:nowrap;font-size:12.5px;color:var(--text);font-weight:600;flex:none;border-radius:4px;padding:0 3px;transition:background-color .6s}
+.r1 .lp b{font-weight:600;margin-left:4px}
+.r1 .lp.flash-up{background:rgba(52,211,153,.22)}.r1 .lp.flash-down{background:rgba(248,113,113,.22)}
+.pv.cross{color:var(--mint);font-weight:700}
+.qtag{display:inline-block;font-size:10.5px;color:var(--muted);border:1px solid var(--line2);border-radius:4px;padding:0 4px;margin-left:6px;vertical-align:2px;white-space:nowrap}
+.qtag.rt{color:var(--mint);border-color:var(--ring)}
 .grade{width:20px;height:20px;border-radius:5px;display:grid;place-items:center;font-weight:800;font-size:12px;color:var(--ink);flex:none}
 .gA{background:var(--gA)}.gB{background:var(--gB)}.gC{background:var(--gC)}.gD{background:var(--gD);color:var(--muted)}
 .st{padding:1px 6px;border-radius:3px;font-size:11px;font-weight:600;white-space:nowrap}
@@ -315,8 +321,11 @@ pre.logview{grid-column:1/-1;margin:0;max-height:260px;overflow:auto;background:
   .toolbar::-webkit-scrollbar{display:none}
   .seg.small button{padding:5px 10px;font-size:12.5px}
   .toggles button{padding:5px 9px;font-size:12.5px}
-  .legend{font-size:11px;left:8px;top:4px}
+  .legend{font-size:11px;left:8px;top:4px;right:60px;white-space:nowrap;overflow:hidden}
   .legend .l2{display:none}
+  .legend .ohl{display:none}
+  .r1 .lp{font-size:13.5px}
+  #hChg .qnote{display:none}
   .mbar{display:flex;flex:none;align-items:center;gap:10px;padding:10px 12px;border-top:1px solid var(--line);background:var(--panel)}
   .mbar .grade{width:30px;height:30px;font-size:16px;border-radius:7px}
   .mbar .mb-main{flex:1;min-width:0}
@@ -394,7 +403,7 @@ pre.logview{grid-column:1/-1;margin:0;max-height:260px;overflow:auto;background:
       <div class="sb-note" id="scanNote"></div>
       <pre id="scanLog"></pre>
     </div>
-    <div class="leftfoot"><span id="dataDate">스캔 기록 없음</span><span class="donly"><span class="kbd">↑</span> <span class="kbd">↓</span> 차트 넘기기</span></div>
+    <div class="leftfoot"><span id="dataDate">스캔 기록 없음</span><span id="qInfo" class="num" style="white-space:nowrap"></span><span class="donly"><span class="kbd">↑</span> <span class="kbd">↓</span> 차트 넘기기</span></div>
   </aside>
 
   <section id="center">
@@ -472,6 +481,10 @@ pre.logview{grid-column:1/-1;margin:0;max-height:260px;overflow:auto;background:
       <label>한국 50일 평균 거래대금(억 원)<input id="s_min_value" type="number" step="10" inputmode="decimal"></label>
       <label class="chk2"><input id="s_fundamentals" type="checkbox"> 스캔 때 실적도 조회</label>
       <div class="small-note full">차트 오른쪽의 수량·비중은 저장하는 즉시 새 설정으로 다시 계산됩니다. 스캔 결과 목록의 수량은 다음 스캔부터 반영됩니다.</div>
+      <div id="quoteBox" class="full" style="display:contents">
+      <h5>현재가 <small style="font-weight:400">(이 기기에만 저장)</small></h5>
+      <label class="full">실시간 시세 중계 주소<input id="q_proxy" type="url" autocomplete="off" placeholder="비워 두면 미국 15분·한국 20분 지연"><small>저장소의 tools/quote_worker.js를 Cloudflare Workers에 올린 주소(README 14장). 넣으면 목록 현재가가 실시간이 됩니다</small></label>
+      </div>
       <div id="keysBox" class="full" style="display:contents">
       <h5>원본 공시 연결 <small style="font-weight:400">(이 PC에만 저장)</small></h5>
       <label>SEC 연락처 이메일<input id="k_sec_email" type="email" autocomplete="email" placeholder="you@example.com"><small>미국 SEC가 자동 조회에 요구하는 연락처. 미국 실적을 공시 원본으로 받습니다</small></label>
@@ -683,6 +696,7 @@ async function staticApi(path, body) {
     allocate(rows, cap, s);
     return Object.assign({}, r, {rows, source: "GitHub 자동 스캔 " + (SC.state.built || "")});
   }
+  if (ep === "quotes") return staticQuotes(m, (q.syms || "").split(",").filter(Boolean), (q.tv || "").split(","));
   if (ep === "search") { const u2 = String(q.q || "").toUpperCase(); return (await sIndex(m)).filter((x) => String(x.sym).toUpperCase().startsWith(u2) || String(x.name || "").toUpperCase().includes(u2)).slice(0, 12); }
   if (ep === "chart") {
     const d0 = await sChart(m, q.symbol); const d = Object.assign({}, d0);
@@ -882,7 +896,7 @@ function updateLegend(time) {
   if (S.toggles.ma) l2 += `<span style="color:${COL.ma50}"><i>MA50</i>${pick(d.series.sma50)}</span><span style="color:${COL.ma150}"><i>MA150</i>${pick(d.series.sma150)}</span><span style="color:${COL.ma200}"><i>MA200</i>${pick(d.series.sma200)}</span>`;
   if (S.toggles.ema) l2 += `<span style="color:${COL.ema21}"><i>EMA21</i>${pick(d.series.ema21)}</span>`;
   if (S.toggles.lv) l2 += `<span style="color:${COL.mint}"><i>피벗</i>${pick(d.series.pivot)}</span><span style="color:${COL.down}"><i>손절</i>${pick(d.series.stop)}</span>`;
-  $("#legend").innerHTML = `<div class="l1 num"><span class="muted">${esc(k.time)}${k.partial ? " · 장중(미완성)" : ""}</span><span><i>시</i>${f(k.open)}</span><span><i>고</i>${f(k.high)}</span><span><i>저</i>${f(k.low)}</span><span><i>종</i><b class="${cls}">${f(k.close)}</b></span><span class="${cls}">${fmtPct(ch, 2)}</span><span><i>거래량</i>${vol}</span></div><div class="l2 num">${l2}</div>`;
+  $("#legend").innerHTML = `<div class="l1 num"><span class="muted">${esc(k.time)}${k.partial ? " · 장중(미완성)" : ""}</span><span class="ohl"><i>시</i>${f(k.open)}</span><span class="ohl"><i>고</i>${f(k.high)}</span><span class="ohl"><i>저</i>${f(k.low)}</span><span><i>종</i><b class="${cls}">${f(k.close)}</b></span><span class="${cls}">${fmtPct(ch, 2)}</span><span><i>거래량</i>${vol}</span></div><div class="l2 num">${l2}</div>`;
 }
 
 // ═════════════ 목록 ═════════════
@@ -908,6 +922,84 @@ async function copyAlerts() {
   try { await navigator.clipboard.writeText(t); toast("피벗 알림 목록을 복사했습니다"); }
   catch (e) { const ta = document.createElement("textarea"); ta.value = t; document.body.appendChild(ta); ta.select(); try { document.execCommand("copy"); toast("피벗 알림 목록을 복사했습니다"); } catch (e2) { toast("복사하지 못했습니다"); } ta.remove(); }
 }
+// ═════════════ 현재가(목록·머리글) ═════════════
+// PC 앱: 서버가 실시간(네이버·야후)으로 받아 줌. 휴대폰 웹앱: 트레이딩뷰 공개 스캐너(미국 15분·한국 20분 지연),
+// 설정의 '실시간 시세 중계 주소'를 넣으면 그 주소(tools/quote_worker.js)로 실시간.
+const QT = {data: {}, market: null, timer: null, busy: false, at: 0};
+async function staticQuotes(m, syms, tvs) {
+  const proxy = (store.get("quote_proxy", "") || "").trim();
+  if (proxy) {
+    const u = new URL(proxy); u.searchParams.set("market", m); u.searchParams.set("syms", syms.join(","));
+    const r = await fetch(u.href, {cache: "no-store"}); if (!r.ok) throw new Error("시세 중계 " + r.status);
+    const j = await r.json(); return {quotes: j.quotes || j, realtime: true};
+  }
+  const map = {}; syms.forEach((s, i) => { const t = tvs[i] || (m === "kr" ? "KRX:" + s : ""); if (t) map[t] = s; });
+  const body = JSON.stringify({symbols: {tickers: Object.keys(map), query: {types: []}}, columns: ["close", "change", "update_mode"]});
+  const r = await fetch("https://scanner.tradingview.com/global/scan", {method: "POST", body, headers: {"Content-Type": "text/plain;charset=UTF-8"}, cache: "no-store"});
+  if (!r.ok) throw new Error("시세 " + r.status);
+  const out = {};
+  for (const row of (await r.json()).data || []) {
+    const s = map[row.s], d = row.d || []; if (!s || d[0] == null) continue;
+    const mm = /delayed_streaming_(\d+)/.exec(String(d[2] || ""));
+    out[s] = {price: d[0], chg: d[1], delay: mm ? Math.round(+mm[1] / 60) : 0, src: "트레이딩뷰"};
+  }
+  return {quotes: out, realtime: false};
+}
+function quoteTargets() {
+  const rows = S.tab === "scan" ? filteredRows().slice(0, 60) : [];
+  const t = rows.map((x) => [String(x["종목"]), x["TV심볼"] || ""]);
+  if (S.sel && !t.some((x) => x[0] === S.sel)) {
+    const r = S.rows.find((x) => String(x["종목"]) === S.sel);
+    t.push([S.sel, (r && r["TV심볼"]) || (S.chartData && S.chartData.meta && S.chartData.meta.tv) || ""]);
+  }
+  return t;
+}
+async function quoteTick(force) {
+  if (QT.busy || (!force && document.hidden)) return;
+  if (!force && QT.market === S.market && Date.now() - QT.at < 5000) return;
+  const t = quoteTargets(); if (!t.length) return;
+  QT.busy = true;
+  const m = S.market;
+  try {
+    const r = await api(`/api/quotes?market=${m}&syms=${encodeURIComponent(t.map((x) => x[0]).join(","))}&tv=${encodeURIComponent(t.map((x) => x[1]).join(","))}`);
+    if (m !== S.market) return;
+    if (QT.market !== m) { QT.data = {}; QT.market = m; }
+    const prev = QT.data;
+    QT.data = Object.assign({}, prev, r.quotes || {});
+    QT.at = Date.now();
+    paintQuotes(prev);
+  } catch (e) { /* 시세는 보조 정보: 조용히 다음 차례에 다시 */ }
+  finally { QT.busy = false; }
+}
+function startQuotes() {
+  clearInterval(QT.timer);
+  QT.timer = setInterval(() => quoteTick(false), ST && !(store.get("quote_proxy", "") || "").trim() ? 30000 : 15000);
+  setTimeout(() => quoteTick(true), 300);
+}
+function qLabel(q) { return !q ? "" : q.delay ? `${q.delay}분 지연` : "실시간"; }
+function paintQuotes(prev) {
+  if (QT.market !== S.market) return;
+  const cur = isUS() ? "USD" : "KRW";
+  $$("#list .row[data-sym]").forEach((el) => {
+    const s = el.dataset.sym, q = QT.data[s], lp = el.querySelector(".lp"); if (!q || !lp) return;
+    const cls = q.chg >= 0 ? "up" : "down";
+    lp.innerHTML = `${fmtPx(q.price, cur)}<b class="${cls}">${fmtPct(q.chg, 1)}</b>`;
+    lp.title = `${qLabel(q)} · ${q.src || ""}`;
+    const old = prev && prev[s];
+    if (old && old.price !== q.price) { lp.classList.add(q.price > old.price ? "flash-up" : "flash-down"); setTimeout(() => lp.classList.remove("flash-up", "flash-down"), 900); }
+    const row = S.rows.find((x) => String(x["종목"]) === s), pv = el.querySelector(".pv");
+    if (row && pv && row["피벗"]) { const d = (q.price / row["피벗"] - 1) * 100; pv.textContent = "피벗 " + fmtPct(d); pv.classList.toggle("cross", d >= 0 && (row["피벗대비%"] ?? -1) < 0); pv.title = "현재가 기준(스캔 때 " + fmtPct(row["피벗대비%"]) + ")"; }
+  });
+  const q = S.sel && QT.data[S.sel], d = S.chartData;
+  if (q && d && String(d.meta.sym) === S.sel) {
+    $("#hPrice").textContent = fmtPx(q.price, d.currency);
+    $("#hChg").innerHTML = `<span class="${q.chg >= 0 ? "up" : "down"}">${fmtPct(q.chg, 2)}</span><span class="qtag${q.delay ? "" : " rt"}" title="${esc(q.src || "")} 시세">${qLabel(q)}</span><span class="muted qnote" style="font-size:11px"> 신호는 ${esc(d.last.date.slice(5))} 종가 기준</span>`;
+  }
+  const n = Object.keys(QT.data).length, any = Object.values(QT.data)[0];
+  if (n && $("#qInfo")) $("#qInfo").textContent = `현재가 ${qLabel(any)} · ${new Date(QT.at).toTimeString().slice(0, 5)}`;
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) quoteTick(true); });
+
 function gpChip(label, g) { const k = g && g !== "-" ? g : null; return `<span class="gp">${label} <b class="lt-${k || "N"}">${k || "—"}</b></span>`; }
 function holdReason(x) {   // 피벗 근처·매수 범위인데 '매수 가능'에서 빠진 이유
   if (!(x["상태"] === "매수 범위" || x["상태"] === "피벗 임박") || (x["총수량"] || 0) > 0 && x["등급"] !== "D") return "";
@@ -927,6 +1019,7 @@ function renderList() {
   if (S.tab === "scan") {
     const rows = filteredRows();
     $("#listInfo").textContent = `${rows.length}개 / 전체 ${S.rows.length}개`;
+    setTimeout(() => { paintQuotes(); quoteTick(false); }, 0);
     if (!S.rows.length) html = `<div class="emptylist">아직 스캔 결과가 없습니다.<br>위의 <b class="mint">스캔 실행</b>을 누르면 트렌드 템플릿을 통과한 종목이 여기에 나옵니다.</div>`;
     else if (!rows.length && S.filter === "buy") {
       const held = S.rows.filter((x) => holdReason(x)); const cnt = {};
@@ -937,8 +1030,8 @@ function renderList() {
     for (const x of rows) {
       const sym = String(x["종목"]);
       html += `<div class="row${S.sel === sym ? " sel" : ""}" data-sym="${esc(sym)}">
-        <div class="r1"><span class="grade ${gradeClass(x["등급"])}">${esc(x["등급"])}</span><span class="sym">${esc(isUS() ? sym : x["종목명"])}</span><span class="nm">${esc(isUS() ? shortName(x["종목명"]) : sym)}</span></div>
-        <div class="r2"><span class="st ${stClass(x["상태"])}">${esc(x["상태"])}</span><span class="num">피벗 ${fmtPct(x["피벗대비%"])}</span><span class="num">RS ${x["RS등급"] ?? "—"}</span>${x["실적등급"] && x["실적등급"] !== "-" ? `<span class="eg">${isCrypto() ? "지표" : "실적"}<b class="lt-${esc(x["실적등급"])}">${esc(x["실적등급"])}</b></span>` : ""}${holdReason(x) ? `<span class="st st-wait" title="피벗 근처지만 지금은 매수 수량 0">보류·${esc(holdReason(x))}</span>` : ""}<span class="sc num">${x["종합점수"] != null ? Number(x["종합점수"]).toFixed(0) : "—"}</span></div></div>`;
+        <div class="r1"><span class="grade ${gradeClass(x["등급"])}">${esc(x["등급"])}</span><span class="sym">${esc(isUS() ? sym : x["종목명"])}</span><span class="nm">${esc(isUS() ? shortName(x["종목명"]) : sym)}</span><span class="lp num"></span></div>
+        <div class="r2"><span class="st ${stClass(x["상태"])}">${esc(x["상태"])}</span><span class="num pv">피벗 ${fmtPct(x["피벗대비%"])}</span><span class="num">RS ${x["RS등급"] ?? "—"}</span>${x["실적등급"] && x["실적등급"] !== "-" ? `<span class="eg">실적<b class="lt-${esc(x["실적등급"])}">${esc(x["실적등급"])}</b></span>` : ""}${holdReason(x) ? `<span class="st st-wait" title="피벗 근처지만 지금은 매수 수량 0">보류·${esc(holdReason(x))}</span>` : ""}<span class="sc num">${x["종합점수"] != null ? Number(x["종합점수"]).toFixed(0) : "—"}</span></div></div>`;
     }
   } else if (S.tab === "pos") {
     const P = S.positions;
@@ -1045,7 +1138,8 @@ function renderHeader(d) {
   $("#hPrice").textContent = fmtPx(L.close, d.currency);
   const ch = L.change != null ? L.change * 100 : null;
   $("#hChg").innerHTML = `<span class="${ch >= 0 ? "up" : "down"}">${fmtPct(ch, 2)}</span>` +
-    (d.live ? ` <span class="muted" style="font-size:11px" title="장이 끝나기 전 봉은 흐리게 그리고, 피벗·등급·신호는 ${esc(d.last.date)} 종가로 계산합니다">장중(받은 시점) · 신호는 ${esc(d.last.date.slice(5))} 종가 기준</span>` : "");
+    (d.live ? `<span class="qtag" title="장이 끝나기 전 봉은 흐리게 그리고, 피벗·등급·신호는 ${esc(d.last.date)} 종가로 계산합니다">장중</span><span class="muted qnote" style="font-size:11px"> 신호는 ${esc(d.last.date.slice(5))} 종가 기준</span>` : "");
+  paintQuotes();
 }
 function renderMbar(d) {
   const p = d.plan, el = $("#mbar");
@@ -1300,6 +1394,8 @@ function openSettings() {
     for (const k of SET_KEYS) { const el = $("#s_" + k); if (el && !LOCAL_KEYS.includes(k)) { el.disabled = true; el.title = "GitHub 저장소의 config.json에서 바꿉니다"; } }
     if (!$("#staticNote")) $("#modal .body").insertAdjacentHTML("beforeend", `<div class="small-note full" id="staticNote">계좌·위험·비중 한도는 이 기기에 저장되고 바로 다시 계산됩니다. 회색 항목(손절폭·스캔 필터·시세 출처)은 <a class="mint" href="${esc(ST.config)}" target="_blank" rel="noopener">config.json</a>에서 바꾸면 다음 스캔부터 반영됩니다.</div>`);
   }
+  $("#quoteBox").style.display = ST ? "contents" : "none";      // PC 앱은 서버가 실시간으로 받음
+  $("#q_proxy").value = store.get("quote_proxy", "") || "";
   const kb = $("#keysBox");
   if (kb) {
     const k = (S.state && S.state.keys) || null;
@@ -1309,6 +1405,11 @@ function openSettings() {
   $("#modal").classList.remove("hidden");
 }
 async function saveSettings() {
+  if (ST) {
+    const qp = $("#q_proxy").value.trim();
+    if (qp && !/^https:\/\/[^\s]+$/.test(qp)) return toast("https:// 로 시작하는 주소를 넣으세요");
+    if (qp !== (store.get("quote_proxy", "") || "")) { store.set("quote_proxy", qp); QT.data = {}; startQuotes(); }
+  }
   const k = (S.state && S.state.keys) || null;
   if (!ST && k) {
     const em = $("#k_sec_email").value.trim(), dk = $("#k_dart_key").value.trim();
@@ -1442,6 +1543,7 @@ function setView(v) {
   const navKey = v === "list" && S.tab === "pos" ? "pos" : v;
   $$("#mnav button").forEach((b) => b.classList.toggle("on", b.dataset.v === navKey));
   if (v === "panel") $("#right").scrollTop = 0;
+  if (v === "chart" && S.chartData) requestAnimationFrame(() => requestAnimationFrame(() => setRange(S.range)));   // 숨어 있던 차트는 폭이 0이라 범위가 틀어짐
 }
 function flip(dir) {
   const syms = currentSymbols(); if (!syms.length) return;
@@ -1574,7 +1676,7 @@ async function boot() {
   if (ST) { $("#phoneBtn span").textContent = "앱 설치·정보"; $("#mConnBtn").textContent = "앱 설치 · 스캔 정보 · 기록 보기"; $("#dataDate").title = "GitHub 자동 스캔"; }
   if (st.cloud) { $("#phoneBtn span").textContent = "연결·설치"; $("#mConnBtn").textContent = "앱 설치 · 서버 정보 · 기록 보기"; }
   if (st.scanning) { S.scanMarket = st.scanning; S.scanStarted = Date.now(); S.scanN = 0; showScanBox(); setScanBusy(true); pollScan(); }
-  await loadResults(); loadPositions();
+  await loadResults(); loadPositions(); startQuotes();
   const last = store.get("last_" + S.market, null) || currentSymbols()[0];
   if (last) openSymbol(last); else clearChart();
 }
