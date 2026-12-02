@@ -1,0 +1,28 @@
+name: probe-home
+on: push
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - run: |
+          python - <<'PY'
+          import requests, json
+          H = {"Content-Type": "text/plain;charset=UTF-8", "Origin": "https://namnyange-prog.github.io", "Referer": "https://namnyange-prog.github.io/"}
+          T = ["FX_IDC:USDKRW", "FX:USDKRW", "SP:SPX", "NASDAQ:IXIC", "DJ:DJI", "KRX:KOSPI", "KRX:KOSDAQ", "BITSTAMP:BTCUSD", "BINANCE:BTCUSDT", "UPBIT:BTCKRW", "COINBASE:BTCUSD", "TVC:DXY", "NASDAQ:NDX"]
+          for ep in ["global", "forex", "crypto", "cfd", "america", "korea", "coin"]:
+              try:
+                  r = requests.post(f"https://scanner.tradingview.com/{ep}/scan", data=json.dumps({"symbols": {"tickers": T, "query": {"types": []}}, "columns": ["close", "change", "update_mode", "description"]}), headers=H, timeout=20)
+                  print(ep, r.status_code, r.headers.get("access-control-allow-origin"), r.text[:900])
+              except Exception as e:
+                  print(ep, "ERR", e)
+          for ep, ex in (("america", None), ("korea", None)):
+              body = {"filter": [{"left": "type", "operation": "equal", "right": "stock"}], "columns": ["name", "sector", "industry", "exchange"], "range": [0, 20000], "options": {"lang": "ko"}}
+              r = requests.post(f"https://scanner.tradingview.com/{ep}/scan", data=json.dumps(body), headers=H, timeout=60)
+              d = r.json(); print(ep, r.status_code, len(r.content), d.get("totalCount"), len(d.get("data", [])), d.get("data", [])[:3])
+              from collections import Counter
+              print(Counter(x["d"][1] for x in d.get("data", [])).most_common(30))
+          PY
