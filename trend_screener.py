@@ -1290,9 +1290,11 @@ def _load_prices(uni: pd.DataFrame, cfg, cache_dir: Path) -> dict:
     cache_dir = Path(cache_dir)
     syms = uni["yf"].astype(str).tolist()
     src = getattr(cfg, "source", "auto")
-    key = hashlib.md5((",".join(syms) + src).encode()).hexdigest()[:8]
+    # 약 2년(≈520봉): 차트의 VIDYA(ATR 200·가변 평균)가 트레이딩뷰와 거의 같아지려면 이만큼 필요
+    HIST_DAYS = 760
+    key = hashlib.md5((",".join(syms) + src + str(HIST_DAYS)).encode()).hexdigest()[:8]
     cache = cache_dir / f"{cfg.market}_{dt.date.today():%Y%m%d}_{key}.pkl"
-    start = (dt.date.today() - dt.timedelta(days=470)).isoformat()
+    start = (dt.date.today() - dt.timedelta(days=HIST_DAYS)).isoformat()
     for old in cache_dir.glob(f"{cfg.market}_*_*.pkl"):          # 지난 날짜 캐시 정리
         if old.name[len(cfg.market) + 1:len(cfg.market) + 9] < f"{dt.date.today() - dt.timedelta(days=3):%Y%m%d}":
             try:

@@ -417,6 +417,7 @@ pre.logview{grid-column:1/-1;margin:0;max-height:260px;overflow:auto;background:
         <div class="toggles" id="toggles">
           <button data-k="ma" class="on" title="50·150·200일 이동평균">MA</button>
           <button data-k="ema" title="21일 지수이동평균">EMA21</button>
+          <button data-k="vidya" title="VIDYA 추세선(BigBeluga Volumatic VIDYA 방식, 설정에서 길이·모멘텀·밴드 거리 변경). 상승 추세면 아래 밴드, 하락 추세면 위 밴드">VIDYA</button>
           <button data-k="lv" class="on" title="피벗·손절선">피벗</button>
           <button data-k="vcp" class="on" title="수축(VCP) 표시">수축</button>
           <button data-k="band" class="on" title="가격 창 맨 위 띠: 민트 = 트렌드 템플릿 가격 조건 충족">템플릿</button>
@@ -481,6 +482,10 @@ pre.logview{grid-column:1/-1;margin:0;max-height:260px;overflow:auto;background:
       <label>한국 50일 평균 거래대금(억 원)<input id="s_min_value" type="number" step="10" inputmode="decimal"></label>
       <label class="chk2"><input id="s_fundamentals" type="checkbox"> 스캔 때 실적도 조회</label>
       <div class="small-note full">차트 오른쪽의 수량·비중은 저장하는 즉시 새 설정으로 다시 계산됩니다. 스캔 결과 목록의 수량은 다음 스캔부터 반영됩니다.</div>
+      <h5>차트 VIDYA <small style="font-weight:400">(이 기기에만 저장)</small></h5>
+      <label>VIDYA 길이<input id="v_len" type="number" min="2" max="500" step="1" inputmode="numeric"></label>
+      <label>VIDYA 모멘텀<input id="v_mom" type="number" min="2" max="200" step="1" inputmode="numeric"></label>
+      <label>밴드 거리(ATR 배수)<input id="v_dist" type="number" min="0.1" max="10" step="0.1" inputmode="decimal"></label>
       <div id="quoteBox" class="full" style="display:contents">
       <h5>현재가 <small style="font-weight:400">(이 기기에만 저장)</small></h5>
       <label class="full">실시간 시세 중계 주소<input id="q_proxy" type="url" autocomplete="off" placeholder="비워 두면 미국 15분·한국 20분 지연"><small>저장소의 tools/quote_worker.js를 Cloudflare Workers에 올린 주소(README 14장). 넣으면 목록 현재가가 실시간이 됩니다</small></label>
@@ -541,7 +546,7 @@ const S = {
   tab: "scan", filter: store.get("filter", "all"), sort: store.get("sort", "score"),
   rows: [], positions: [], recent: store.get("recent", {us: [], kr: []}),
   sel: null, chartData: null, settings: {}, options: {},
-  toggles: store.get("toggles", {ma: true, ema: false, lv: true, vcp: true, band: true, rs: true, log: false}),
+  toggles: Object.assign({ma: true, ema: false, vidya: true, lv: true, vcp: true, band: true, rs: true, log: false}, store.get("toggles", {})),
   range: store.get("range", isMobile() ? 126 : 252), polling: null, scanStarted: 0, scanMarket: null, loadSeq: 0,
   booted: false, local: true, offline: false,
 };
@@ -809,6 +814,7 @@ function initChart() {
   C.sma150 = line(COL.ma150, 1);
   C.sma50 = line(COL.ma50, 1);
   C.ema21 = line(COL.ema21, 1, {lineStyle: LWC.LineStyle.Dashed});
+  C.vidya = line(COL.up, 2);
   C.stop = line(COL.stop, 1, {lineType: LWC.LineType.WithSteps, lineStyle: LWC.LineStyle.Dashed});
   C.pivot = line(COL.mint, 2, {lineType: LWC.LineType.WithSteps});
   C.candles = c.addSeries(LWC.CandlestickSeries, {upColor: COL.up, downColor: COL.down, borderVisible: false, wickUpColor: COL.up, wickDownColor: COL.down}, 0);
@@ -830,6 +836,7 @@ function applyToggles() {
   const t = S.toggles;
   [C.sma50, C.sma150, C.sma200].forEach((s) => s.applyOptions({visible: t.ma}));
   C.ema21.applyOptions({visible: t.ema});
+  C.vidya.applyOptions({visible: !!t.vidya});
   C.pivot.applyOptions({visible: t.lv}); C.stop.applyOptions({visible: t.lv});
   C.band.applyOptions({visible: t.band});
   C.candles.priceScale().applyOptions({mode: t.log ? LWC.PriceScaleMode.Logarithmic : LWC.PriceScaleMode.Normal});
@@ -837,11 +844,59 @@ function applyToggles() {
   if (S.chartData) { setMarkers(S.chartData); if (C.rs) fillRS(S.chartData); setPriceLines(S.chartData); }
   $$("#toggles button").forEach((b) => b.classList.toggle("on", !!t[b.dataset.k]));
 }
+// ── VIDYA(가변 지수 동적 평균) 추세선 — BigBeluga 'Volumatic VIDYA' 계산 방식 ──
+// VIDYA = α·|CMO|/100 · 종가 + (1 − α·|CMO|/100) · 이전 VIDYA,  α = 2/(길이+1), CMO는 '모멘텀' 봉 수의 샹드 모멘텀
+// → 15봉 단순평균으로 다듬고, 위·아래 밴드 = VIDYA ± ATR(200) × 밴드 거리.
+// 종가가 위 밴드를 상향 돌파하면 상승 추세(선 = 아래 밴드), 아래 밴드를 하향 돌파하면 하락 추세(선 = 위 밴드).
+// 트레이딩뷰는 수년 치 기록에서 0부터 출발하지만, 여기선 받은 기록의 첫 종가에서 출발합니다(초반 수십 봉은 근사치라 그리지 않음).
+function vidyaCfg() { return Object.assign({len: 60, mom: 20, dist: 2}, store.get("vidya", {})); }
+function vidyaCalc(cs, cfg) {
+  const n = cs.length, out = {line: [], flips: [], byTime: new Map()};
+  if (n < cfg.mom + 20) return out;
+  const c = cs.map((x) => x.close), a = 2 / (cfg.len + 1);
+  const raw = new Array(n).fill(NaN);
+  let sp = 0, sn = 0, v = NaN;
+  const dp = new Array(n).fill(0), dn = new Array(n).fill(0);
+  for (let i = 1; i < n; i++) {
+    const d = c[i] - c[i - 1]; dp[i] = d >= 0 ? d : 0; dn[i] = d >= 0 ? 0 : -d;
+    sp += dp[i]; sn += dn[i];
+    if (i > cfg.mom) { sp -= dp[i - cfg.mom]; sn -= dn[i - cfg.mom]; }
+    if (i >= cfg.mom) {
+      const cmo = sp + sn > 0 ? Math.abs(100 * (sp - sn) / (sp + sn)) : 0, k = a * cmo / 100;
+      v = isNaN(v) ? c[i] : k * c[i] + (1 - k) * v;
+      raw[i] = v;
+    }
+  }
+  const sm = new Array(n).fill(NaN);
+  for (let i = 0; i < n; i++) { if (i < 14 || isNaN(raw[i - 14])) continue; let t = 0; for (let j = i - 14; j <= i; j++) t += raw[j]; sm[i] = t / 15; }
+  const atr = new Array(n).fill(NaN); let acc = 0;
+  for (let i = 0; i < n; i++) {
+    const h = cs[i].high, l = cs[i].low, tr = i ? Math.max(h - l, Math.abs(h - c[i - 1]), Math.abs(l - c[i - 1])) : h - l;
+    if (i < 200) { acc += tr; atr[i] = acc / (i + 1); } else atr[i] = atr[i - 1] + (tr - atr[i - 1]) / 200;   // ATR(200), 와일더 평활
+  }
+  const start = Math.max(cfg.mom + 15, 60);
+  let up = null, prevUp = null;
+  for (let i = 1; i < n; i++) {
+    if (isNaN(sm[i]) || isNaN(sm[i - 1])) continue;
+    const U = sm[i] + atr[i] * cfg.dist, L = sm[i] - atr[i] * cfg.dist;
+    const U1 = sm[i - 1] + atr[i - 1] * cfg.dist, L1 = sm[i - 1] - atr[i - 1] * cfg.dist;
+    if (c[i] > U && c[i - 1] <= U1) up = true;
+    if (c[i] < L && c[i - 1] >= L1) up = false;
+    if (i < start || up === null) { prevUp = up; continue; }
+    const t = cs[i].time;
+    if (prevUp !== null && up !== prevUp) { out.line.push({time: t}); out.flips.push({time: t, up}); }   // 추세가 바뀐 봉은 선을 끊음
+    else { const val = up ? L : U; out.line.push({time: t, value: val, color: up ? COL.up : COL.down}); out.byTime.set(t, {value: val, up}); }
+    prevUp = up;
+  }
+  return out;
+}
 function setMarkers(d) {
   const want = (d.markers || []).filter((m) => m.kind === "brk" || (m.kind === "vcp" && S.toggles.vcp)).map((m) => {
     const color = m.kind === "brk" ? (m.strong ? COL.up : COL.warn) : (m.position === "aboveBar" ? COL.vcpTop : COL.warn);
     return {time: m.time, position: m.position, shape: m.shape, color, text: m.text || "", size: m.size || 1};
   });
+  if (S.toggles.vidya && S.vidya) for (const m of S.vidya.flips) want.push({time: m.time, position: m.up ? "belowBar" : "aboveBar", shape: m.up ? "arrowUp" : "arrowDown", color: m.up ? COL.up : COL.down, text: "", size: 0.8});
+  want.sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0));
   C.markers.setMarkers(want);
 }
 function fillRS(d) {
@@ -868,13 +923,15 @@ function priceFormatFor(d) {
 }
 function applyChart(d) {
   const pf = priceFormatFor(d);
-  [C.candles, C.sma50, C.sma150, C.sma200, C.ema21, C.pivot, C.stop].forEach((s) => s.applyOptions({priceFormat: pf}));
+  [C.candles, C.sma50, C.sma150, C.sma200, C.ema21, C.vidya, C.pivot, C.stop].forEach((s) => s.applyOptions({priceFormat: pf}));
   const PART = "rgba(168,178,198,0.55)";   // 장중(미완성) 봉: 흐리게, 신호 계산엔 안 씀
   C.candles.setData(d.series.candles.map((x) => x.partial ? Object.assign({}, x, {color: PART, borderColor: PART, wickColor: PART}) : x));
   C.vol.setData(d.series.volume.map((x) => ({time: x.time, value: x.value, color: x.partial ? "rgba(168,178,198,0.22)" : x.up ? COL.upVol : COL.downVol})));
   C.band.setData(d.series.band.map((x) => ({time: x.time, value: 1, color: x.ok ? COL.bandOn : COL.bandOff})));
   C.sma50.setData(d.series.sma50); C.sma150.setData(d.series.sma150); C.sma200.setData(d.series.sma200);
   C.ema21.setData(d.series.ema21);
+  S.vidya = vidyaCalc(d.series.candles.filter((x) => !x.partial), vidyaCfg());
+  C.vidya.setData(S.vidya.line);
   const pok = d.series.pivot_ok || [];
   C.pivot.setData(d.series.pivot.map((x, i) => x.value == null ? x : {time: x.time, value: x.value, color: pok[i] ? COL.mint : COL.pivOff}));
   C.stop.setData(d.series.stop);
@@ -895,6 +952,7 @@ function updateLegend(time) {
   let l2 = "";
   if (S.toggles.ma) l2 += `<span style="color:${COL.ma50}"><i>MA50</i>${pick(d.series.sma50)}</span><span style="color:${COL.ma150}"><i>MA150</i>${pick(d.series.sma150)}</span><span style="color:${COL.ma200}"><i>MA200</i>${pick(d.series.sma200)}</span>`;
   if (S.toggles.ema) l2 += `<span style="color:${COL.ema21}"><i>EMA21</i>${pick(d.series.ema21)}</span>`;
+  if (S.toggles.vidya && S.vidya) { const vv = S.vidya.byTime.get(k.time); if (vv) l2 += `<span style="color:${vv.up ? COL.up : COL.down}"><i>VIDYA${vv.up ? "↑" : "↓"}</i>${f(vv.value)}</span>`; }
   if (S.toggles.lv) l2 += `<span style="color:${COL.mint}"><i>피벗</i>${pick(d.series.pivot)}</span><span style="color:${COL.down}"><i>손절</i>${pick(d.series.stop)}</span>`;
   $("#legend").innerHTML = `<div class="l1 num"><span class="muted">${esc(k.time)}${k.partial ? " · 장중(미완성)" : ""}</span><span class="ohl"><i>시</i>${f(k.open)}</span><span class="ohl"><i>고</i>${f(k.high)}</span><span class="ohl"><i>저</i>${f(k.low)}</span><span><i>종</i><b class="${cls}">${f(k.close)}</b></span><span class="${cls}">${fmtPct(ch, 2)}</span><span><i>거래량</i>${vol}</span></div><div class="l2 num">${l2}</div>`;
 }
@@ -1394,6 +1452,7 @@ function openSettings() {
     for (const k of SET_KEYS) { const el = $("#s_" + k); if (el && !LOCAL_KEYS.includes(k)) { el.disabled = true; el.title = "GitHub 저장소의 config.json에서 바꿉니다"; } }
     if (!$("#staticNote")) $("#modal .body").insertAdjacentHTML("beforeend", `<div class="small-note full" id="staticNote">계좌·위험·비중 한도는 이 기기에 저장되고 바로 다시 계산됩니다. 회색 항목(손절폭·스캔 필터·시세 출처)은 <a class="mint" href="${esc(ST.config)}" target="_blank" rel="noopener">config.json</a>에서 바꾸면 다음 스캔부터 반영됩니다.</div>`);
   }
+  { const vc = vidyaCfg(); $("#v_len").value = vc.len; $("#v_mom").value = vc.mom; $("#v_dist").value = vc.dist; }
   $("#quoteBox").style.display = ST ? "contents" : "none";      // PC 앱은 서버가 실시간으로 받음
   $("#q_proxy").value = store.get("quote_proxy", "") || "";
   const kb = $("#keysBox");
@@ -1405,6 +1464,12 @@ function openSettings() {
   $("#modal").classList.remove("hidden");
 }
 async function saveSettings() {
+  {
+    const vl = Math.round(+$("#v_len").value), vm = Math.round(+$("#v_mom").value), vd = +$("#v_dist").value;
+    if (!(vl >= 2 && vl <= 500 && vm >= 2 && vm <= 200 && vd > 0 && vd <= 10)) return toast("VIDYA 값: 길이 2~500, 모멘텀 2~200, 밴드 거리 0.1~10");
+    const old = vidyaCfg();
+    if (old.len !== vl || old.mom !== vm || old.dist !== vd) { store.set("vidya", {len: vl, mom: vm, dist: vd}); if (S.chartData) applyChart(S.chartData); }
+  }
   if (ST) {
     const qp = $("#q_proxy").value.trim();
     if (qp && !/^https:\/\/[^\s]+$/.test(qp)) return toast("https:// 로 시작하는 주소를 넣으세요");
