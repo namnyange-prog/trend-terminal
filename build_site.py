@@ -179,6 +179,9 @@ def build(markets: list) -> int:
         summary[m] = {"date": S.get("date"), "count": len(res["rows"]), "charts": len(index), "chart_mb": round(nbytes / 1e6, 1),
                       "coverage": res["coverage"], "error": S.get("error"), "chart_fail": fails[:20]}
         ts.console(f"  {name}: 후보 {len(res['rows'])}개, 차트 {len(index)}개({nbytes / 1e6:.1f}MB), {res['coverage']}")
+        sec = res.get("sectors") or {}
+        nsec = sum(1 for r in res["rows"] if r.get("섹터") and r.get("섹터") != "미분류")
+        ts.console(f"  섹터: 후보 {nsec}/{len(res['rows'])}개 분류, 기준 종목 {sec.get('base_n', 0)}개" + ("" if sec else " (섹터 자료 없음)"))
         if fails:
             ts.console(f"  차트 실패 {len(fails)}개: {'; '.join(fails[:5])}")
         mism = consistency(res["rows"], SITE / "data" / m)

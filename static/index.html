@@ -264,6 +264,51 @@ pre.logview{grid-column:1/-1;margin:0;max-height:260px;overflow:auto;background:
 @media (max-width:1240px) and (min-width:861px){main{grid-template-columns:260px 1fr 310px}.search{width:220px}.pills{display:none}#phoneBtn span{display:none}}
 
 /* ── 모바일 전용 화면 ── */
+/* ── 홈 ── */
+#home{display:none;overflow-y:auto;min-width:0}
+@media (min-width:861px){
+  body.home #home{display:block;grid-column:2/4;grid-row:1}
+  body.home #center,body.home #right{display:none}
+}
+.hm{padding:16px 18px 28px;max-width:1240px}
+.hm-h{display:flex;align-items:baseline;gap:10px;margin:0 0 10px;flex-wrap:wrap}
+.hm-h h2{margin:0;font-size:15px;color:var(--white)}
+.hm-h small{color:var(--dim);font-size:12px}
+.hm-tiles{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;margin-bottom:18px}
+.qt{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;min-width:0}
+.qt .n{font-size:12px;color:var(--muted);display:flex;justify-content:space-between;gap:6px;white-space:nowrap}
+.qt .n em{font-style:normal;font-size:11px;font-weight:700}
+.qt .p{font-size:18px;font-weight:700;color:var(--white);margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.qt .c{font-size:12.5px;margin-top:2px;white-space:nowrap}
+.qt .s{font-size:11px;color:var(--dim);margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hm-card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.hm-ct{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:space-between}
+.hm-ct h3{margin:0;font-size:14px;color:var(--white)}
+.hm-ct h3 em{font-style:normal;color:var(--dim);font-weight:500;font-size:12px;margin-left:6px}
+.hm-note{margin:6px 0 10px;color:var(--dim);font-size:12px;line-height:1.5}
+.hm-map{position:relative;height:380px;border-radius:6px;overflow:hidden;background:var(--bg)}
+.tm{position:absolute;border-radius:4px;padding:6px 8px;overflow:hidden;cursor:pointer}
+.tm:hover{outline:2px solid var(--white);outline-offset:-2px}
+.tm b{display:block;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tm span{display:block;font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+.tm i{display:block;font-style:normal;font-size:11px;opacity:.75;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:3px}
+.hm-leg{display:flex;align-items:center;gap:8px;margin-top:10px;font-size:11.5px;color:var(--dim);flex-wrap:wrap}
+.hm-leg .g{width:160px;height:8px;border-radius:2px}
+.hm-bars{margin-top:14px;display:grid;gap:4px}
+.sbr{display:grid;grid-template-columns:118px 1fr 150px;align-items:center;gap:10px;font-size:12.5px;cursor:pointer;padding:3px 4px;border-radius:4px}
+.sbr:hover{background:var(--hover)}
+.sbr .trk{height:10px;border-radius:2px;overflow:hidden;background:rgba(255,255,255,.05)}
+.sbr .trk i{display:block;height:100%;background:var(--mint);border-radius:0 4px 4px 0;min-width:2px}
+.sbr .v{text-align:right;color:var(--muted);white-space:nowrap}
+.sbr .v b{color:var(--white);font-weight:600}
+.sbr .x{display:inline-block;min-width:44px;text-align:right}
+.hm-tip{position:fixed;z-index:150;pointer-events:none;background:var(--elev);border:1px solid var(--line2);border-radius:8px;padding:9px 11px;font-size:12px;line-height:1.6;max-width:280px;box-shadow:0 10px 30px rgba(0,0,0,.5)}
+.hm-tip b{color:var(--white)}
+.hm-empty{padding:40px 10px;text-align:center;color:var(--dim)}
+.secbar{display:flex;align-items:center;gap:8px;padding:6px 10px;border-bottom:1px solid var(--line);font-size:12px;color:var(--muted)}
+.secbar button{padding:2px 9px;border-radius:12px;border:1px solid var(--mint);color:var(--mint);font-size:12px}
+#homeBtn.on{border-color:var(--mint);color:var(--mint)}
+
 #mnav,.mbar{display:none}
 @media (max-width:860px){
   html,body{font-size:14px}
@@ -286,7 +331,20 @@ pre.logview{grid-column:1/-1;margin:0;max-height:260px;overflow:auto;background:
   .icon-btn{width:40px;height:40px}
   .icon-btn svg{width:22px;height:22px}
   main{display:block;position:relative;flex:1;min-height:0}
-  #left,#center,#right{position:absolute;inset:0;display:none;border:0}
+  #left,#center,#right,#home{position:absolute;inset:0;display:none;border:0}
+  body[data-mv=home] #home{display:block}
+  .hm{padding:12px 12px 24px}
+  .hm-tiles{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-bottom:14px}
+  .qt{padding:8px 9px}
+  .qt .p{font-size:15px}
+  .qt .c{font-size:12px}
+  .hm-card{padding:12px}
+  .hm-map{height:300px}
+  .sbr{grid-template-columns:96px 1fr 118px;gap:8px;font-size:12px}
+  .hm-leg .g{width:90px}
+  .tm{padding:5px 6px}
+  .tm b{font-size:12px}
+  .tm span{font-size:11px}
   body[data-mv=list] #left{display:flex}
   body[data-mv=chart] #center{display:flex}
   body[data-mv=panel] #right{display:block}
@@ -356,12 +414,13 @@ pre.logview{grid-column:1/-1;margin:0;max-height:260px;overflow:auto;background:
 }
 </style>
 </head>
-<body data-mv="list">
+<body data-mv="home" class="home">
 <header id="top">
   <div class="brand">
     <svg viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#0a0d16" stroke="rgba(255,255,255,.16)"/><path d="M5 16.5l4.2-4.2 2.6 2.4 2.7-3 1.6 1.4L19 8" stroke="#97fce4" stroke-width="2.1" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
     <b>추세추종</b><span>터미널</span>
   </div>
+  <button id="homeBtn" class="btn sm donly" title="홈: 환율·지수·비트코인, 섹터 점유율">홈</button>
   <div class="seg" id="mktSeg"><button data-m="us" class="on">미국</button><button data-m="kr">한국</button></div>
   <div class="search">
     <svg viewBox="0 0 24 24"><path d="M10 2a8 8 0 016.32 12.9l4.39 4.39-1.42 1.42-4.39-4.39A8 8 0 1110 2zm0 2a6 6 0 100 12 6 6 0 000-12z"/></svg>
@@ -394,6 +453,7 @@ pre.logview{grid-column:1/-1;margin:0;max-height:260px;overflow:auto;background:
       <button data-f="ab">A·B 등급</button>
       <button data-f="s12" title="1단계 바닥에서 2단계로 막 넘어오면서 피벗 근처(매수 범위·피벗 임박)인 종목">1→2 전환</button>
     </div>
+    <div class="secbar hidden" id="secBar"></div>
     <div class="sortrow" id="sortRow"><span id="listInfo">—</span>
       <button class="btn sm" id="alertCopy" title="지금 보이는 목록의 피벗·돌파 거래량·손절가를 복사(증권사 가격 알림 설정용)">알림 복사</button>
       <select id="sortSel"><option value="score">종합점수순</option><option value="rs">RS순</option><option value="dist">피벗 가까운 순</option><option value="grade">등급순</option></select>
@@ -437,6 +497,19 @@ pre.logview{grid-column:1/-1;margin:0;max-height:260px;overflow:auto;background:
     <div id="mbar" class="mbar hidden"></div>
   </section>
 
+  <section id="home"><div class="hm">
+    <div class="hm-h"><h2>오늘의 시장</h2><small id="hmQNote">불러오는 중…</small></div>
+    <div class="hm-tiles" id="hmTiles"></div>
+    <div class="hm-card">
+      <div class="hm-ct"><h3>섹터 점유율<em id="hmSub"></em></h3>
+        <div class="seg small" id="hmScope"><button data-s="all" class="on">후보 전체</button><button data-s="near">피벗 근처</button><button data-s="s12">1→2 전환</button></div></div>
+      <p class="hm-note">타일 크기 = 그 섹터의 후보 수. 색이 진할수록 거래 가능한 전 종목 비중보다 후보가 많이 몰린 섹터(우위)입니다. 누르면 그 섹터 종목만 목록에 보여 줍니다.</p>
+      <div id="hmMap" class="hm-map"></div>
+      <div class="hm-leg" id="hmLeg"></div>
+      <div class="hm-bars" id="hmBars"></div>
+    </div>
+  </div></section>
+
   <aside id="right"><div class="placeholder">종목을 고르면 등급, 트렌드 템플릿, 수축(VCP), 매수 수량·비중이 여기에 나옵니다.</div></aside>
 </main>
 
@@ -449,7 +522,8 @@ pre.logview{grid-column:1/-1;margin:0;max-height:260px;overflow:auto;background:
 </footer>
 
 <nav id="mnav" class="monly" aria-label="화면 전환">
-  <button data-v="list" class="on"><svg viewBox="0 0 24 24"><path d="M4 5h16v2H4zm0 6h16v2H4zm0 6h10v2H4z"/></svg><span>목록</span></button>
+  <button data-v="home" class="on"><svg viewBox="0 0 24 24"><path d="M12 3l9 8h-3v9h-5v-6h-2v6H6v-9H3z"/></svg><span>홈</span></button>
+  <button data-v="list"><svg viewBox="0 0 24 24"><path d="M4 5h16v2H4zm0 6h16v2H4zm0 6h10v2H4z"/></svg><span>목록</span></button>
   <button data-v="chart"><svg viewBox="0 0 24 24"><path d="M4 19h16v2H2V3h2zm3-3V9h2v7zm4 0V5h2v11zm4 0v-5h2v5z"/></svg><span>차트</span></button>
   <button data-v="panel"><svg viewBox="0 0 24 24"><path d="M5 3h14a2 2 0 012 2v14a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2zm0 2v14h14V5zm2 2h6v2H7zm0 4h10v2H7zm0 4h8v2H7z"/></svg><span>분석</span></button>
   <button data-v="pos"><svg viewBox="0 0 24 24"><path d="M3 6a2 2 0 012-2h13v3h1a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2zm2 0v1h11V6zm0 3v9h14V9zm10 3h3v3h-3z"/></svg><span>보유</span></button>
@@ -967,6 +1041,7 @@ function filteredRows() {
   if (S.filter === "near") r = r.filter((x) => x["상태"] === "매수 범위" || x["상태"] === "피벗 임박");
   if (S.filter === "ab") r = r.filter((x) => x["등급"] === "A" || x["등급"] === "B");
   if (S.filter === "s12") r = r.filter((x) => x["스테이지"] === "1→2 전환" && (x["상태"] === "매수 범위" || x["상태"] === "피벗 임박"));
+  if (S.sector) r = r.filter((x) => (x["섹터"] || "미분류") === S.sector);
   const by = {score: (a, b) => (b["종합점수"] || 0) - (a["종합점수"] || 0), rs: (a, b) => (b["RS등급"] || 0) - (a["RS등급"] || 0),
     dist: (a, b) => Math.abs(a["피벗대비%"] ?? 99) - Math.abs(b["피벗대비%"] ?? 99), grade: (a, b) => (gradeRank[a["등급"]] ?? 9) - (gradeRank[b["등급"]] ?? 9) || (b["종합점수"] || 0) - (a["종합점수"] || 0)};
   return r.sort(by[S.sort] || by.score);
@@ -1074,12 +1149,15 @@ function holdReason(x) {   // 피벗 근처·매수 범위인데 '매수 가능'
 function renderList() {
   const list = $("#list");
   $("#filters").classList.toggle("hidden", S.tab !== "scan");
+  if (S.tab !== "scan") $("#secBar").classList.add("hidden");
   $("#sortRow").classList.toggle("hidden", S.tab !== "scan");
   $$("#tabs button").forEach((x) => x.classList.toggle("on", x.dataset.t === S.tab));
   let html = "";
   if (S.tab === "scan") {
     const rows = filteredRows();
     $("#listInfo").textContent = `${rows.length}개 / 전체 ${S.rows.length}개`;
+    $("#secBar").classList.toggle("hidden", !S.sector);
+    if (S.sector) $("#secBar").innerHTML = `섹터 <b style="color:var(--white)">${esc(S.sector)}</b>만 보는 중 <button id="secClear">✕ 해제</button>`;
     setTimeout(() => { paintQuotes(); quoteTick(false); }, 0);
     if (!S.rows.length) html = `<div class="emptylist">아직 스캔 결과가 없습니다.<br>위의 <b class="mint">스캔 실행</b>을 누르면 트렌드 템플릿을 통과한 종목이 여기에 나옵니다.</div>`;
     else if (!rows.length && S.filter === "buy") {
@@ -1132,7 +1210,10 @@ async function loadResults() {
     $("#dataDate").textContent = (r.date ? `기준일 ${r.date} · ${r.source}` : "스캔 기록 없음") + (r.stale ? " · ⚠ 이번 스캔 실패, 지난 결과" : "");
     if (r.stale) toast(r.stale, 6000);
     S.scanDate = r.date || null;
+    S.sectors = r.sectors || null;
+    (r.states || []).forEach((x) => { HM.states[x.label] = x; });
     renderPills(r.states || []);
+    if (homeVisible()) renderHome();
     renderList();
   } catch (e) { if (!e.needKey) toast("결과를 불러오지 못했습니다: " + e.message); }
 }
@@ -1153,6 +1234,7 @@ async function loadPositions() {
 // ═════════════ 종목 열기 ═════════════
 async function openSymbol(sym, opts = {}) {
   if (!sym) return;
+  if (!opts.keepHome && !isMobile() && document.body.classList.contains("home")) setHome(false);
   const seq = ++S.loadSeq;
   S.sel = String(sym);
   $$(".row").forEach((r) => r.classList.toggle("sel", r.dataset.sym === S.sel));
@@ -1227,7 +1309,8 @@ function renderPanel(d) {
   h += `<div class="card"><div class="hero"><div class="big ${gradeClass(grade)}">${esc(grade)}</div><div class="meta">
       <div class="t1">최종 등급 ${p ? `<span class="st ${stClass(p["상태"])}">${esc(p["상태"])}</span>` : ""}</div>
       <div class="t2">종합점수 <b class="num" style="color:var(--white)">${p ? Number(p["종합점수"]).toFixed(0) : "—"}</b> · 템플릿 ${d.tt_count}/8 · RS ${d.rs.rating != null ? d.rs.rating : "근사"}</div>
-      <div class="t2"><span class="dot" style="background:${stateColor(st.state)}"></span> 시장 ${esc(st.label || "—")}</div></div></div>
+      <div class="t2"><span class="dot" style="background:${stateColor(st.state)}"></span> 시장 ${esc(st.label || "—")}</div>
+      ${p && p["섹터"] ? `<div class="t2">섹터 <b style="color:var(--white)">${esc(p["섹터"])}</b>${p["산업"] ? ` · ${esc(p["산업"])}` : ""}</div>` : ""}</div></div>
     <div class="qrow">${qn.map((n, i) => `<span class="q ${q[i] ? "ok" : "ng"}">${q[i] ? "✓" : "✗"} ${n}</span>`).join("")}</div>
     ${p ? `<div class="gparts">${gpChip("차트", p["차트등급"])}${gpChip("실적", p["실적등급"])}</div>
     <div class="gwhy">최종 ${esc(grade)} = 차트 ${esc(p["차트등급"] || grade)}${p["등급근거"] ? " · " + esc(p["등급근거"]) : ""}</div>` : ""}</div>`;
@@ -1422,7 +1505,7 @@ async function pollScan() {
     if (r.error) { $("#scanBox").classList.add("err"); toast("스캔 실패: " + r.error, 8000); }
     else {
       toast(`${MK_NAME[m]} 스캔 완료`);
-      if (m === S.market) { await loadResults(); if (S.chartData) openSymbol(S.sel, {scroll: false}); }
+      if (m === S.market) { await loadResults(); if (S.chartData) openSymbol(S.sel, {scroll: false, keepHome: true}); }
       else toast(`${MK_NAME[m]} 스캔 완료 — 위에서 ${MK_NAME[m]}을(를) 누르면 결과가 보입니다`, 5000);
       setTimeout(() => { if (!S.scanMarket) $("#scanBox").classList.add("hidden"); }, 5000);
     }
@@ -1609,6 +1692,151 @@ async function submitKey() {
   boot();
 }
 
+// ═════════════ 홈: 시세판·섹터 점유율 ═════════════
+const hmNum = (v, d) => v == null || isNaN(v) ? "—" : Number(v).toLocaleString("en-US", {minimumFractionDigits: d, maximumFractionDigits: d});
+const BOARD = [
+  {k: "usdkrw", n: "원/달러", tv: "FX_IDC:USDKRW", fmt: (v) => hmNum(v, 2)},
+  {k: "kospi", n: "코스피", tv: "KRX:KOSPI", fmt: (v) => hmNum(v, 2), st: "코스피"},
+  {k: "kosdaq", n: "코스닥", tv: "KRX:KOSDAQ", fmt: (v) => hmNum(v, 2), st: "코스닥"},
+  {k: "spx", n: "S&P 500", tv: "SP:SPX", fmt: (v) => hmNum(v, 2), st: "S&P 500"},
+  {k: "ixic", n: "나스닥", tv: "NASDAQ:IXIC", fmt: (v) => hmNum(v, 2), st: "나스닥 종합"},
+  {k: "btc", n: "비트코인", tv: "BITSTAMP:BTCUSD", fmt: (v) => "$" + hmNum(v, 0)},
+];
+const HM = {q: {}, at: 0, timer: null, states: {}, other: {}, scope: store.get("hm_scope", "all"), busy: false, err: ""};
+function homeVisible() { return isMobile() ? document.body.dataset.mv === "home" : document.body.classList.contains("home"); }
+function setHome(on) {
+  if (isMobile()) { setView(on ? "home" : "list"); return; }
+  document.body.classList.toggle("home", !!on);
+  $("#homeBtn").classList.toggle("on", !!on);
+  if (on) { renderHome(); boardTick(true); }
+  else if (S.chartData) requestAnimationFrame(() => requestAnimationFrame(() => setRange(S.range)));
+}
+async function boardFetch() {
+  if (!ST) return (await api("/api/market")).quotes || {};
+  const map = {}; BOARD.forEach((b) => { map[b.tv] = b.k; }); map["UPBIT:BTCKRW"] = "btckrw";
+  const body = JSON.stringify({symbols: {tickers: Object.keys(map), query: {types: []}}, columns: ["close", "change", "update_mode"]});
+  const r = await fetch("https://scanner.tradingview.com/global/scan", {method: "POST", body, headers: {"Content-Type": "text/plain;charset=UTF-8"}, cache: "no-store"});
+  if (!r.ok) throw new Error("시세 " + r.status);
+  const out = {};
+  for (const row of (await r.json()).data || []) {
+    const k = map[row.s], d = row.d || []; if (!k || d[0] == null) continue;
+    const mm = /delayed_streaming_(\d+)/.exec(String(d[2] || ""));
+    out[k] = {price: d[0], chg: d[1], delay: mm ? Math.round(+mm[1] / 60) : 0, src: "트레이딩뷰"};
+  }
+  return out;
+}
+async function boardTick(force) {
+  if (HM.busy || (!force && (document.hidden || !homeVisible()))) return;
+  HM.busy = true;
+  try { HM.q = Object.assign({}, HM.q, await boardFetch()); HM.at = Date.now(); HM.err = ""; }
+  catch (e) { HM.err = "시세를 받지 못했습니다(잠시 후 다시 시도)"; }
+  finally { HM.busy = false; }
+  renderBoard();
+}
+async function otherStates() {     // 지금 보는 시장이 아닌 쪽의 시장 상태(지수 옆 '조정' 등)
+  const m = S.market === "us" ? "kr" : "us";
+  if (HM.other[m]) return;
+  HM.other[m] = true;
+  try { const r = await api(`/api/results?market=${m}`); (r.states || []).forEach((x) => { HM.states[x.label] = x; }); renderBoard(); }
+  catch (e) { HM.other[m] = false; }
+}
+function renderBoard() {
+  const h = BOARD.map((b) => {
+    const q = HM.q[b.k], st = b.st && HM.states[b.st];
+    const chg = q && q.chg != null ? `<span class="${q.chg >= 0 ? "up" : "down"}">${q.chg >= 0 ? "▲" : "▼"} ${fmtPct(q.chg, 2)}</span>` : `<span class="muted">—</span>`;
+    let sub = q ? qLabel(q) : "";
+    if (b.k === "btc") { const k = HM.q.btckrw; sub = k ? `₩${hmNum(k.price, 0)} 업비트` : sub; }
+    if (b.k === "usdkrw" && q) sub = `${qLabel(q)} · 1달러당 원`;
+    return `<div class="qt" title="${esc(b.n)}${q ? " · " + esc(q.src || "") + " " + qLabel(q) : ""}"><div class="n"><span>${esc(b.n)}</span>${st ? `<em style="color:${stateColor(st.state)}" title="이 프로그램의 시장 상태 판정(분산일·팔로스루 데이)">${esc(st.state || "")}</em>` : ""}</div>
+      <div class="p num">${q ? b.fmt(q.price) : "—"}</div><div class="c num">${chg}</div><div class="s">${esc(sub)}</div></div>`;
+  }).join("");
+  $("#hmTiles").innerHTML = h;
+  const delays = [...new Set(Object.values(HM.q).map((q) => q.delay).filter((x) => x))];
+  $("#hmQNote").textContent = HM.err || (HM.at ? `${new Date(HM.at).toTimeString().slice(0, 5)} 갱신 · ${ST ? 30 : 15}초마다${delays.length ? ` · 미국 지수는 ${Math.min(...delays)}~${Math.max(...delays)}분 지연` : ""}` : "불러오는 중…");
+}
+function squarify(items, x, y, w, h) {   // 정사각형에 가까운 타일 배치(Bruls 외 squarified treemap)
+  const out = [], total = items.reduce((a, b) => a + b.v, 0); if (!total || w <= 0 || h <= 0) return out;
+  const rest = items.map((d) => ({d, a: d.v * w * h / total}));
+  const worst = (row, s, side) => { let mx = 0, mn = Infinity; row.forEach((r) => { mx = Math.max(mx, r.a); mn = Math.min(mn, r.a); }); return Math.max(side * side * mx / (s * s), (s * s) / (side * side * mn)); };
+  while (rest.length) {
+    const side = Math.min(w, h); let row = [], s = 0, best = Infinity;
+    while (rest.length) { const s2 = s + rest[0].a, wv = worst(row.concat([rest[0]]), s2, side); if (wv <= best) { row.push(rest.shift()); s = s2; best = wv; } else break; }
+    if (w >= h) { const cw = s / h; let yy = y; row.forEach((r) => { const rh = r.a / cw; out.push({d: r.d, x, y: yy, w: cw, h: rh}); yy += rh; }); x += cw; w -= cw; }
+    else { const rh = s / w; let xx = x; row.forEach((r) => { const rw = r.a / rh; out.push({d: r.d, x: xx, y, w: rw, h: rh}); xx += rw; }); y += rh; h -= rh; }
+  }
+  return out;
+}
+const HM_MIN = 3;
+const SEC_LO = [0x1f, 0x3d, 0x3e], SEC_HI = [0x97, 0xfc, 0xe4];
+function secColor(t) {     // t: 0(평균 수준)~1(크게 몰림), null = 평균 이하
+  if (t == null) return ["#222a35", "var(--muted)"];
+  const c = SEC_LO.map((x, i) => Math.round(x + (SEC_HI[i] - x) * t));
+  return [`rgb(${c.join(",")})`, t >= 0.45 ? "#04060c" : "#e8edf5"];
+}
+function hmRows() {
+  const r = S.rows || [], near = (x) => x["상태"] === "매수 범위" || x["상태"] === "피벗 임박";
+  if (HM.scope === "near") return r.filter(near);
+  if (HM.scope === "s12") return r.filter((x) => x["스테이지"] === "1→2 전환" && near(x));
+  return r;
+}
+function sectorItems() {
+  const rows = hmRows(), N = rows.length, sec = S.sectors || {}, base = sec.base || null, bn = sec.base_n || 0, by = {};
+  rows.forEach((x) => { const k = x["섹터"] || "미분류"; (by[k] = by[k] || []).push(x); });
+  const items = Object.entries(by).map(([k, xs]) => {
+    const share = xs.length / N, bs = base && bn ? (base[k] || 0) / bn : null;
+    return {k, n: xs.length, share, bs, ratio: bs ? share / bs : null, xs: xs.slice().sort((a, b) => (b["종합점수"] || 0) - (a["종합점수"] || 0))};
+  }).sort((a, b) => b.n - a.n || (b.ratio || 0) - (a.ratio || 0));
+  const maxShare = Math.max(0, ...items.map((i) => i.share));
+  items.forEach((it) => {
+    it.few = it.n < HM_MIN;          // 후보가 너무 적으면 비율이 크게 튀므로 색으로 우위를 매기지 않음
+    it.t = it.k === "미분류" || it.few ? null : it.ratio != null ? (it.ratio > 1 ? Math.min(1, Math.log2(it.ratio) / Math.log2(3)) : null) : (maxShare ? it.share / maxShare : null);
+  });
+  return {rows, N, items, hasBase: !!base};
+}
+function renderSectors() {
+  const {rows, N, items, hasBase} = sectorItems(), el = $("#hmMap");
+  $$("#hmScope button").forEach((b) => b.classList.toggle("on", b.dataset.s === HM.scope));
+  $("#hmSub").textContent = `${MK_NAME[S.market] || ""} 스캔 후보 ${N}개${S.scanDate ? " · 기준일 " + S.scanDate : ""}`;
+  if (!N) { el.innerHTML = `<div class="hm-empty">${S.rows.length ? "이 조건에 맞는 후보가 없습니다" : "스캔 결과가 없습니다"}</div>`; $("#hmBars").innerHTML = ""; $("#hmLeg").innerHTML = ""; return; }
+  if (!rows.some((x) => x["섹터"])) { el.innerHTML = `<div class="hm-empty">이 스캔 결과에는 섹터 정보가 없습니다.<br>다음 스캔부터 표시됩니다.</div>`; $("#hmBars").innerHTML = ""; $("#hmLeg").innerHTML = ""; return; }
+  const W = el.clientWidth, H = el.clientHeight, us = isUS();
+  el.innerHTML = squarify(items.map((it) => ({v: it.n, it})), 0, 0, W, H).map((r) => {
+    const it = r.d.it, [bg, fg] = secColor(it.t), w = Math.max(0, r.w - 2), h = Math.max(0, r.h - 2);
+    const names = it.xs.slice(0, 8).map((x) => us ? x["종목"] : x["종목명"]).join(" · ");
+    return `<div class="tm" data-k="${esc(it.k)}" style="left:${(r.x + 1).toFixed(1)}px;top:${(r.y + 1).toFixed(1)}px;width:${w.toFixed(1)}px;height:${h.toFixed(1)}px;background:${bg};color:${fg}">${w > 44 && h > 20 ? `<b>${esc(it.k)}</b>` : ""}${w > 64 && h > 40 ? `<span class="num">${it.n}개 · ${(it.share * 100).toFixed(0)}%${it.ratio != null && !it.few ? ` · ×${it.ratio.toFixed(1)}` : ""}</span>` : ""}${w > 90 && h > 66 ? `<i>${esc(names)}</i>` : ""}</div>`;
+  }).join("");
+  $("#hmLeg").innerHTML = hasBase
+    ? `<span>색: 후보 비중 ÷ 전 종목 비중</span><span>×1</span><span class="g" style="background:linear-gradient(90deg,${secColor(0)[0]},${secColor(0.5)[0]},${secColor(1)[0]})"></span><span>×3 이상</span><span><span class="g" style="display:inline-block;width:14px;vertical-align:-1px;background:${secColor(null)[0]}"></span> ×1 이하 또는 후보 ${HM_MIN}개 미만</span>`
+    : `<span>색: 후보 비중(전 종목 섹터 자료가 없어 비교 없이 표시)</span>`;
+  const mx = Math.max(...items.map((i) => i.share));
+  $("#hmBars").innerHTML = items.map((it) => `<div class="sbr" data-k="${esc(it.k)}" title="${esc(it.k)}: 후보 ${it.n}개${it.bs != null ? ` · 전 종목 중 ${(it.bs * 100).toFixed(1)}%` : ""}"><span>${esc(it.k)}</span><div class="trk"><i style="width:${(it.share / mx * 100).toFixed(1)}%"></i></div><span class="v num"><b>${it.n}개</b> ${(it.share * 100).toFixed(0)}%<span class="x" style="color:${it.ratio >= 1.5 && !it.few ? "var(--mint)" : "var(--dim)"}"${it.few ? ` title="후보 ${HM_MIN}개 미만: 표본이 적어 우위 판단 보류"` : ""}>${it.ratio != null ? "×" + it.ratio.toFixed(1) + (it.few ? "*" : "") : ""}</span></span></div>`).join("");
+}
+function secTip(e) {
+  const t = e.target.closest(".tm"), tip = $("#hmTip");
+  if (!t || isMobile()) { if (tip) tip.remove(); return; }
+  const it = sectorItems().items.find((x) => x.k === t.dataset.k); if (!it) return;
+  let el = tip; if (!el) { el = document.createElement("div"); el.id = "hmTip"; el.className = "hm-tip"; document.body.appendChild(el); }
+  const names = it.xs.slice(0, 10).map((x) => isUS() ? x["종목"] : x["종목명"]).join(", ");
+  el.innerHTML = `<b>${esc(it.k)}</b><br>후보 ${it.n}개 · ${(it.share * 100).toFixed(1)}%${it.bs != null ? `<br>거래 가능한 전 종목 중 ${(it.bs * 100).toFixed(1)}% → <b>×${it.ratio.toFixed(2)}</b>${it.few ? ` <span class="muted">(후보 ${HM_MIN}개 미만, 판단 보류)</span>` : ""}` : ""}<br><span class="muted">${esc(names)}${it.n > 10 ? " 외" : ""}</span><br><span class="mint">누르면 목록에서 이 섹터만</span>`;
+  const x = Math.min(e.clientX + 14, innerWidth - el.offsetWidth - 8), y = Math.min(e.clientY + 14, innerHeight - el.offsetHeight - 8);
+  el.style.left = x + "px"; el.style.top = y + "px";
+}
+function secGo(k) {
+  S.sector = k;
+  const f = HM.scope; S.filter = f; store.set("filter", f);
+  $$("#filters button").forEach((b) => b.classList.toggle("on", b.dataset.f === f));
+  if (S.tab !== "scan") { S.tab = "scan"; $$("#tabs button").forEach((x) => x.classList.toggle("on", x.dataset.t === "scan")); }
+  renderList(); $("#list").scrollTop = 0;
+  if (isMobile()) setView("list");
+  toast(`${k} 섹터만 목록에 표시합니다`, 1500);
+}
+function renderHome() { renderBoard(); renderSectors(); otherStates(); }
+function startHome() {
+  clearInterval(HM.timer);
+  HM.timer = setInterval(() => boardTick(false), ST ? 30000 : 15000);
+  boardTick(true);
+}
+
 // ═════════════ 모바일 화면 전환 ═════════════
 function setView(v) {
   if (v === "pos") { S.tab = "pos"; loadPositions().then(renderList); renderList(); v = "list"; }
@@ -1616,6 +1844,7 @@ function setView(v) {
   const navKey = v === "list" && S.tab === "pos" ? "pos" : v;
   $$("#mnav button").forEach((b) => b.classList.toggle("on", b.dataset.v === navKey));
   if (v === "panel") $("#right").scrollTop = 0;
+  if (v === "home") { renderHome(); boardTick(true); }
   if (v === "chart" && S.chartData) requestAnimationFrame(() => requestAnimationFrame(() => setRange(S.range)));   // 숨어 있던 차트는 폭이 0이라 범위가 틀어짐
 }
 function flip(dir) {
@@ -1644,7 +1873,8 @@ function setMarket(m) {
   $$("#mktSeg button").forEach((b) => b.classList.toggle("on", b.dataset.m === m));
   S.rows = []; S.sel = null; renderList();
   setPlaceholder();
-  loadResults().then(() => { const last = store.get("last_" + m, null); const first = last || currentSymbols()[0]; if (first) openSymbol(first); else clearChart(); });
+  S.sector = null;
+  loadResults().then(() => { const last = store.get("last_" + m, null); const first = last || currentSymbols()[0]; if (first) openSymbol(first, {keepHome: true}); else clearChart(); });
 }
 function clearChart() {
   S.chartData = null; $("#empty").classList.remove("hidden"); $("#legend").innerHTML = "";
@@ -1654,6 +1884,14 @@ function clearChart() {
 }
 function bind() {
   $$("#mktSeg button").forEach((b) => b.onclick = () => setMarket(b.dataset.m));
+  $("#homeBtn").onclick = () => setHome(!document.body.classList.contains("home"));
+  $$("#hmScope button").forEach((b) => b.onclick = () => { HM.scope = b.dataset.s; store.set("hm_scope", HM.scope); renderSectors(); });
+  $("#hmMap").addEventListener("click", (e) => { const t = e.target.closest(".tm"); if (t) { $("#hmTip")?.remove(); secGo(t.dataset.k); } });
+  $("#hmMap").addEventListener("mousemove", secTip);
+  $("#hmMap").addEventListener("mouseleave", () => $("#hmTip")?.remove());
+  $("#hmBars").addEventListener("click", (e) => { const t = e.target.closest(".sbr"); if (t) secGo(t.dataset.k); });
+  $("#secBar").addEventListener("click", (e) => { if (e.target.closest("#secClear")) { S.sector = null; renderList(); } });
+  let rzT = 0; window.addEventListener("resize", () => { clearTimeout(rzT); rzT = setTimeout(() => { if (homeVisible()) renderSectors(); }, 150); });
   $$("#tabs button").forEach((b) => b.onclick = () => { S.tab = b.dataset.t; if (S.tab === "pos") loadPositions().then(renderList); renderList(); if (isMobile()) setView("list"); });
   $$("#filters button").forEach((b) => { b.classList.toggle("on", b.dataset.f === S.filter); b.onclick = () => { S.filter = b.dataset.f; store.set("filter", S.filter); $$("#filters button").forEach((x) => x.classList.toggle("on", x === b)); renderList(); }; });
   $("#alertCopy").onclick = copyAlerts;
@@ -1721,7 +1959,7 @@ function bind() {
   });
   const onMQ = () => { if (C.chart) { try { const p = C.chart.panes(); if (p.length > 1) p[0].setStretchFactor(isMobile() ? 3.6 : 3.2); } catch (e) {} } };
   if (MQ.addEventListener) MQ.addEventListener("change", onMQ);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden && S.booted && S.offline) { loadResults(); if (S.sel) openSymbol(S.sel, {scroll: false}); } });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && S.booted && S.offline) { loadResults(); if (S.sel) openSymbol(S.sel, {scroll: false, keepHome: true}); } if (!document.hidden && S.booted) boardTick(false); });
 }
 
 async function boot() {
@@ -1749,9 +1987,9 @@ async function boot() {
   if (ST) { $("#phoneBtn span").textContent = "앱 설치·정보"; $("#mConnBtn").textContent = "앱 설치 · 스캔 정보 · 기록 보기"; $("#dataDate").title = "GitHub 자동 스캔"; }
   if (st.cloud) { $("#phoneBtn span").textContent = "연결·설치"; $("#mConnBtn").textContent = "앱 설치 · 서버 정보 · 기록 보기"; }
   if (st.scanning) { S.scanMarket = st.scanning; S.scanStarted = Date.now(); S.scanN = 0; showScanBox(); setScanBusy(true); pollScan(); }
-  await loadResults(); loadPositions(); startQuotes();
+  await loadResults(); loadPositions(); startQuotes(); startHome(); if (homeVisible()) renderHome();
   const last = store.get("last_" + S.market, null) || currentSymbols()[0];
-  if (last) openSymbol(last); else clearChart();
+  if (last) openSymbol(last, {keepHome: true}); else clearChart();
 }
 if ("serviceWorker" in navigator && window.isSecureContext) {
   window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => null));

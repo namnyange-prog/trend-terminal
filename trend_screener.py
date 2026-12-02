@@ -2391,6 +2391,90 @@ def holding_signals(c: pd.Series, h: pd.Series, v: pd.Series, avg: float, stop: 
 
 
 # ─────────────────────────────── 메인 스크리닝 ───────────────────────────────
+
+# ─────────────────────────────── 섹터(트레이딩뷰 분류) ───────────────────────────────
+SECTOR_KO = {
+    "Electronic Technology": "전자·반도체", "Technology Services": "소프트웨어·IT", "Health Technology": "제약·바이오",
+    "Health Services": "의료 서비스", "Finance": "금융", "Producer Manufacturing": "산업재",
+    "Process Industries": "화학·소재", "Non-Energy Minerals": "금속·광물", "Energy Minerals": "에너지",
+    "Consumer Durables": "자동차·내구재", "Consumer Non-Durables": "필수소비재", "Consumer Services": "소비자 서비스",
+    "Retail Trade": "소매", "Distribution Services": "유통", "Commercial Services": "기업 서비스",
+    "Industrial Services": "산업 서비스", "Communications": "통신", "Utilities": "유틸리티",
+    "Transportation": "운송", "Government": "정부", "Miscellaneous": "기타",
+}
+NO_SECTOR = "미분류"
+_SECT: dict = {}
+
+
+def _sector_key(sym) -> str:
+    return str(sym).strip().upper().replace("/", ".").replace("-", ".")
+
+
+def load_sectors(market: str, cache_dir) -> dict:
+    """트레이딩뷰 공개 스캐너의 전 종목 섹터·산업 분류. {종목: [섹터(한글), 산업(영문)]}.
+    하루 한 번 받아 캐시에 두고, 실패하면 30일 안의 지난 파일을 씁니다. 없으면 빈 dict."""
+    today = market_now(market).date()
+    hit = _SECT.get(market)
+    if hit and hit[0] == today:
+        return hit[1]
+    d = Path(cache_dir) / "sectors"
+    d.mkdir(parents=True, exist_ok=True)
+    fn = d / f"{market}_{today:%Y%m%d}.json"
+    out = None
+    if fn.exists():
+        try:
+            out = json.loads(fn.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            out = None
+    if out is None:
+        try:
+            import requests
+            ep = "america" if market == "us" else "korea"
+            body = {"filter": [{"left": "type", "operation": "in_range", "right": ["stock", "dr"]}],
+                    "columns": ["name", "sector", "industry", "exchange"], "range": [0, 30000]}
+            r = requests.post(f"https://scanner.tradingview.com/{ep}/scan", data=json.dumps(body), timeout=(8, 60),
+                              headers={"User-Agent": UA, "Content-Type": "text/plain;charset=UTF-8"})
+            r.raise_for_status()
+            rank = {"NASDAQ": 0, "NYSE": 0, "AMEX": 0, "NYSE ARCA": 1, "CBOE": 1, "KRX": 0}
+            best = {}
+            for row in r.json().get("data") or []:
+                x = row.get("d") or []
+                if len(x) < 4 or not x[0] or not x[1]:
+                    continue
+                k, pri = _sector_key(x[0]), rank.get(str(x[3]).upper(), 5)
+                if k not in best or pri < best[k][0]:
+                    best[k] = (pri, [SECTOR_KO.get(x[1], str(x[1])), str(x[2] or "")])
+            out = {k: v[1] for k, v in best.items()}
+            if len(out) < 500:
+                raise RuntimeError(f"섹터 {len(out)}개뿐")
+            _write_text_safe(fn, json.dumps(out, ensure_ascii=False))
+            for old in sorted(d.glob(f"{market}_*.json"))[:-3]:
+                old.unlink(missing_ok=True)
+        except Exception as e:  # noqa: BLE001
+            detail("섹터 분류 받기 실패(%s): %r", market, e, level=logging.WARNING)
+            olds = [f for f in sorted(d.glob(f"{market}_*.json"))
+                    if f.name[len(market) + 1:len(market) + 9] >= f"{today - dt.timedelta(days=30):%Y%m%d}"]
+            try:
+                out = json.loads(olds[-1].read_text(encoding="utf-8")) if olds else {}
+            except (OSError, ValueError):
+                out = {}
+    _SECT[market] = (today, out)
+    return out
+
+
+def sector_of(secmap: dict, sym) -> tuple:
+    v = secmap.get(_sector_key(sym)) if secmap else None
+    return (v[0], v[1]) if v else (NO_SECTOR, "")
+
+
+def sector_summary(secmap: dict, syms) -> dict | None:
+    """기준 집합(유동성 통과 전 종목)의 섹터별 종목 수. 후보 쏠림(우위) 계산의 분모."""
+    if not secmap:
+        return None
+    cnt = collections.Counter(sector_of(secmap, s)[0] for s in syms)
+    return {"base": dict(cnt.most_common()), "base_n": int(sum(cnt.values())), "src": "트레이딩뷰 섹터 분류"}
+
+
 def run_screen(uni: pd.DataFrame, panel: dict, idx: dict, fx: float, cfg,
                fund_fetcher=None, flow_fetcher=fetch_flows_kr) -> dict:
     market = cfg.market
@@ -2468,6 +2552,15 @@ def run_screen(uni: pd.DataFrame, panel: dict, idx: dict, fx: float, cfg,
         out_rows.append(make_plan_row(r, m, funds.get(sym, {}), flows.get(sym), st, st_label, cfg, equity, fx, today))
     table = pd.DataFrame(out_rows).sort_values("종합점수", ascending=False).reset_index(drop=True)
     table.insert(0, "순위", range(1, len(table) + 1))
+    try:
+        secmap = load_sectors(market, Path(getattr(cfg, "cache", "screener_cache")))
+    except Exception as e:  # noqa: BLE001
+        detail("섹터 분류 실패: %r", e)
+        secmap = {}
+    sec = [sector_of(secmap, x) for x in table["종목"]]
+    table["섹터"] = [x[0] for x in sec]
+    table["산업"] = [x[1] for x in sec]
+    base_out["sectors"] = sector_summary(secmap, [meta.at[y, "sym"] if y in meta.index else y for y in last.index[liquid.fillna(False).astype(bool)]])
     allocate_portfolio(table, exposure_cap, cfg)
     return {"table": table, "funds": funds, **base_out}
 
@@ -2557,6 +2650,8 @@ def write_outputs(result: dict, cfg, out_dir: Path) -> dict:
         return saved
     csv_text = table[[c for c in table.columns if not str(c).startswith("_")]].to_csv(index=False)
     saved["csv"] = _write_text_safe(out_dir / f"{stamp}_후보.csv", csv_text, encoding="utf-8-sig")
+    if result.get("sectors"):
+        saved["sectors"] = _write_text_safe(out_dir / f"{stamp}_섹터.json", json.dumps(result["sectors"], ensure_ascii=False))
     act = table[table["상태"].isin(["매수 범위", "피벗 임박"]) & (table["등급"] != "D")]
     cols = ["순위", "종목", "종목명", "등급", "종합점수", "RS등급", "수축(%)", "피벗", "피벗대비%", "상태",
             "손절가", "손절폭%", "위험%", "총수량", "비중%", "포트폴리오"]

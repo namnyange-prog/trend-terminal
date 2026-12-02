@@ -57,7 +57,7 @@ except ImportError as _e:   # 실행 파일(run_windows.bat)이 종료 코드 3�
           "이 폴더에서 아래 명령을 실행한 뒤 다시 시작하세요:\n  python -m pip install -r requirements.txt")
     sys.exit(3)
 
-VERSION = "4.8"
+VERSION = "4.9"
 STATIC = APP_DIR / "static"
 DATA = APP_DIR / "trend_data"
 OUT = DATA / "output"
@@ -390,7 +390,12 @@ class App:
                     t = pd.read_csv(f, dtype={"종목": str})
                     d = f.name.split("_")[0]
                     rep = OUT / f"{d}_{m}_시장상태.txt"
-                    self.scan[m].update(table=t, date=f"{d[:4]}-{d[4:6]}-{d[6:]}", source="저장된 결과",
+                    sec = OUT / f"{d}_{m}_섹터.json"
+                    try:
+                        sec = json.loads(sec.read_text(encoding="utf-8")) if sec.exists() else None
+                    except (OSError, ValueError):
+                        sec = None
+                    self.scan[m].update(table=t, date=f"{d[:4]}-{d[4:6]}-{d[6:]}", source="저장된 결과", sectors=sec,
                                         report=rep.read_text(encoding="utf-8") if rep.exists() else "")
                     break
                 except Exception as e:  # noqa: BLE001
@@ -591,6 +596,10 @@ class App:
             ts.derive_quality(r, cfg)
             r["tt_count"] = sum(int(r[k]) for k in fr["cond"]) + int(r["rs_ok"])
             plan = ts.make_plan_row(r, meta, f, None, st, st_label, cfg, equity, fx, c.index[-1].date())
+            try:
+                plan["섹터"], plan["산업"] = ts.sector_of(ts.load_sectors(market, CACHE), meta.get("sym", ""))
+            except Exception as e:  # noqa: BLE001
+                ts.detail("섹터 조회 실패: %r", e)
         else:
             r["rs_ok"] = False
             r["tt_count"] = sum(int(r[k]) for k in fr["cond"])
@@ -849,6 +858,7 @@ class App:
         return {"rows": rows, "date": S["date"], "source": S["source"], "report": S["report"],
                 "breadth": res["breadth"] if res else None,
                 "exposure_cap": res["exposure_cap"] if res else None,
+                "sectors": (res.get("sectors") if res else None) or S.get("sectors"),
                 "states": [{"label": v.get("label"), "state": v.get("state"), "dd": v.get("dd"), "ftd": v.get("ftd")}
                            for v in states.values()] if states else []}
 
@@ -1203,6 +1213,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(APP.results(mk))
             if path == "/api/search":
                 return self._json(APP.search(mk, q.get("q", "")))
+            if path == "/api/market":
+                import quotes
+                return self._json({"quotes": quotes.market_board()})
             if path == "/api/quotes":
                 import quotes
                 syms = [x for x in (q.get("syms") or "").split(",") if x][:120]

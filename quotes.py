@@ -125,3 +125,40 @@ def get_quotes(market: str, syms: list, tv: dict | None = None) -> dict:
             _CACHE[(market, s)] = (now, v)
             out[s] = v
     return out
+
+
+# ── 홈 화면 시세판: 환율·주요 지수·비트코인 ──
+BOARD = [  # (키, 트레이딩뷰 심볼, 야후 심볼(대체 경로))
+    ("usdkrw", "FX_IDC:USDKRW", "KRW=X"),
+    ("kospi", "KRX:KOSPI", "^KS11"),
+    ("kosdaq", "KRX:KOSDAQ", "^KQ11"),
+    ("spx", "SP:SPX", "^GSPC"),
+    ("ixic", "NASDAQ:IXIC", "^IXIC"),
+    ("btc", "BITSTAMP:BTCUSD", "BTC-USD"),
+    ("btckrw", "UPBIT:BTCKRW", "BTC-KRW"),
+]
+_BOARD: dict = {}
+
+
+def market_board() -> dict:
+    """{키: {price, chg, delay, src}}. 트레이딩뷰(지수 일부 10~15분 지연)를 먼저, 빠진 것은 야후로. 10초 캐시."""
+    now = time.time()
+    if _BOARD.get("t", 0) > now - 10:
+        return _BOARD["v"]
+    out = {}
+    try:
+        out = tv_scan({k: tv for k, tv, _ in BOARD})
+    except Exception:  # noqa: BLE001
+        out = {}
+    miss = [(k, y) for k, _, y in BOARD if k not in out]
+    if miss:
+        try:
+            got = yahoo_us([y for _, y in miss])
+            for k, y in miss:
+                if y in got:
+                    out[k] = got[y]
+        except Exception:  # noqa: BLE001
+            pass
+    if out:
+        _BOARD.update(t=now, v=out)
+    return out
