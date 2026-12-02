@@ -496,8 +496,10 @@ class App:
         df = None
         if market in USD_MARKETS and panel is not None and meta["yf"] in panel["Close"].columns:
             df = pd.DataFrame({f: panel[f][meta["yf"]] for f in ts.FIELDS if meta["yf"] in panel[f].columns})
+            # 스캔(compute_cross_section)과 똑같이: 빠진 날 종가는 3일까지 앞 값으로 채움 → 같은 봉으로 피벗·손절 계산
+            df["Close"] = df["Close"].astype(float).ffill(limit=3)
             df = df.dropna(subset=["Close"])
-            if len(df) < 260:
+            if len(df) < 60:            # 상장 1년 남짓 종목도 스캔과 같은 시세를 쓰도록(예전 260)
                 df = None
         if df is None:
             start = (today - dt.timedelta(days=760)).isoformat()
