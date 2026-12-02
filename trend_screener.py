@@ -2059,6 +2059,41 @@ def grade_from(prereq: bool, q: list) -> str:
     return {4: "A", 3: "B", 2: "C"}.get(k, "D")
 
 
+def stage12(c: pd.Series, year: int = 252, max_days: int = 84, base_len: int = 105) -> dict:
+    """1단계(바닥 다지기) → 2단계(상승) 전환 판정. 차트·스캔이 같은 함수를 씁니다.
+    · 200일선이 '1개월 전보다 높음'(트렌드 템플릿 3번)으로 바뀐 지 max_days봉(약 4개월) 이내
+    · 그 직전 base_len봉(약 5개월) 동안 200일선이 평평(최고÷최저 1.10 이하) = 1단계 바닥
+    · 같은 기간 종가가 200일선 아래에 머문 날이 20% 이상(선 주변을 오르내린 바닥)
+    급락 뒤 V자 반등은 200일선이 크게 꺾여 있어 '평평' 조건에서 빠집니다
+    반환: st12(전환 여부), st12_days(200일선 상승 전환 후 봉 수, 모르면 None)"""
+    out = {"st12": False, "st12_days": None}
+    s = c.dropna().astype(float)
+    m1 = round(year / 12)
+    if len(s) < 200 + m1 + 2:
+        return out
+    n = len(s)
+    ma = s.rolling(200, min_periods=200).mean()
+    prev = ma.shift(m1 + 1)
+    ok = prev.notna().values
+    up = (ma > prev).values & ok
+    if not up[-1]:
+        return out
+    down = np.flatnonzero(ok & ~up)
+    if not len(down):
+        return out
+    turn = int(down[-1]) + 1
+    days = n - turn
+    out["st12_days"] = days
+    a = turn - base_len
+    if days > max_days or a < 0:
+        return out
+    w, cw = ma.values[a:turn], s.values[a:turn]
+    if np.isnan(w).any() or np.isnan(cw).any() or w.min() <= 0 or cw.min() <= 0:
+        return out
+    out["st12"] = bool(w.max() / w.min() <= 1.10 and (cw < w).mean() >= 0.20)
+    return out
+
+
 # ─────────────────────────────── 종목 단위 계산 (스크리너·앱 공용) ───────────────────────────────
 def stock_market_state(market: str, mkt: str, states: dict, cfg) -> tuple:
     """종목에 적용할 시장 상태와 표시 이름. 미국은 나스닥·S&P 중 나쁜 쪽, 한국은 소속 지수."""
@@ -2126,6 +2161,7 @@ def symbol_metrics(c: pd.Series, h: pd.Series, l: pd.Series, v: pd.Series, bench
                ud=upv / dnv if dnv > 0 else np.nan,
                vol_today=vv[-1] / avg50p if avg50p > 0 else np.nan,
                rs_line_hi=False, rs_line_near=False, rs_line_above_ma=False, rs_score=np.nan)
+    out.update(stage12(c, year_bars(getattr(cfg, "market", "us"))))
     if bench is not None:
         b = bench.reindex(c.index).ffill()
         rl = (c / b).dropna()
@@ -2237,6 +2273,9 @@ def make_plan_row(r: dict, m, f: dict, fl, st: str, st_label: str, cfg, equity: 
             notes.append("거래량 없는 돌파: 다음 날 확인")
     if r["rs_line_hi"]:
         notes.append("RS선 52주 신고가")
+    st12 = bool(r.get("st12")) and bool(r["price_ok"])
+    if st12:
+        notes.append(f"1단계 바닥에서 2단계로 전환 초기(200일선 상승 전환 {r.get('st12_days')}일째)")
     if r["base_len"] < 15:
         notes.append("베이스가 3주 미만으로 짧음")
     ne = f.get("next_earn") if f else None
@@ -2265,6 +2304,8 @@ def make_plan_row(r: dict, m, f: dict, fl, st: str, st_label: str, cfg, equity: 
         "52주고가대비%": round((r["close"] / r["hi52"] - 1) * 100, 1) if r.get("hi52") else None,
         "1개월%": round(r["ret1m"] * 100, 1) if np.isfinite(r["ret1m"]) else None,
         "템플릿충족": f"{int(r['tt_count'])}/8",
+        "스테이지": "1→2 전환" if st12 else ("2단계" if r["price_ok"] else ""),
+        "200일선상승일": r.get("st12_days"),
         "수축(%)": " > ".join((f"{x * 100:.0f}" if x >= 0.01 else f"{x * 100:.1f}") for x in vcp_sequence(r["contractions"])),
         "VCP형태": "O" if r["q2"] else "X",
         "베이스(일)": int(r["base_len"]),

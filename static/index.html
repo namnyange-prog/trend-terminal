@@ -113,6 +113,7 @@ aside{background:var(--bg);overflow:hidden;display:flex;flex-direction:column;mi
 .st{padding:1px 6px;border-radius:3px;font-size:11px;font-weight:600;white-space:nowrap}
 .st-buy{background:var(--upS);color:var(--up)}
 .st-near{background:var(--warnS);color:var(--warn)}
+.st-s12{background:var(--mintS);color:var(--mint)}
 .st-wait{background:rgba(255,255,255,.06);color:var(--muted)}
 .st-ext{background:var(--downS);color:var(--down)}
 .emptylist{padding:28px 18px;color:var(--muted);line-height:1.7;text-align:center}
@@ -391,6 +392,7 @@ pre.logview{grid-column:1/-1;margin:0;max-height:260px;overflow:auto;background:
       <button data-f="buy">매수 가능</button>
       <button data-f="near">피벗 근처</button>
       <button data-f="ab">A·B 등급</button>
+      <button data-f="s12" title="1단계 바닥에서 2단계로 막 넘어오면서 피벗 근처(매수 범위·피벗 임박)인 종목">1→2 전환</button>
     </div>
     <div class="sortrow" id="sortRow"><span id="listInfo">—</span>
       <button class="btn sm" id="alertCopy" title="지금 보이는 목록의 피벗·돌파 거래량·손절가를 복사(증권사 가격 알림 설정용)">알림 복사</button>
@@ -964,6 +966,7 @@ function filteredRows() {
   if (S.filter === "buy") r = r.filter((x) => (x["상태"] === "매수 범위" || x["상태"] === "피벗 임박") && x["등급"] !== "D" && (x["총수량"] || 0) > 0);
   if (S.filter === "near") r = r.filter((x) => x["상태"] === "매수 범위" || x["상태"] === "피벗 임박");
   if (S.filter === "ab") r = r.filter((x) => x["등급"] === "A" || x["등급"] === "B");
+  if (S.filter === "s12") r = r.filter((x) => x["스테이지"] === "1→2 전환" && (x["상태"] === "매수 범위" || x["상태"] === "피벗 임박"));
   const by = {score: (a, b) => (b["종합점수"] || 0) - (a["종합점수"] || 0), rs: (a, b) => (b["RS등급"] || 0) - (a["RS등급"] || 0),
     dist: (a, b) => Math.abs(a["피벗대비%"] ?? 99) - Math.abs(b["피벗대비%"] ?? 99), grade: (a, b) => (gradeRank[a["등급"]] ?? 9) - (gradeRank[b["등급"]] ?? 9) || (b["종합점수"] || 0) - (a["종합점수"] || 0)};
   return r.sort(by[S.sort] || by.score);
@@ -1084,12 +1087,16 @@ function renderList() {
       held.forEach((x) => { const k = holdReason(x); cnt[k] = (cnt[k] || 0) + 1; });
       html = `<div class="emptylist">지금 매수 수량이 나오는 종목이 없습니다.<br>피벗 근처·매수 범위 ${held.length}개는 아래 이유로 보류됐습니다:<br><b class="mint">${Object.entries(cnt).map(([k, v]) => `${esc(k)} ${v}개`).join(" · ") || "—"}</b><br><span style="font-size:12px">시장이 '조정'이면 규칙상 신규 매수 금지입니다. '피벗 근처' 필터에서 관심목록으로 보세요.</span></div>`;
     }
+    else if (!rows.length && S.filter === "s12") {
+      const n12 = S.rows.filter((x) => x["스테이지"] === "1→2 전환").length;
+      html = `<div class="emptylist">1→2 전환 중이면서 피벗 근처인 종목이 지금은 없습니다.${n12 ? `<br>전환 초기 종목 ${n12}개는 아직 피벗에서 멀거나 이미 지나갔습니다. '전체'에서 <b class="mint">1→2</b> 표시로 찾을 수 있습니다.` : ""}</div>`;
+    }
     else if (!rows.length) html = `<div class="emptylist">이 조건에 맞는 종목이 없습니다.</div>`;
     for (const x of rows) {
       const sym = String(x["종목"]);
       html += `<div class="row${S.sel === sym ? " sel" : ""}" data-sym="${esc(sym)}">
         <div class="r1"><span class="grade ${gradeClass(x["등급"])}">${esc(x["등급"])}</span><span class="sym">${esc(isUS() ? sym : x["종목명"])}</span><span class="nm">${esc(isUS() ? shortName(x["종목명"]) : sym)}</span><span class="lp num"></span></div>
-        <div class="r2"><span class="st ${stClass(x["상태"])}">${esc(x["상태"])}</span><span class="num pv">피벗 ${fmtPct(x["피벗대비%"])}</span><span class="num">RS ${x["RS등급"] ?? "—"}</span>${x["실적등급"] && x["실적등급"] !== "-" ? `<span class="eg">실적<b class="lt-${esc(x["실적등급"])}">${esc(x["실적등급"])}</b></span>` : ""}${holdReason(x) ? `<span class="st st-wait" title="피벗 근처지만 지금은 매수 수량 0">보류·${esc(holdReason(x))}</span>` : ""}<span class="sc num">${x["종합점수"] != null ? Number(x["종합점수"]).toFixed(0) : "—"}</span></div></div>`;
+        <div class="r2"><span class="st ${stClass(x["상태"])}">${esc(x["상태"])}</span><span class="num pv">피벗 ${fmtPct(x["피벗대비%"])}</span><span class="num">RS ${x["RS등급"] ?? "—"}</span>${x["스테이지"] === "1→2 전환" ? `<span class="st st-s12" title="1단계 바닥에서 2단계로 전환 초기(200일선 상승 전환 ${x["200일선상승일"] ?? "—"}일째)">1→2</span>` : ""}${x["실적등급"] && x["실적등급"] !== "-" ? `<span class="eg">실적<b class="lt-${esc(x["실적등급"])}">${esc(x["실적등급"])}</b></span>` : ""}${holdReason(x) ? `<span class="st st-wait" title="피벗 근처지만 지금은 매수 수량 0">보류·${esc(holdReason(x))}</span>` : ""}<span class="sc num">${x["종합점수"] != null ? Number(x["종합점수"]).toFixed(0) : "—"}</span></div></div>`;
     }
   } else if (S.tab === "pos") {
     const P = S.positions;
@@ -1263,6 +1270,7 @@ function renderPanel(d) {
         <span class="k">거래량 10일÷50일</span><span class="v">${p["거래량10/50"] ?? "—"} ${p["거래량수축"] === "O" ? '<span class="up">수축</span>' : ""}</span>
         <span class="k">최저 거래량÷50일</span><span class="v">${p["최저거래량/50"] ?? "—"}</span>
         <span class="k">상승/하락 거래량비</span><span class="v ${(p["U/D거래량비"] || 0) >= 1 ? "up" : "down"}">${p["U/D거래량비"] ?? "—"}</span>
+        <span class="k">스테이지</span><span class="v">${p["스테이지"] === "1→2 전환" ? `<span class="mint">1→2 전환 초기</span>` : esc(p["스테이지"] || "2단계 아님")}${p["200일선상승일"] != null ? ` · 200일선 상승 ${p["200일선상승일"]}일째` : ""}</span>
         <span class="k">RS선</span><span class="v">${d.rs.line_hi ? '<span class="mint">52주 신고가</span>' : d.rs.line_near ? "고점 근접" : "—"}</span>
         ${p["오늘돌파"] ? `<span class="k">오늘</span><span class="v up">${esc(p["오늘돌파"])}</span>` : ""}
       </div></div>`;
