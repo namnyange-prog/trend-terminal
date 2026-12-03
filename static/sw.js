@@ -1,6 +1,6 @@
 /* 추세추종 터미널 서비스 워커 — 앱 설치(웹앱)와 PC가 꺼졌을 때 마지막 화면 보기.
    화면 파일·데이터 모두 '네트워크 먼저': PC가 켜져 있으면 항상 최신, 연결이 안 될 때만 저장본을 씁니다. */
-const VERSION = "4.0.0";
+const VERSION = "5.0.0";
 const SHELL = "tt-shell-" + VERSION;
 const DATA = "tt-data-v1";
 const SHELL_FILES = ["/", "/manifest.webmanifest", "/static/lightweight-charts.standalone.production.js?v=4.0",
@@ -78,4 +78,19 @@ self.addEventListener("fetch", (e) => {
     return;
   }
   e.respondWith(shellFirst(req));
+});
+
+// 피벗 돌파·손절 알림을 누르면 열린 화면으로 돌아가 그 종목을 엽니다(없으면 새로 엶).
+self.addEventListener("notificationclick", (e) => {
+  e.notification.close();
+  const d = e.notification.data || {};
+  const url = new URL("./", self.registration.scope);
+  if (d.m) url.searchParams.set("m", d.m);
+  if (d.sym) url.searchParams.set("s", d.sym);
+  e.waitUntil(self.clients.matchAll({type: "window", includeUncontrolled: true}).then((cs) => {
+    for (const c of cs) {
+      if ("focus" in c) { c.postMessage({open: d.sym, m: d.m}); return c.focus(); }
+    }
+    return self.clients.openWindow ? self.clients.openWindow(url.href) : null;
+  }));
 });

@@ -239,7 +239,7 @@ def make_shell(state: dict) -> None:
     sw = sw.replace('if (url.pathname.startsWith("/api/")) {\n    if (CACHE_API.test(url.pathname)) e.respondWith(apiFirst(req));\n    return;\n  }',
                     'if (CACHE_API.test(url.pathname)) { e.respondWith(apiFirst(req)); return; }')
     sw = sw.replace('const home = await caches.match("/");', 'const home = await caches.match(new URL("./", self.registration.scope).href);')
-    sw = sw.replace('const VERSION = "4.0.0";', f'const VERSION = "4.0.0-{state.get("built", "").replace(" ", "T")}";')
+    sw = sw.replace('const VERSION = "5.0.0";', f'const VERSION = "5.0.0-{state.get("built", "").replace(" ", "T")}";')
     for need in ('"./", "manifest.webmanifest"', "CACHE_API = /\\/data\\/", "registration.scope", "caches.match(req);"):
         assert need in sw, f"sw.js 변환 실패: {need}"
     (SITE / "sw.js").write_text(sw, encoding="utf-8")
