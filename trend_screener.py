@@ -1299,6 +1299,71 @@ def load_prices(uni: pd.DataFrame, cfg, cache_dir: Path) -> dict:
     return panel
 
 
+def _fill_partial_days(panel: dict, syms: list, market: str, quiet: bool = False) -> tuple:
+    """최근 거래일 시세가 일부 종목만 온 경우(예: 야후가 12-03 봉을 5,513개 중 477개 종목에만 준 일) 빠진 종목만 다시 받아 그 날을 채웁니다.
+    돌려주는 값: (시세 묶음, 끝내 덜 채워졌는지)."""
+    C = panel.get("Close")
+    if C is None or C.empty or C.shape[1] < 20 or len(C) < 6:
+        return panel, False
+    cnt = C.notna().sum(axis=1)
+    ref = float(cnt.iloc[-26:-1].median())
+    lc = last_complete_day(market)
+    idx = pd.to_datetime(C.index).normalize()
+    days = [C.index[i] for i in range(len(C) - 5, len(C))
+            if (lc is None or idx[i].date() <= lc) and 0 < cnt.iloc[i] < 0.8 * ref]
+    if not days:
+        return panel, False
+    before = C.loc[C.index < days[0]].tail(3)
+    base = before.columns[before.notna().any()]
+    sub = C.loc[days, base]
+    miss = [str(c) for c in base if sub[c].isna().any()]
+    if not miss:
+        return panel, False
+    say = (lambda msg: detail("%s", msg.strip())) if quiet else log
+    names = ", ".join(f"{pd.Timestamp(d):%m-%d}" for d in days)
+    say(f"  · {names} 시세가 일부 종목({int(cnt[days[0]]):,}/{int(ref):,})에만 와서 나머지 {len(miss):,}개 종목을 다시 받습니다")
+    try:
+        st0 = (pd.Timestamp(days[0]) - pd.Timedelta(days=7)).date().isoformat()
+        more = yf_download(miss, st0, chunk=1) if quiet else yf_download_ex(miss, st0, label="빠진 날 다시 받기")[0]
+    except Exception as e:  # noqa: BLE001
+        detail("빠진 날 다시 받기 실패: %r", e, level=logging.WARNING)
+        more = {}
+    out = dict(panel)
+    for f in FIELDS:
+        a, b = panel.get(f), (more or {}).get(f)
+        if a is None or a.empty or b is None or b.empty:
+            continue
+        b = b.copy()
+        b.index = pd.to_datetime(b.index).normalize()
+        b = b.loc[~b.index.duplicated(keep="last")]
+        a = a.copy()
+        cols = [c for c in b.columns if c in a.columns]
+        for d in days:
+            dn = pd.Timestamp(d).normalize()
+            if dn in b.index and cols:
+                a.loc[d, cols] = a.loc[d, cols].where(a.loc[d, cols].notna(), b.loc[dn, cols])
+        out[f] = a
+    c2 = out["Close"].loc[days].notna().sum(axis=1)
+    bad = bool((c2 < 0.8 * ref).any())
+    say(f"    → {names} 시세 {', '.join(f'{int(x):,}' for x in c2)}개 종목" + (" (아직 덜 와서 30분 뒤 다시 시도)" if bad else ""))
+    return out, bad
+
+
+def _fill_recent(panel: dict, syms: list, market: str, cache_dir: Path, src: str = "auto", quiet: bool = False) -> tuple:
+    """최근 거래일 시세 보충: 한국은 공개 데이터셋에 통째로 빠진 날(지수엔 있음)을, 두 시장 모두 일부 종목만 온 날을 야후로 채움."""
+    bad = False
+    try:
+        if market == "kr" and src == "auto":
+            panel, b1 = _fill_recent_kr(panel, syms, cache_dir, quiet=quiet)
+            bad = bad or b1
+        if src in ("auto", "yahoo"):
+            panel, b2 = _fill_partial_days(panel, syms, market, quiet=quiet)
+            bad = bad or b2
+    except Exception as e:  # noqa: BLE001
+        detail("최근 시세 보충 실패: %r", e, level=logging.WARNING)
+    return panel, bad
+
+
 def _fill_recent_kr(panel: dict, syms: list, cache_dir: Path, quiet: bool = False) -> tuple:
     """공개 데이터셋(FinanceData)에 최근 거래일 종목 시세가 비어 있으면(지수에는 그 날이 있음) 그 날짜만 야후로 채웁니다.
     예) 2026-12-03 종목 파일이 장 시작 전 모양('-' 가격) 그대로 남아 분석 기준일이 하루 늦어졌던 일.
@@ -1358,7 +1423,7 @@ def _load_prices(uni: pd.DataFrame, cfg, cache_dir: Path) -> dict:
     src = getattr(cfg, "source", "auto")
     # 약 2년(≈520봉): 차트의 VIDYA(ATR 200·가변 평균)가 트레이딩뷰와 거의 같아지려면 이만큼 필요
     HIST_DAYS = 760
-    key = hashlib.md5((",".join(syms) + src + str(HIST_DAYS) + "fill1").encode()).hexdigest()[:8]
+    key = hashlib.md5((",".join(syms) + src + str(HIST_DAYS) + "fill2").encode()).hexdigest()[:8]
     cache = cache_dir / f"{cfg.market}_{dt.date.today():%Y%m%d}_{key}.pkl"
     start = (dt.date.today() - dt.timedelta(days=HIST_DAYS)).isoformat()
     for old in cache_dir.glob(f"{cfg.market}_*_*.pkl"):          # 지난 날짜 캐시 정리
@@ -1367,27 +1432,33 @@ def _load_prices(uni: pd.DataFrame, cfg, cache_dir: Path) -> dict:
                 old.unlink()
             except OSError:
                 pass
-    panel, perm, from_yahoo, incomplete = None, set(), False, False
+    panel, perm, from_yahoo, incomplete, retry_fill = None, set(), False, False, False
     if cache.exists() and not cfg.refresh:
         try:
             obj = pd.read_pickle(cache)
-            stale_gap = isinstance(obj, dict) and obj.get("incomplete") and time.time() - float(obj.get("saved", 0)) > 3600
-            if isinstance(obj, dict) and "panel" in obj and obj.get("stamp") == cache_stamp(cfg.market) and not stale_gap:
+            if isinstance(obj, dict) and "panel" in obj and obj.get("stamp") == cache_stamp(cfg.market):
                 panel, perm, from_yahoo = obj["panel"], set(obj.get("perm", ())), bool(obj.get("yahoo"))
+                incomplete = bool(obj.get("incomplete"))
+                retry_fill = incomplete and time.time() - float(obj.get("saved", 0)) > 1800   # 30분 지나면 빠진 날 다시 시도
                 log(f"  · 오늘 받은 가격 캐시 사용({len(_got(panel)):,}개 종목)")
             else:
-                log("  · 캐시를 받은 뒤 장이 마감돼서(또는 최근 거래일 시세가 비어 있었거나 형식이 옛것이라) 시세를 새로 받습니다")
+                log("  · 캐시를 받은 뒤 장이 마감돼서(또는 형식이 옛것이라) 시세를 새로 받습니다")
         except Exception as e:  # noqa: BLE001
             detail("가격 캐시 읽기 실패, 새로 받음: %r", e, level=logging.WARNING)
             panel = None
     if panel is not None:
         have = _got(panel)
         miss = [s for s in syms if s not in have and s.upper() not in perm]
+        dirty = False
         if from_yahoo and src in ("auto", "yahoo") and len(miss) > max(20, 0.01 * len(syms)):
             log(f"  · 지난번에 받지 못한 {len(miss):,}개 종목을 이어서 받습니다")
             more, p2 = yf_download_ex(miss, start, label="가격(이어 받기)")
-            panel, perm = _merge_panels(panel, more), perm | p2
-            _save_price_cache(cache, panel, perm, True)
+            panel, perm, dirty = _merge_panels(panel, more), perm | p2, True
+        if retry_fill:
+            panel, incomplete = _fill_recent(panel, syms, cfg.market, cache_dir, src)
+            dirty = True
+        if dirty:
+            _save_price_cache(cache, panel, perm, from_yahoo, incomplete)
         return panel
     panel = _empty_panel()
     if cfg.market == "kr":
@@ -1399,8 +1470,7 @@ def _load_prices(uni: pd.DataFrame, cfg, cache_dir: Path) -> dict:
             except Exception as e:  # noqa: BLE001
                 detail("한국거래소 공개 데이터 실패: %r", e, level=logging.WARNING)
                 log(f"  ! 한국거래소 공개 데이터 실패: {_short_err(e)}")
-            if len(_got(panel)) >= 0.5 * len(syms) and src == "auto":
-                panel, incomplete = _fill_recent_kr(panel, syms, cache_dir)
+
         if src in ("auto", "yahoo") and len(_got(panel)) < 0.5 * len(syms):
             have = _got(panel)
             missing = [s for s in syms if s not in have]
@@ -1431,6 +1501,7 @@ def _load_prices(uni: pd.DataFrame, cfg, cache_dir: Path) -> dict:
     got = _got(panel)
     if not got:
         raise RuntimeError("가격 데이터를 하나도 받지 못했습니다. 인터넷 연결을 확인하고 잠시 후 다시 실행하세요.")
+    panel, incomplete = _fill_recent(panel, syms, cfg.market, cache_dir, src)
     _save_price_cache(cache, panel, perm, from_yahoo, incomplete)
     return panel
 
