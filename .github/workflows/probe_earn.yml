@@ -1,0 +1,39 @@
+name: probe-earn
+on: push
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - run: |
+          python - <<'PY'
+          import requests, json, datetime as dt, collections
+          for m in ("us", "kr"):
+              try:
+                  d = requests.get(f"https://namnyange-prog.github.io/trend-terminal/data/{m}/results.json", timeout=30).json()
+                  rows = d["rows"]; ne = [r.get("다음실적발표") for r in rows]
+                  print(m, "rows", len(rows), "with next_earn", sum(1 for x in ne if x), "sample", [x for x in ne if x][:5])
+              except Exception as e:
+                  print(m, "results err", e)
+          H = {"Content-Type": "text/plain;charset=UTF-8"}
+          cols = ["name", "earnings_release_next_date", "earnings_release_date", "earnings_release_next_trading_date_fq", "earnings_release_trading_date_fq"]
+          for ep, names in (("america", ["NVDA", "AAPL", "MSFT", "OKTA", "CRWD", "COST"]), ("korea", ["005930", "000660", "035420"])):
+              body = {"filter": [{"left": "type", "operation": "in_range", "right": ["stock", "dr"]}], "columns": cols, "range": [0, 30000]}
+              r = requests.post(f"https://scanner.tradingview.com/{ep}/scan", data=json.dumps(body), headers=H, timeout=60)
+              print(ep, r.status_code, r.text[:300] if r.status_code != 200 else "")
+              if r.status_code != 200: continue
+              data = r.json()["data"]
+              now = dt.datetime.utcnow().timestamp()
+              for i, c in enumerate(cols[1:], 1):
+                  v = [x["d"][i] for x in data if x["d"][i]]
+                  fut = [t for t in v if isinstance(t, (int, float)) and t > now]
+                  print(ep, c, "nonnull", len(v), "future", len(fut), "of", len(data))
+              for x in data:
+                  if x["d"][0] in names:
+                      print(ep, x["s"], [(c, dt.datetime.utcfromtimestamp(t).strftime("%Y-%m-%d %H:%M") if isinstance(t, (int, float)) else t) for c, t in zip(cols[1:], x["d"][1:])])
+              hist = collections.Counter(dt.datetime.utcfromtimestamp(x["d"][1]).strftime("%Y-%m") for x in data if isinstance(x["d"][1], (int, float)))
+              print(ep, "next by month", sorted(hist.items())[-8:])
+          PY
