@@ -1283,7 +1283,18 @@ def _load_symbol_history(market: str, yf_sym: str, start: str, cache_dir: Path, 
 
 
 def load_prices(uni: pd.DataFrame, cfg, cache_dir: Path) -> dict:
-    panel = clean_panel(_load_prices(uni, cfg, cache_dir), cfg.market)
+    raw = _load_prices(uni, cfg, cache_dir)
+    panel = clean_panel(raw, cfg.market)
+    try:        # 최근 날짜가 빠졌으면 왜 빠졌는지(시세가 있는 종목 수) 남김
+        rc, pc = raw.get("Close"), panel.get("Close")
+        if rc is not None and not rc.empty:
+            gone = [d for d in rc.index[-4:] if d not in pc.index]
+            if gone:
+                cnt = rc.notna().sum(axis=1)
+                log("  · 분석에서 뺀 최근 날짜: " + ", ".join(f"{pd.Timestamp(d):%m-%d}(시세 {int(cnt[d]):,}개 종목)" for d in gone)
+                    + f" · 마지막 완성 거래일 {last_complete_day(cfg.market)}")
+    except Exception as e:  # noqa: BLE001
+        detail("최근 날짜 점검 실패: %r", e)
     _log_coverage(panel, uni["yf"].astype(str).tolist())
     return panel
 
