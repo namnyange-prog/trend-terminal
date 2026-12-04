@@ -57,7 +57,7 @@ except ImportError as _e:   # 실행 파일(run_windows.bat)이 종료 코드 3�
           "이 폴더에서 아래 명령을 실행한 뒤 다시 시작하세요:\n  python -m pip install -r requirements.txt")
     sys.exit(3)
 
-VERSION = "5.0"
+VERSION = "5.0.1"
 STATIC = APP_DIR / "static"
 DATA = APP_DIR / "trend_data"
 OUT = DATA / "output"
@@ -589,6 +589,12 @@ class App:
                 ts.detail("차트용 실적 조회 실패: %r", e)
             hit = self.fund_cache.get((market, meta["yf"]))
         f = (hit or (None, {}))[1]
+        try:
+            secmap = ts.load_sectors(market, CACHE)
+        except Exception as e:  # noqa: BLE001
+            ts.detail("섹터 조회 실패: %r", e)
+            secmap = {}
+        f = ts.with_next_earn(f, secmap, meta.get("sym", ""), market)
         sm = ts.symbol_metrics(c, h, lo, v, bench, cfg)
         plan = None
         if sm is not None:
@@ -596,10 +602,7 @@ class App:
             ts.derive_quality(r, cfg)
             r["tt_count"] = sum(int(r[k]) for k in fr["cond"]) + int(r["rs_ok"])
             plan = ts.make_plan_row(r, meta, f, None, st, st_label, cfg, equity, fx, c.index[-1].date())
-            try:
-                plan["섹터"], plan["산업"] = ts.sector_of(ts.load_sectors(market, CACHE), meta.get("sym", ""))
-            except Exception as e:  # noqa: BLE001
-                ts.detail("섹터 조회 실패: %r", e)
+            plan["섹터"], plan["산업"] = ts.sector_of(secmap, meta.get("sym", ""))
         else:
             r["rs_ok"] = False
             r["tt_count"] = sum(int(r[k]) for k in fr["cond"])

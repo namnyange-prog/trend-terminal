@@ -502,7 +502,8 @@ select option{background:#0f2127}
 .cal-list .h{font-size:12px;color:var(--muted);font-weight:600;padding:2px 2px 4px}
 .cl{display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:11px;cursor:pointer;font-size:12.5px;min-width:0}
 .cl:hover{background:rgba(151,252,228,.05)}
-.cl .d{color:var(--muted);width:52px;flex:none;font-variant-numeric:tabular-nums}
+.cl .d{color:var(--muted);width:84px;flex:none;font-variant-numeric:tabular-nums;white-space:nowrap}
+.cl .d small{color:var(--dim);font-size:11px;margin-left:3px}
 .cl b{color:var(--white);white-space:nowrap}
 .cl .nm{color:var(--muted);flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0}
 .cl .hold{font-size:10.5px;color:var(--warn);border:1px solid rgba(242,196,109,.35);border-radius:6px;padding:0 5px;flex:none}
@@ -2253,7 +2254,8 @@ function calRender() {
   (S.rows || []).forEach((x) => { const d = String(x["다음실적발표"] || "").slice(0, 10); if (/^\d{4}-\d\d-\d\d$/.test(d)) (by[d] = by[d] || []).push(x); });
   const total = Object.values(by).reduce((a, b) => a + b.length, 0);
   $("#calMon").textContent = `${CAL.y}.${String(CAL.mo + 1).padStart(2, "0")}`;
-  $("#calSub").textContent = `${MK_NAME[S.market]} 후보 ${total}개`;
+  const inMon = Object.keys(by).filter((d) => d.slice(0, 7) === `${CAL.y}-${String(CAL.mo + 1).padStart(2, "0")}`).reduce((a, d) => a + by[d].length, 0);
+  $("#calSub").textContent = `${MK_NAME[S.market]} 후보 ${total}개 중 이달 ${inMon}개`;
   const off = (new Date(Date.UTC(CAL.y, CAL.mo, 1)).getUTCDay() + 6) % 7;
   let h = ["월", "화", "수", "목", "금", "토", "일"].map((w) => `<div class="wd">${w}</div>`).join("");
   for (let i = 0; i < 42; i++) {
@@ -2266,11 +2268,11 @@ function calRender() {
   grid.innerHTML = h;
   let list, head;
   if (CAL.sel) { list = (by[CAL.sel] || []).map((x) => [CAL.sel, x]); head = `${CAL.sel.slice(5).replace("-", "/")} 발표`; }
-  else { const end = addDays(today, 14); list = Object.keys(by).filter((d) => d >= today && d <= end).sort().flatMap((d) => by[d].map((x) => [d, x])); head = "앞으로 2주"; }
+  else { list = Object.keys(by).filter((d) => d >= today).sort().flatMap((d) => by[d].map((x) => [d, x])); head = "다가오는 발표"; }
   list.sort((a, b) => a[0].localeCompare(b[0]) || (held.has(String(b[1]["종목"])) - held.has(String(a[1]["종목"]))) || (b[1]["종합점수"] || 0) - (a[1]["종합점수"] || 0));
   const more = list.length > 8 ? `<div class="td-empty">외 ${list.length - 8}개</div>` : "";
-  $("#calList").innerHTML = `<div class="h">${head}</div>` + (list.length ? list.slice(0, 8).map(([d, x]) => `<div class="cl" data-sym="${esc(x["종목"])}"><span class="d">${d.slice(5).replace("-", "/")}</span><span class="grade ${gradeClass(x["등급"])}">${esc(x["등급"])}</span><b>${esc(rowLabel(x))}</b><span class="nm">${esc(isUS() ? shortName(x["종목명"] || "") : x["종목"])}</span>${held.has(String(x["종목"])) ? `<span class="hold">보유</span>` : ""}</div>`).join("") + more
-    : `<div class="td-empty">${total ? "이 기간에 발표하는 후보가 없습니다" : S.market === "kr" ? "한국 종목은 발표 예정일 자료가 거의 없습니다(DART는 예정일을 주지 않음)" : "발표 예정일이 있는 후보가 없습니다"}</div>`);
+  $("#calList").innerHTML = `<div class="h">${head}</div>` + (list.length ? list.slice(0, 8).map(([d, x]) => `<div class="cl" data-sym="${esc(x["종목"])}"><span class="d">${d.slice(5).replace("-", "/")}${CAL.sel ? "" : `<small> D-${Math.round((new Date(d + "T00:00:00Z") - new Date(today + "T00:00:00Z")) / 864e5)}</small>`}</span><span class="grade ${gradeClass(x["등급"])}">${esc(x["등급"])}</span><b>${esc(rowLabel(x))}</b><span class="nm">${esc(isUS() ? shortName(x["종목명"] || "") : x["종목"])}</span>${held.has(String(x["종목"])) ? `<span class="hold">보유</span>` : ""}</div>`).join("") + more
+    : `<div class="td-empty">${CAL.sel ? "이날 발표하는 후보가 없습니다" : total ? "앞으로 발표 예정인 후보가 없습니다" : "발표 예정일이 있는 후보가 없습니다(다음 스캔부터 채워집니다)"}</div>`);
 }
 
 // ── 피벗 돌파·손절 알림(앱이 열려 있는 동안, 현재가 갱신 때 확인) ──

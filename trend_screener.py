@@ -2411,7 +2411,7 @@ def _sector_key(sym) -> str:
 
 
 def load_sectors(market: str, cache_dir) -> dict:
-    """트레이딩뷰 공개 스캐너의 전 종목 섹터·산업 분류. {종목: [섹터(한글), 산업(영문)]}.
+    """트레이딩뷰 공개 스캐너의 전 종목 섹터·산업 분류와 다음 실적 발표일. {종목: [섹터(한글), 산업(영문), 발표일 'YYYY-MM-DD' 또는 '']}.
     하루 한 번 받아 캐시에 두고, 실패하면 30일 안의 지난 파일을 씁니다. 없으면 빈 dict."""
     today = market_now(market).date()
     hit = _SECT.get(market)
@@ -2419,7 +2419,7 @@ def load_sectors(market: str, cache_dir) -> dict:
         return hit[1]
     d = Path(cache_dir) / "sectors"
     d.mkdir(parents=True, exist_ok=True)
-    fn = d / f"{market}_{today:%Y%m%d}.json"
+    fn = d / f"{market}_{today:%Y%m%d}_v2.json"     # v2: 다음 실적 발표일 포함
     out = None
     if fn.exists():
         try:
@@ -2431,7 +2431,7 @@ def load_sectors(market: str, cache_dir) -> dict:
             import requests
             ep = "america" if market == "us" else "korea"
             body = {"filter": [{"left": "type", "operation": "in_range", "right": ["stock", "dr"]}],
-                    "columns": ["name", "sector", "industry", "exchange"], "range": [0, 30000]}
+                    "columns": ["name", "sector", "industry", "exchange", "earnings_release_next_trading_date_fq"], "range": [0, 30000]}
             r = requests.post(f"https://scanner.tradingview.com/{ep}/scan", data=json.dumps(body), timeout=(8, 60),
                               headers={"User-Agent": UA, "Content-Type": "text/plain;charset=UTF-8"})
             r.raise_for_status()
@@ -2443,7 +2443,10 @@ def load_sectors(market: str, cache_dir) -> dict:
                     continue
                 k, pri = _sector_key(x[0]), rank.get(str(x[3]).upper(), 5)
                 if k not in best or pri < best[k][0]:
-                    best[k] = (pri, [SECTOR_KO.get(x[1], str(x[1])), str(x[2] or "")])
+                    ne = ""
+                    if len(x) > 4 and isinstance(x[4], (int, float)) and x[4] > 0:
+                        ne = dt.datetime.fromtimestamp(x[4], dt.timezone.utc).date().isoformat()
+                    best[k] = (pri, [SECTOR_KO.get(x[1], str(x[1])), str(x[2] or ""), ne])
             out = {k: v[1] for k, v in best.items()}
             if len(out) < 500:
                 raise RuntimeError(f"섹터 {len(out)}개뿐")
@@ -2460,6 +2463,26 @@ def load_sectors(market: str, cache_dir) -> dict:
                 out = {}
     _SECT[market] = (today, out)
     return out
+
+
+def next_earn_of(secmap: dict, sym, market: str):
+    """트레이딩뷰 기준 다음 실적 발표일(오늘 이후만). 없으면 None."""
+    v = secmap.get(_sector_key(sym)) if secmap else None
+    if not v or len(v) < 3 or not v[2]:
+        return None
+    try:
+        d = dt.date.fromisoformat(str(v[2])[:10])
+    except ValueError:
+        return None
+    return d if d >= market_now(market).date() else None
+
+
+def with_next_earn(f: dict, secmap: dict, sym, market: str) -> dict:
+    """실적 자료에 다음 발표일이 없으면 트레이딩뷰 발표일로 채운 새 dict(원본은 그대로)."""
+    if f and f.get("next_earn"):
+        return f
+    ne = next_earn_of(secmap, sym, market)
+    return {**(f or {}), "next_earn": ne, "next_earn_src": "트레이딩뷰"} if ne else (f or {})
 
 
 def sector_of(secmap: dict, sym) -> tuple:
@@ -2543,20 +2566,23 @@ def run_screen(uni: pd.DataFrame, panel: dict, idx: dict, fx: float, cfg,
             if fl:
                 flows[x["yf"]] = fl
 
+    try:
+        secmap = load_sectors(market, Path(getattr(cfg, "cache", "screener_cache")))
+    except Exception as e:  # noqa: BLE001
+        detail("섹터 분류 실패: %r", e)
+        secmap = {}
     today = breadth["date"]
     out_rows = []
     for r in rows:
         sym = r["yf"]
         m = meta.loc[sym] if sym in meta.index else pd.Series({"sym": sym, "name": sym, "mkt": "", "tv": sym, "yf": sym})
         st, st_label = stock_market_state(market, m.get("mkt", ""), states, cfg)
-        out_rows.append(make_plan_row(r, m, funds.get(sym, {}), flows.get(sym), st, st_label, cfg, equity, fx, today))
+        f = with_next_earn(funds.get(sym, {}), secmap, m.get("sym", sym), market)
+        out_rows.append(make_plan_row(r, m, f, flows.get(sym), st, st_label, cfg, equity, fx, today))
     table = pd.DataFrame(out_rows).sort_values("종합점수", ascending=False).reset_index(drop=True)
     table.insert(0, "순위", range(1, len(table) + 1))
-    try:
-        secmap = load_sectors(market, Path(getattr(cfg, "cache", "screener_cache")))
-    except Exception as e:  # noqa: BLE001
-        detail("섹터 분류 실패: %r", e)
-        secmap = {}
+    ne_n = int((table["다음실적발표"].astype(str).str.len() >= 10).sum()) if "다음실적발표" in table else 0
+    detail("다음 실적 발표일 확보: %d/%d개", ne_n, len(table))
     sec = [sector_of(secmap, x) for x in table["종목"]]
     table["섹터"] = [x[0] for x in sec]
     table["산업"] = [x[1] for x in sec]

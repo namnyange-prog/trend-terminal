@@ -181,7 +181,9 @@ def build(markets: list) -> int:
         ts.console(f"  {name}: 후보 {len(res['rows'])}개, 차트 {len(index)}개({nbytes / 1e6:.1f}MB), {res['coverage']}")
         sec = res.get("sectors") or {}
         nsec = sum(1 for r in res["rows"] if r.get("섹터") and r.get("섹터") != "미분류")
-        ts.console(f"  섹터: 후보 {nsec}/{len(res['rows'])}개 분류, 기준 종목 {sec.get('base_n', 0)}개" + ("" if sec else " (섹터 자료 없음)"))
+        nearn = sum(1 for r in res["rows"] if len(str(r.get("다음실적발표") or "")) >= 10)
+        ts.console(f"  섹터: 후보 {nsec}/{len(res['rows'])}개 분류, 기준 종목 {sec.get('base_n', 0)}개" + ("" if sec else " (섹터 자료 없음)")
+                   + f" · 다음 실적 발표일 {nearn}개")
         if fails:
             ts.console(f"  차트 실패 {len(fails)}개: {'; '.join(fails[:5])}")
         mism = consistency(res["rows"], SITE / "data" / m)
