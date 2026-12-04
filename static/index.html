@@ -143,7 +143,8 @@ aside{background:var(--bg);overflow:hidden;display:flex;flex-direction:column;mi
 #hName{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:260px}
 .tag{font-size:11px;padding:1px 6px;border:1px solid var(--line2);border-radius:3px;color:var(--muted);white-space:nowrap}
 #hPrice{font-size:16px;font-weight:700;color:var(--white)}
-.toolbar{display:flex;gap:8px;align-items:center;margin-left:auto}
+.toolbar{display:flex;gap:8px;align-items:center;margin-left:auto;flex-wrap:wrap;justify-content:flex-end;min-width:0;row-gap:6px}
+.toggles{flex-wrap:wrap}
 .toggles{display:flex;gap:2px;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:2px}
 .toggles button{padding:3px 8px;border-radius:4px;font-size:12px;color:var(--dim);font-weight:600;white-space:nowrap}
 .toggles button.on{color:var(--mint);background:var(--mintS)}
@@ -576,7 +577,9 @@ select option{background:#0f2127}
   #hPrice{font-size:17px;order:3}
   #hChg{order:4;font-size:13px}
   #mNext{order:5}
-  .toolbar{order:10;width:100%;margin:2px 0 0;overflow-x:auto;gap:6px;padding:0 4px 2px;scrollbar-width:none}
+  .toolbar{order:10;width:100%;margin:2px 0 0;overflow-x:auto;gap:6px;padding:0 18px 2px 4px;scrollbar-width:none;flex-wrap:nowrap;justify-content:flex-start;
+    -webkit-mask-image:linear-gradient(90deg,#000 86%,transparent);mask-image:linear-gradient(90deg,#000 86%,transparent)}
+  .toggles{flex-wrap:nowrap}
   .toolbar::-webkit-scrollbar{display:none}
   .seg.small button{padding:5px 10px;font-size:12.5px}
   .toggles button{padding:5px 9px;font-size:12.5px}
@@ -1696,7 +1699,7 @@ async function loadFund(sym, seq) {
     const pct = (x) => x == null ? "—" : x === "turn" ? "흑자 전환" : fmtPct(x * 100, 0);
     const cls = (x, th) => x == null ? "" : x === "turn" ? "up" : x >= th ? "up" : x < 0 ? "down" : "";
     let ne = "—", neCls = "";
-    if (f.next_earn) { const days = Math.round((new Date(f.next_earn) - new Date(S.chartData.last.date)) / 864e5); ne = `${f.next_earn} (D-${days})`; if (days >= 0 && days <= 10) neCls = "down"; }
+    if (f.next_earn) { const nd = String(f.next_earn).slice(0, 10), days = Math.round((new Date(nd + "T00:00:00Z") - new Date(todayKey() + "T00:00:00Z")) / 864e5); ne = `${nd} (${days > 0 ? "D-" + days : days === 0 ? "오늘" : "지남"})`; if (days >= 0 && days <= 10) neCls = "down"; }
     const flags = (f.flags || []).filter((x) => x.level === "severe" || x.dilute !== false);
     const fil = (f.filings || []).slice(0, 6);
     const filHtml = fil.length ? `<div class="muted" style="font-size:11.5px;margin-top:10px">최근 공시(45일)</div><div class="flist">${fil.map((x) => `<a href="${esc(x.url)}" target="_blank" rel="noopener"><span class="d">${esc(x.date)}</span><span>${esc(x.form)}${x.what ? " · " + esc(x.what) : ""}</span></a>`).join("")}</div>` : "";
@@ -2132,7 +2135,6 @@ function sessState(M) {
 const fmtDur = (m) => { m = Math.max(0, Math.round(m)); const h = Math.floor(m / 60), mm = m % 60; return h >= 24 ? `${Math.floor(h / 24)}일 ${h % 24}시간` : h ? `${h}시간 ${mm}분` : `${mm}분`; };
 const kstAt = (mins) => new Intl.DateTimeFormat("ko-KR", {timeZone: "Asia/Seoul", weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23"}).format(new Date(Date.now() + mins * 60000));
 function todayKey() { try { return new Intl.DateTimeFormat("sv-SE", {timeZone: "Asia/Seoul"}).format(new Date()); } catch (e) { return new Date().toISOString().slice(0, 10); } }
-function addDays(ds, n) { const d = new Date(ds + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
 function clockInit() {
   const svg = $("#clkSvg"); if (!svg || svg.dataset.ok) return;
   let h = "";

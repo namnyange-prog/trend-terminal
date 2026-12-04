@@ -1299,6 +1299,25 @@ def load_prices(uni: pd.DataFrame, cfg, cache_dir: Path) -> dict:
     return panel
 
 
+def _yahoo_has_days(syms: list, days: list) -> bool:
+    """야후가 그 날짜 시세를 실제로 주는지 몇 종목으로 먼저 확인(막혀 있거나 아직 없으면 수천 종목을 헛되이 받지 않게)."""
+    sample = list(dict.fromkeys(syms))[:8]
+    if not sample:
+        return False
+    try:
+        st0 = (pd.Timestamp(days[0]) - pd.Timedelta(days=7)).date().isoformat()
+        p, _ = yf_download_ex(sample, st0, chunk=8, max_rounds=1)
+        c = p.get("Close")
+        if c is None or c.empty:
+            return False
+        c = c.copy()
+        c.index = pd.to_datetime(c.index).normalize()
+        return bool(c.reindex([pd.Timestamp(d).normalize() for d in days]).notna().any(axis=1).all())
+    except Exception as e:  # noqa: BLE001
+        detail("야후 확인 실패: %r", e)
+        return False
+
+
 def _fill_partial_days(panel: dict, syms: list, market: str, quiet: bool = False) -> tuple:
     """최근 거래일 시세가 일부 종목만 온 경우(예: 야후가 12-03 봉을 5,513개 중 477개 종목에만 준 일) 빠진 종목만 다시 받아 그 날을 채웁니다.
     돌려주는 값: (시세 묶음, 끝내 덜 채워졌는지)."""
@@ -1321,6 +1340,9 @@ def _fill_partial_days(panel: dict, syms: list, market: str, quiet: bool = False
         return panel, False
     say = (lambda msg: detail("%s", msg.strip())) if quiet else log
     names = ", ".join(f"{pd.Timestamp(d):%m-%d}" for d in days)
+    if not _yahoo_has_days(miss, days):
+        say(f"  · {names} 시세가 일부 종목({int(cnt[days[0]]):,}/{int(ref):,})에만 왔고 야후도 아직 그 날 시세가 없어 다음 스캔 때 다시 시도합니다")
+        return panel, True
     say(f"  · {names} 시세가 일부 종목({int(cnt[days[0]]):,}/{int(ref):,})에만 와서 나머지 {len(miss):,}개 종목을 다시 받습니다")
     try:
         st0 = (pd.Timestamp(days[0]) - pd.Timedelta(days=7)).date().isoformat()
@@ -1388,6 +1410,9 @@ def _fill_recent_kr(panel: dict, syms: list, cache_dir: Path, quiet: bool = Fals
         return panel, False
     names = ", ".join(d.strftime("%m-%d") for d in days)
     say = (lambda msg: detail("%s", msg.strip())) if quiet else log
+    if not _yahoo_has_days(syms, days):
+        say(f"  · 한국거래소 공개 데이터에 {names} 종목 시세가 아직 없고 야후에서도 받지 못해 {have_last:%Y-%m-%d}까지로 분석합니다(다음 스캔 때 다시 시도)")
+        return panel, True
     say(f"  · 한국거래소 공개 데이터에 {names} 종목 시세가 아직 없어 그 날짜만 야후에서 받습니다")
     try:
         st0 = (days[0] - pd.Timedelta(days=7)).date().isoformat()

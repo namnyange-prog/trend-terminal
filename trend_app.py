@@ -57,7 +57,7 @@ except ImportError as _e:   # 실행 파일(run_windows.bat)이 종료 코드 3�
           "이 폴더에서 아래 명령을 실행한 뒤 다시 시작하세요:\n  python -m pip install -r requirements.txt")
     sys.exit(3)
 
-VERSION = "5.0.2"
+VERSION = "5.0.3"
 STATIC = APP_DIR / "static"
 DATA = APP_DIR / "trend_data"
 OUT = DATA / "output"
@@ -751,6 +751,10 @@ class App:
             th.join(wait)
             f = box.get("f") or {}
             self.fund_cache[key] = (today, f, ts._fund_ok(f), time.time(), yahoo)
+        try:        # 다음 실적 발표일이 없으면 트레이딩뷰 예정일(스캔 목록·캘린더와 같은 값)
+            f = ts.with_next_earn(f, ts.load_sectors(market, CACHE), meta.get("sym", ""), market)
+        except Exception as e:  # noqa: BLE001
+            ts.detail("발표일 보충 실패: %r", e)
         return ts.fund_view(f, cfg_for(market, self.settings))
 
     # ── 스캔 ──
