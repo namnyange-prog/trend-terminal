@@ -282,7 +282,9 @@
 - **연결 정보(무료):**
   - GitHub 웹앱: 저장소 **Settings → Secrets and variables → Actions**에 `SEC_USER_AGENT`(이메일. naver.com은 SEC가 거부해 Gmail 권장), `DART_API_KEY`(opendart.fss.or.kr 40자 인증키)
   - PC 앱: 설정(톱니) → "원본 공시 연결". 이 PC의 `trend_data/keys.json`에만 저장됩니다.
-  - 연결 확인: 저장소 **Actions → check → Run workflow**
+  - 연결 확인: 저장소 **Actions → check → Run workflow**(what = `keys`)
+- **웹앱 화면 점검:** **Actions → check → Run workflow**에서 what = `ui`. 배포된 웹앱을 실제 브라우저(PC·좁은 PC·휴대폰)로 열어 시세판, 두 시장의 목록·현재가·섹터·실적 발표일, 상위 종목 차트 파일, 필터·검색·설정, 가로 넘침과 오류를 점검하고 결과를 실행 기록에 남깁니다.
+- **시세가 덜 온 날:** 한국 공개 시세 파일이 비어 있거나(지수엔 그 날이 있음) 야후가 최근 일봉을 일부 종목에만 줄 때는 그 날만 다시 받아 채우고, 그래도 부족하면 30분 뒤 다음 스캔 때 다시 시도합니다(실행 기록의 '분석에서 뺀 최근 날짜' 줄).
 - 스캔이 끝나면 매수 범위·피벗 임박·추격 금지 상위 40개의 사실 정리표(공시 숫자·날짜·최근 공시)가 `facts` 브랜치에 저장됩니다(점검·기록용).
 
 ---
