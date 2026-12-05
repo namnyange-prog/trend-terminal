@@ -1478,8 +1478,11 @@ async function loadResults() {
     const r = await api(`/api/results?market=${S.market}`);
     S.rows = r.rows || [];
     $("#cntScan").textContent = S.rows.length ? " " + S.rows.length : "";
-    $("#dataDate").textContent = (r.date ? `기준일 ${r.date} · ${r.source}` : "스캔 기록 없음") + (r.stale ? " · ⚠ 이번 스캔 실패, 지난 결과" : "");
+    const mm = (r.mismatch || []).length;
+    $("#dataDate").textContent = (r.date ? `기준일 ${r.date} · ${r.source}` : "스캔 기록 없음") + (r.stale ? " · ⚠ 이번 스캔 실패, 지난 결과" : "")
+      + (mm ? ` · ⚠ 스캔·차트 숫자 불일치 ${mm}건` : "");
     if (r.stale) toast(r.stale, 6000);
+    else if (mm) toast(`스캔 목록과 차트 숫자가 ${mm}곳 다릅니다(${(r.mismatch || []).slice(0, 3).join(", ")}). 다음 스캔에서 다시 맞춥니다. 그때까지 해당 종목은 차트 기준으로 보세요.`, 8000);
     S.scanDate = r.date || null;
     S.sectors = r.sectors || null;
     S.expCap = r.exposure_cap ?? null;

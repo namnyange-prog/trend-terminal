@@ -124,78 +124,92 @@ def build(markets: list) -> int:
     summary = {}
     threading.current_thread().name = "scan-build"   # 스캔 기록 수집 대상
     for m in markets:
-        name = ta.MARKET_NAME[m]
-        ts.console(f"\n===== {name} 스캔 =====")
-        app.scan_busy.acquire()
-        app.scanning = m
-        app.scan[m].update(running=True, log=[], error=None, started=time.time(), finished=None)
-        app._scan_job(m)
-        S = app.scan[m]
-        res = app.results(m)
-        res["fx"] = app.fx_rate() if m in ta.USD_MARKETS else 1.0
-        res["exposure_cap"] = (S.get("result") or {}).get("exposure_cap")
-        log_lines = [x for x in S["log"] if not x.startswith(" 순위") and "    " not in x[:6]]
-        cover = next((x for x in reversed(S["log"]) if "시세 확보" in x), "")
-        res["scan_log"] = log_lines[-60:]
-        res["coverage"] = cover.strip(" ·")
-        res["error"] = S.get("error")
-        last_good = ta.CACHE / "last_site" / m          # 지난번 성공한 결과(캐시와 함께 보관)
-        if S.get("error") and (last_good / "results.json").exists():
-            # 스캔이 실패하면 빈 화면 대신 지난 결과를 그대로 싣고, 실패했다는 표시만 붙입니다.
-            ts.console(f"  ! {name} 스캔 실패: {S['error']} → 지난 결과를 유지합니다")
-            shutil.copytree(last_good, SITE / "data" / m, dirs_exist_ok=True)
-            old = json.loads((SITE / "data" / m / "results.json").read_text(encoding="utf-8"))
-            old["stale"] = f"이번 스캔 실패({S['error']}) — 지난 결과({old.get('date') or '?'}) 표시 중"
-            jdump(SITE / "data" / m / "results.json", old)
-            summary[m] = {"date": old.get("date"), "count": len(old.get("rows") or []), "charts": None, "chart_mb": None,
-                          "coverage": old.get("coverage"), "error": S.get("error"), "stale": old["stale"], "chart_fail": []}
-            continue
-        jdump(SITE / "data" / m / "results.json", res)
-        if S.get("error"):
-            ts.console(f"  ! {name} 스캔 실패: {S['error']}")
-        # 차트: 스캔 후보 전부 + 관심 종목
-        syms = [str(r["종목"]) for r in res["rows"]] + conf["watchlist"][m]
-        syms = list(dict.fromkeys(syms))
-        index, nbytes, fails = [], 0, []
-        for i, sym in enumerate(syms, 1):
-            try:
-                d = app.build_chart(m, sym)
-                key = (m, d["meta"]["yf"])
-                f = app.fund_cache.get(key)
-                d["fund"] = None if not f else ts.fund_view(f[1], ta.cfg_for(m, app.settings))
-                d["holding"] = None
-                fn = safe_name(d["meta"]["sym"])
-                nbytes += jdump(SITE / "data" / m / "c" / f"{fn}.json", d)
-                index.append({"sym": d["meta"]["sym"], "name": d["meta"].get("name"), "mkt": d["meta"].get("mkt"), "f": fn})
-            except Exception as e:  # noqa: BLE001
-                fails.append(f"{sym}: {ta.friendly(e)}")
-            if i % 50 == 0:
-                ts.console(f"  차트 {i}/{len(syms)}")
-        jdump(SITE / "data" / m / "index.json", index)
-        # 사실 정리표: 공시 원본에서 받은 숫자와 날짜만 담습니다(점검·기록용).
-        facts = factsheet(app, m, res["rows"])
-        jdump(SITE / "data" / m / "factsheet.json", facts)
-        ts.console(f"  사실 정리표: {len(facts['items'])}개 종목")
-        summary[m] = {"date": S.get("date"), "count": len(res["rows"]), "charts": len(index), "chart_mb": round(nbytes / 1e6, 1),
-                      "coverage": res["coverage"], "error": S.get("error"), "chart_fail": fails[:20]}
-        ts.console(f"  {name}: 후보 {len(res['rows'])}개, 차트 {len(index)}개({nbytes / 1e6:.1f}MB), {res['coverage']}")
-        sec = res.get("sectors") or {}
-        nsec = sum(1 for r in res["rows"] if r.get("섹터") and r.get("섹터") != "미분류")
-        nearn = sum(1 for r in res["rows"] if len(str(r.get("다음실적발표") or "")) >= 10)
-        ts.console(f"  섹터: 후보 {nsec}/{len(res['rows'])}개 분류, 기준 종목 {sec.get('base_n', 0)}개" + ("" if sec else " (섹터 자료 없음)")
-                   + f" · 다음 실적 발표일 {nearn}개")
-        if fails:
-            ts.console(f"  차트 실패 {len(fails)}개: {'; '.join(fails[:5])}")
-        mism = consistency(res["rows"], SITE / "data" / m)
-        summary[m]["mismatch"] = mism[:20]
-        ts.console(f"  스캔·차트 일치 점검: {'이상 없음' if not mism else str(len(mism)) + '개 불일치 — ' + '; '.join(mism[:5])}")
-        if not S.get("error") and res["rows"] is not None:
-            try:
-                if last_good.exists():
-                    shutil.rmtree(last_good)
-                shutil.copytree(SITE / "data" / m, last_good)
-            except OSError as e:
-                ts.console(f"  (지난 결과 보관 실패: {e})")
+        for attempt in (1, 2):
+            name = ta.MARKET_NAME[m]
+            ts.console(f"\n===== {name} 스캔 =====")
+            app.scan_busy.acquire()
+            app.scanning = m
+            app.scan[m].update(running=True, log=[], error=None, started=time.time(), finished=None)
+            app._scan_job(m)
+            S = app.scan[m]
+            res = app.results(m)
+            res["fx"] = app.fx_rate() if m in ta.USD_MARKETS else 1.0
+            res["exposure_cap"] = (S.get("result") or {}).get("exposure_cap")
+            log_lines = [x for x in S["log"] if not x.startswith(" 순위") and "    " not in x[:6]]
+            cover = next((x for x in reversed(S["log"]) if "시세 확보" in x), "")
+            res["scan_log"] = log_lines[-60:]
+            res["coverage"] = cover.strip(" ·")
+            res["error"] = S.get("error")
+            last_good = ta.CACHE / "last_site" / m          # 지난번 성공한 결과(캐시와 함께 보관)
+            if S.get("error") and (last_good / "results.json").exists():
+                # 스캔이 실패하면 빈 화면 대신 지난 결과를 그대로 싣고, 실패했다는 표시만 붙입니다.
+                ts.console(f"  ! {name} 스캔 실패: {S['error']} → 지난 결과를 유지합니다")
+                shutil.copytree(last_good, SITE / "data" / m, dirs_exist_ok=True)
+                old = json.loads((SITE / "data" / m / "results.json").read_text(encoding="utf-8"))
+                old["stale"] = f"이번 스캔 실패({S['error']}) — 지난 결과({old.get('date') or '?'}) 표시 중"
+                jdump(SITE / "data" / m / "results.json", old)
+                summary[m] = {"date": old.get("date"), "count": len(old.get("rows") or []), "charts": None, "chart_mb": None,
+                              "coverage": old.get("coverage"), "error": S.get("error"), "stale": old["stale"], "chart_fail": []}
+                break
+            jdump(SITE / "data" / m / "results.json", res)
+            if S.get("error"):
+                ts.console(f"  ! {name} 스캔 실패: {S['error']}")
+            # 차트: 스캔 후보 전부 + 관심 종목
+            syms = [str(r["종목"]) for r in res["rows"]] + conf["watchlist"][m]
+            syms = list(dict.fromkeys(syms))
+            index, nbytes, fails = [], 0, []
+            for i, sym in enumerate(syms, 1):
+                try:
+                    d = app.build_chart(m, sym)
+                    key = (m, d["meta"]["yf"])
+                    f = app.fund_cache.get(key)
+                    d["fund"] = None if not f else ts.fund_view(f[1], ta.cfg_for(m, app.settings))
+                    d["holding"] = None
+                    fn = safe_name(d["meta"]["sym"])
+                    nbytes += jdump(SITE / "data" / m / "c" / f"{fn}.json", d)
+                    index.append({"sym": d["meta"]["sym"], "name": d["meta"].get("name"), "mkt": d["meta"].get("mkt"), "f": fn})
+                except Exception as e:  # noqa: BLE001
+                    fails.append(f"{sym}: {ta.friendly(e)}")
+                if i % 50 == 0:
+                    ts.console(f"  차트 {i}/{len(syms)}")
+            jdump(SITE / "data" / m / "index.json", index)
+            # 사실 정리표: 공시 원본에서 받은 숫자와 날짜만 담습니다(점검·기록용).
+            facts = factsheet(app, m, res["rows"])
+            jdump(SITE / "data" / m / "factsheet.json", facts)
+            ts.console(f"  사실 정리표: {len(facts['items'])}개 종목")
+            summary[m] = {"date": S.get("date"), "count": len(res["rows"]), "charts": len(index), "chart_mb": round(nbytes / 1e6, 1),
+                          "coverage": res["coverage"], "error": S.get("error"), "chart_fail": fails[:20]}
+            ts.console(f"  {name}: 후보 {len(res['rows'])}개, 차트 {len(index)}개({nbytes / 1e6:.1f}MB), {res['coverage']}")
+            sec = res.get("sectors") or {}
+            nsec = sum(1 for r in res["rows"] if r.get("섹터") and r.get("섹터") != "미분류")
+            nearn = sum(1 for r in res["rows"] if len(str(r.get("다음실적발표") or "")) >= 10)
+            ts.console(f"  섹터: 후보 {nsec}/{len(res['rows'])}개 분류, 기준 종목 {sec.get('base_n', 0)}개" + ("" if sec else " (섹터 자료 없음)")
+                       + f" · 다음 실적 발표일 {nearn}개")
+            if fails:
+                ts.console(f"  차트 실패 {len(fails)}개: {'; '.join(fails[:5])}")
+            mism = consistency(res["rows"], SITE / "data" / m)
+            summary[m]["mismatch"] = mism[:20]
+            ts.console(f"  스캔·차트 일치 점검: {'이상 없음' if not mism else str(len(mism)) + '개 불일치 — ' + '; '.join(mism[:5])}")
+            if mism and attempt == 1 and not S.get("error"):
+                # 스캔과 차트가 다른 시세를 봤다는 뜻(예: 캐시를 만든 뒤 원천 정정) → 시세를 새로 받아 한 번 더
+                ts.console(f"  ! {name}: 스캔·차트 숫자가 달라 시세를 새로 받아 다시 스캔합니다")
+                app.settings["refresh"] = True
+                app.ohlcv_cache.clear()
+                ts._MEMO.pop("krx", None)
+                shutil.rmtree(SITE / "data" / m, ignore_errors=True)
+                continue
+            if mism:      # 다시 해도 남으면 웹앱에 경고로 표시
+                res["mismatch"] = mism[:20]
+                jdump(SITE / "data" / m / "results.json", res)
+            if not S.get("error") and res["rows"] is not None:
+                try:
+                    if last_good.exists():
+                        shutil.rmtree(last_good)
+                    shutil.copytree(SITE / "data" / m, last_good)
+                except OSError as e:
+                    ts.console(f"  (지난 결과 보관 실패: {e})")
+            break
+        app.settings.pop("refresh", None)
     state = app.state(False)
     state.update(static=True, built=dt.datetime.now(ta.KST).strftime("%Y-%m-%d %H:%M"), summary=summary,
                  repo=os.environ.get("GITHUB_REPOSITORY", ""))

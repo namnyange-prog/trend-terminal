@@ -1012,6 +1012,13 @@ def _wide(x: pd.DataFrame) -> dict:
     return out
 
 
+def _market_holes(C: pd.DataFrame) -> pd.Series:
+    """전 종목 표에서 가격이 거의 없는 날짜(시장 전체 구멍). clean_panel 과 같은 기준(최근 20일 중앙값의 20% 미만)."""
+    cnt = C.notna().sum(axis=1)
+    ref = cnt.rolling(20, min_periods=5).median().shift(1)
+    return (cnt < 0.2 * ref) | (cnt == 0)
+
+
 def _krx_full(cache_dir: Path, start_year: int | None = None) -> dict | None:
     """한국거래소 전 종목 보정 시세(모든 종목). 파일·추가 일자가 바뀌지 않으면 메모리에 둔 결과를 다시 씁니다."""
     cache_dir = Path(cache_dir)
@@ -1066,6 +1073,11 @@ def _krx_full(cache_dir: Path, start_year: int | None = None) -> dict | None:
             pv[f] = w[~w.index.duplicated(keep="last")].sort_index().astype(float)
         del pieces
         C = pv["Close"].where(pv["Close"] > 0)
+        holes = _market_holes(C)
+        if holes.any():       # 원천 파일에 가격이 거의 없는 날(예: 2026-12-03 장 전 모양 그대로): 스캔·차트 모두에서 같은 방식으로 뺌
+            detail("한국 시세 원천에 가격이 비어 뺀 날짜: %s", ", ".join(f"{d:%Y-%m-%d}" for d in C.index[holes.values]))
+            pv = {f: v.loc[~holes.values] for f, v in pv.items()}
+            C = C.loc[~holes.values]
         S = pv["Stocks"].where(pv["Stocks"] > 0).ffill()
         rs, rc = S / S.shift(1), C / C.shift(1)
         event = ((rc > 1.32) | (rc < 0.68)) & ((rs > 1.25) | (rs < 0.8))   # ±30% 가격제한폭 밖 + 주식수 변화
@@ -1080,6 +1092,20 @@ def _krx_full(cache_dir: Path, start_year: int | None = None) -> dict | None:
         _MEMO["krx"] = {"sig": sig, "ex_sig": ex_sig, "base_last": last, "panel": out}
         detail("한국 시세 묶음 계산: %d일 × %d종목 (추가 %d일)", len(C), C.shape[1], len(extra))
         return out
+
+
+def _krx_src_sig(cache_dir: Path) -> str | None:
+    """한국 원천 시세의 내용 서명(연도 파일 크기 + 추가 일자별 거래량 합). 지난 날짜가 정정되면 바뀝니다.
+    가격 캐시를 만든 뒤 원천이 바뀌었으면 스캔도 새로 계산해야 차트(항상 최신 원천)와 숫자가 같습니다."""
+    try:
+        if _krx_full(cache_dir) is None:
+            return None
+        hit = _MEMO.get("krx") or {}
+        sizes = tuple((n, (Path(cache_dir) / n).stat().st_size) for n, _ in hit.get("sig", ()))
+        return repr((sizes, hit.get("ex_sig")))
+    except Exception as e:  # noqa: BLE001
+        detail("한국 원천 서명 계산 실패: %r", e)
+        return None
 
 
 def krx_panel(yf_syms: list, start: str, cache_dir: Path, quiet: bool = False) -> dict:
@@ -1188,7 +1214,10 @@ def last_complete_day(market: str, now_utc: dt.datetime | None = None) -> dt.dat
         return None
     n = market_now(market, now_utc)
     h, m = SESSION_END[market]
-    return n.date() if (n.hour, n.minute) >= (h, m) else n.date() - dt.timedelta(days=1)
+    d = n.date() if (n.hour, n.minute) >= (h, m) else n.date() - dt.timedelta(days=1)
+    while d.weekday() >= 5:          # 주말이면 직전 금요일(휴장일은 시세가 없어 자연히 빠짐)
+        d -= dt.timedelta(days=1)
+    return d
 
 
 _PARTIAL: dict = {}          # {시장: {종목: 장중 봉}} — 분석에선 빼지만 차트엔 '장중'으로 그려 줌
@@ -1398,21 +1427,24 @@ def _fill_recent_kr(panel: dict, syms: list, cache_dir: Path, quiet: bool = Fals
     if not filled.any():
         return panel, False
     have_last = pd.Timestamp(C.index[filled.values][-1]).normalize()
+    have = set(pd.to_datetime(C.index[filled.values]).normalize())
     lc = last_complete_day("kr")
+    win0 = have_last - pd.Timedelta(days=21)          # 최근 3주 안의 빠진 거래일(중간 구멍 포함)
     try:
-        ix = krx_index("ks11", (have_last - pd.Timedelta(days=3)).date().isoformat(), cache_dir)
+        ix = krx_index("ks11", win0.date().isoformat(), cache_dir)
     except Exception as e:  # noqa: BLE001
         detail("코스피 지수(거래일 확인) 실패: %r", e)
         ix = None
     if ix is None or ix.empty:
         return panel, False
-    days = sorted({d for d in pd.to_datetime(ix.index).normalize() if d > have_last and (lc is None or d.date() <= lc)})
+    days = sorted({d for d in pd.to_datetime(ix.index).normalize()
+                   if d > win0 and d not in have and (lc is None or d.date() <= lc)})
     if not days:
         return panel, False
     names = ", ".join(d.strftime("%m-%d") for d in days)
     say = (lambda msg: detail("%s", msg.strip())) if quiet else log
     if not _yahoo_has_days(syms, days):
-        say(f"  · 한국거래소 공개 데이터에 {names} 종목 시세가 아직 없고 야후에서도 받지 못해 {have_last:%Y-%m-%d}까지로 분석합니다(다음 스캔 때 다시 시도)")
+        say(f"  · 한국거래소 공개 데이터에 {names} 종목 시세가 없고 야후에서도 받지 못해 그 날짜를 빼고 분석합니다(다음 스캔 때 다시 시도)")
         return panel, True
     say(f"  · 한국거래소 공개 데이터에 {names} 종목 시세가 아직 없어 그 날짜만 야후에서 받습니다")
     try:
@@ -1423,7 +1455,7 @@ def _fill_recent_kr(panel: dict, syms: list, cache_dir: Path, quiet: bool = Fals
         more = {}
     mc = (more or {}).get("Close")
     if mc is None or mc.empty:
-        say(f"  ! 야후 보충도 실패해 {have_last:%Y-%m-%d}까지로 분석합니다(다음 스캔 때 다시 시도)")
+        say(f"  ! 야후 보충도 실패해 {names}를 빼고 분석합니다(다음 스캔 때 다시 시도)")
         return panel, True
     out = {}
     for f in FIELDS:
@@ -1449,7 +1481,7 @@ def _load_prices(uni: pd.DataFrame, cfg, cache_dir: Path) -> dict:
     src = getattr(cfg, "source", "auto")
     # 약 2년(≈520봉): 차트의 VIDYA(ATR 200·가변 평균)가 트레이딩뷰와 거의 같아지려면 이만큼 필요
     HIST_DAYS = 760
-    key = hashlib.md5((",".join(syms) + src + str(HIST_DAYS) + "fill2").encode()).hexdigest()[:8]
+    key = hashlib.md5((",".join(syms) + src + str(HIST_DAYS) + "fill3").encode()).hexdigest()[:8]
     cache = cache_dir / f"{cfg.market}_{dt.date.today():%Y%m%d}_{key}.pkl"
     start = (dt.date.today() - dt.timedelta(days=HIST_DAYS)).isoformat()
     for old in cache_dir.glob(f"{cfg.market}_*_*.pkl"):          # 지난 날짜 캐시 정리
@@ -1462,7 +1494,13 @@ def _load_prices(uni: pd.DataFrame, cfg, cache_dir: Path) -> dict:
     if cache.exists() and not cfg.refresh:
         try:
             obj = pd.read_pickle(cache)
-            if isinstance(obj, dict) and "panel" in obj and obj.get("stamp") == cache_stamp(cfg.market):
+            stale_src = False
+            if isinstance(obj, dict) and cfg.market == "kr" and src in ("auto", "public"):
+                cur = _krx_src_sig(cache_dir)
+                stale_src = cur is not None and obj.get("src_sig") != cur
+            if stale_src:
+                log("  · 캐시를 만든 뒤 한국거래소 원천 시세가 바뀌어(지난 날짜 정정 등) 시세를 새로 계산합니다")
+            elif isinstance(obj, dict) and "panel" in obj and obj.get("stamp") == cache_stamp(cfg.market):
                 panel, perm, from_yahoo = obj["panel"], set(obj.get("perm", ())), bool(obj.get("yahoo"))
                 incomplete = bool(obj.get("incomplete"))
                 retry_fill = incomplete and time.time() - float(obj.get("saved", 0)) > 1800   # 30분 지나면 빠진 날 다시 시도
@@ -1536,8 +1574,10 @@ def _save_price_cache(cache: Path, panel: dict, perm: set, from_yahoo: bool, inc
     try:
         tmp = cache.with_name(cache.name + f".{os.getpid()}.part")
         market = cache.name.split("_")[0]
+        src_sig = _krx_src_sig(cache.parent) if market == "kr" else None
         pd.to_pickle({"panel": {f: panel[f] for f in FIELDS}, "perm": sorted(perm), "yahoo": from_yahoo,
-                      "stamp": cache_stamp(market), "incomplete": bool(incomplete), "saved": time.time()}, tmp)
+                      "stamp": cache_stamp(market), "incomplete": bool(incomplete), "saved": time.time(),
+                      "src_sig": src_sig}, tmp)
         safe_replace(tmp, cache)
     except Exception as e:  # noqa: BLE001
         detail("가격 캐시 저장 실패: %r", e, level=logging.WARNING)

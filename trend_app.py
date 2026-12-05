@@ -57,7 +57,7 @@ except ImportError as _e:   # 실행 파일(run_windows.bat)이 종료 코드 3�
           "이 폴더에서 아래 명령을 실행한 뒤 다시 시작하세요:\n  python -m pip install -r requirements.txt")
     sys.exit(3)
 
-VERSION = "5.0.3"
+VERSION = "5.0.4"
 STATIC = APP_DIR / "static"
 DATA = APP_DIR / "trend_data"
 OUT = DATA / "output"
@@ -234,6 +234,8 @@ def cfg_for(market: str, s: dict):
         argv += ["--market-state", s["market_state"]]
     if s.get("source") in ("auto", "yahoo", "public"):
         argv += ["--source", s["source"]]
+    if s.get("refresh"):          # 스캔·차트 불일치 때 한 번: 오늘 캐시 대신 시세를 새로 받음
+        argv.append("--refresh")
     return ts.parse_args(argv)
 
 
