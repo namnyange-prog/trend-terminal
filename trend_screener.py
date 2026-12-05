@@ -1416,6 +1416,34 @@ def _fill_recent(panel: dict, syms: list, market: str, cache_dir: Path, src: str
     return panel, bad
 
 
+def _kr_days_beyond_index(after: pd.Timestamp, lc) -> tuple:
+    """지수 파일(FinanceData)도 늦게 올라오는 날을 위해: `after` 다음 평일부터 마지막 완성 거래일까지 중
+    실제로 장이 열린 날을 야후 코스피(^KS11)로 확인합니다. 돌려주는 값: (거래일 목록, 확인하지 못했는지).
+    같은 판단을 스캔과 차트가 함께 쓰도록 10분 동안 기억합니다."""
+    if lc is None:
+        return [], False
+    cand = [d.normalize() for d in pd.bdate_range(pd.Timestamp(after) + pd.Timedelta(days=1), pd.Timestamp(lc))]
+    if not cand:
+        return [], False
+    key = ("krdays", cand[0], cand[-1])
+    with _MEMO_LOCK:
+        hit = _MEMO.get(key)
+    if hit and time.time() - hit[0] < 600:
+        return hit[1], hit[2]
+    days, unknown = [], True
+    try:
+        p, _ = yf_download_ex(["^KS11"], (cand[0] - pd.Timedelta(days=7)).date().isoformat(), chunk=1, max_rounds=1)
+        c = p.get("Close")
+        if c is not None and not c.empty:
+            got = set(pd.to_datetime(c.dropna(how="all").index).normalize())
+            days, unknown = [d for d in cand if d in got], False
+    except Exception as e:  # noqa: BLE001
+        detail("야후 코스피(거래일 확인) 실패: %r", e)
+    with _MEMO_LOCK:
+        _MEMO[key] = (time.time(), days, unknown)
+    return days, unknown
+
+
 def _fill_recent_kr(panel: dict, syms: list, cache_dir: Path, quiet: bool = False) -> tuple:
     """공개 데이터셋(FinanceData)에 최근 거래일 종목 시세가 비어 있으면(지수에는 그 날이 있음) 그 날짜만 야후로 채웁니다.
     예) 2026-12-03 종목 파일이 장 시작 전 모양('-' 가격) 그대로 남아 분석 기준일이 하루 늦어졌던 일.
@@ -1435,14 +1463,21 @@ def _fill_recent_kr(panel: dict, syms: list, cache_dir: Path, quiet: bool = Fals
     except Exception as e:  # noqa: BLE001
         detail("코스피 지수(거래일 확인) 실패: %r", e)
         ix = None
-    if ix is None or ix.empty:
-        return panel, False
-    days = sorted({d for d in pd.to_datetime(ix.index).normalize()
-                   if d > win0 and d not in have and (lc is None or d.date() <= lc)})
+    ix_days = set() if ix is None or ix.empty else set(pd.to_datetime(ix.index).normalize())
+    days = {d for d in ix_days if d > win0 and d not in have and (lc is None or d.date() <= lc)}
+    # 지수 파일도 늦은 날(예: 2026-12-04 저녁 — 종목·지수 파일 모두 12-03까지): 오늘 시세가 빠진 줄도 모르고
+    # '완전한 데이터'로 캐시되던 문제. 지수 파일 마지막 날 뒤의 평일을 야후 코스피로 확인합니다.
+    after = max([have_last] + ([max(ix_days)] if ix_days else []))
+    extra, unknown = _kr_days_beyond_index(after, lc)
+    days = sorted(days | {d for d in extra if d not in have})
+    say = (lambda msg: detail("%s", msg.strip())) if quiet else log
     if not days:
+        if unknown:
+            say(f"  · {lc:%m-%d} 한국 시세가 아직 공개 데이터에 없고, 그날 장이 열렸는지도 확인하지 못해 "
+                f"{have_last:%Y-%m-%d}까지로 분석합니다(다음 스캔 때 다시 시도)")
+            return panel, True
         return panel, False
     names = ", ".join(d.strftime("%m-%d") for d in days)
-    say = (lambda msg: detail("%s", msg.strip())) if quiet else log
     if not _yahoo_has_days(syms, days):
         say(f"  · 한국거래소 공개 데이터에 {names} 종목 시세가 없고 야후에서도 받지 못해 그 날짜를 빼고 분석합니다(다음 스캔 때 다시 시도)")
         return panel, True
