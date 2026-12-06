@@ -267,7 +267,7 @@ pre.logview{grid-column:1/-1;margin:0;max-height:260px;overflow:auto;background:
 .gate input{font-size:20px;letter-spacing:4px;text-align:center;text-transform:uppercase;font-family:ui-monospace,Menlo,Consolas,monospace;padding:10px}
 .toast{position:fixed;bottom:40px;left:50%;transform:translateX(-50%);background:var(--elev);border:1px solid var(--line2);padding:10px 16px;border-radius:8px;z-index:200;box-shadow:0 10px 30px rgba(0,0,0,.6);font-size:13px;max-width:min(520px,calc(100vw - 24px));text-align:center}
 ::-webkit-scrollbar{width:8px;height:8px}::-webkit-scrollbar-thumb{background:rgba(151,252,228,.14);border-radius:4px}::-webkit-scrollbar-track{background:transparent}
-@media (max-width:1240px) and (min-width:861px){main{grid-template-columns:260px 1fr 310px}.search{width:220px}.pills{display:none}#phoneBtn span{display:none}}
+@media (max-width:1240px) and (min-width:861px){main{grid-template-columns:280px 1fr 310px}.search{width:220px}.pills{display:none}#phoneBtn span{display:none}}
 
 /* ── 모바일 전용 화면 ── */
 /* ── 홈 ── */
@@ -338,6 +338,8 @@ select option{background:#0f2127}
 .tabs button.on{background:var(--raised);box-shadow:inset 0 1px 0 rgba(255,255,255,.06),0 0 0 1px var(--line2);border-bottom:0}
 .tabs b{display:inline-block;min-width:18px;margin-left:6px;padding:0 5px;border-radius:6px;background:rgba(151,252,228,.09);color:var(--muted);font-size:11px;line-height:17px}
 .tabs b:empty{display:none}
+.tabs button{flex:1 1 auto;padding:8px 10px}   /* 글자 길이에 맞춰 폭을 나누고 좌우 여백 확보(아이패드에서 '스캔 결과 446'이 테두리에 붙던 문제) */
+@media (max-width:1400px) and (min-width:861px){.tabs{margin:10px 8px 6px}.tabs b{margin-left:4px;padding:0 4px}}
 .chips{border-bottom:0;padding:6px 12px 8px}
 .chips button{border-radius:999px;padding:4px 11px;background:var(--well)}
 .chips button.on{background-color:var(--mintS);background-image:var(--hatch);border-color:var(--ring)}
