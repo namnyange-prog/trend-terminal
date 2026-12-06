@@ -134,6 +134,8 @@ async def run(b, tag, w, h, mobile):
             await chk(f"검색 {v}")
         except Exception as e:  # noqa: BLE001
             ISSUES.append(f"[{tag}] 검색 점검 실패({v}): {str(e)[:120]}")
+    if mobile:
+        await click('#mnav button[data-v="home"]', "홈 탭(검색 점검 뒤)", wait=500)
     if not mobile:
         await click("#rlSet", "설정", wait=600)
         await click("#mCancel", "설정 닫기", wait=300)
