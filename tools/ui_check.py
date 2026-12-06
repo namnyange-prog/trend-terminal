@@ -108,6 +108,32 @@ async def run(b, tag, w, h, mobile):
             await click('#mnav button[data-v="home"]', "홈 탭", wait=600)
         else:
             await click("#rlHome", "홈", wait=600)
+    # 검색: 결과가 나오는지 + 목록이 다른 요소에 가려지지 않는지(휴대폰은 화면 탭마다)
+    word = await pg.evaluate("(S.rows[0] || {})['종목'] || 'A'")
+    for v in (["home", "list", "chart", "panel"] if mobile else ["home"]):
+        try:
+            if mobile:
+                await pg.locator(f'#mnav button[data-v="{v}"]').click(timeout=5000)
+                await pg.wait_for_timeout(400)
+                await pg.locator("#mSearchBtn").click(timeout=5000)
+                await pg.wait_for_timeout(300)
+            await pg.locator("#q").fill(str(word))
+            await pg.wait_for_timeout(1200)
+            r = await pg.evaluate("""() => { const s = $('#sugg'); if (s.classList.contains('hidden')) return {shown: false};
+                const b = s.getBoundingClientRect(); const pts = [[b.left + 12, b.top + 12], [b.left + b.width / 2, b.top + b.height / 2], [b.right - 12, b.bottom - 8]];
+                const cover = pts.map(([x, y]) => document.elementFromPoint(x, y)).filter(e => e && !s.contains(e))
+                  .map(e => e.id ? '#' + e.id : e.tagName.toLowerCase() + '.' + String(e.className).split(' ')[0]);
+                return {shown: true, n: s.children.length, cover}; }""")
+            if not r.get("shown"):
+                ISSUES.append(f"[{tag}] 검색 결과가 안 나옴({v}, '{word}')")
+            elif r["cover"]:
+                ISSUES.append(f"[{tag}] 검색 목록이 다른 요소에 가려짐({v}): {r['cover']}")
+            await pg.keyboard.press("Escape")
+            await pg.mouse.click(5, h - 120)
+            await pg.wait_for_timeout(300)
+            await chk(f"검색 {v}")
+        except Exception as e:  # noqa: BLE001
+            ISSUES.append(f"[{tag}] 검색 점검 실패({v}): {str(e)[:120]}")
     if not mobile:
         await click("#rlSet", "설정", wait=600)
         await click("#mCancel", "설정 닫기", wait=300)

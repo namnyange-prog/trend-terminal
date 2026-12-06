@@ -47,7 +47,7 @@ select option{background:var(--panel)}
 
 /* ── 상단 ── */
 body{display:flex;flex-direction:column;height:100vh;height:100dvh}
-#top{height:46px;flex:none;display:flex;align-items:center;gap:12px;padding:0 12px;border-bottom:1px solid var(--line);background:var(--bg)}
+#top{position:relative;z-index:60;height:46px;flex:none;display:flex;align-items:center;gap:12px;padding:0 12px;border-bottom:1px solid var(--line);background:var(--bg)}
 .brand{display:flex;align-items:center;gap:8px;font-weight:700;color:var(--white);letter-spacing:-.2px;white-space:nowrap}
 .brand span{color:var(--muted);font-weight:500}
 .brand svg{width:22px;height:22px;flex:none}
@@ -521,7 +521,7 @@ select option{background:#0f2127}
   #pills{display:none}
   .search{display:none;position:fixed;left:8px;right:8px;top:calc(env(safe-area-inset-top) + 8px);width:auto;z-index:90}
   body.searching .search{display:block}
-  body.searching #top::after{content:"";position:fixed;inset:0;background:rgba(3,10,13,.72);z-index:85}
+  body.searching::after{content:"";position:fixed;inset:0;background:rgba(3,10,13,.72);z-index:55}   /* 상단바(z 60) 바로 아래: 검색 중 뒤 화면을 어둡게 */
   .search input{height:44px;font-size:16px;padding-left:36px;background:var(--elev)}
   .search svg{top:15px;left:12px}
   .sugg{top:48px}
