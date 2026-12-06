@@ -1,10 +1,10 @@
 /* 추세추종 터미널 서비스 워커 — 앱 설치(웹앱)와 PC가 꺼졌을 때 마지막 화면 보기.
    화면 파일·데이터 모두 '네트워크 먼저': PC가 켜져 있으면 항상 최신, 연결이 안 될 때만 저장본을 씁니다. */
-const VERSION = "5.0.7";
+const VERSION = "5.1.0";
 const SHELL = "tt-shell-" + VERSION;
 const DATA = "tt-data-v1";
 const SHELL_FILES = ["/", "/manifest.webmanifest", "/static/lightweight-charts.standalone.production.js?v=4.0",
-  "/static/qrcode.js?v=4.0", "/static/fonts/PretendardVariable.woff2", "/static/icons/icon-192.png"];
+  "/static/qrcode.js?v=4.0", "/static/fonts/GowunBatang-Regular.woff2", "/static/fonts/GowunBatang-Bold.woff2", "/static/icons/icon-192.png", "/static/icons/logo.svg"];
 const CACHE_API = /^\/api\/(state|results|chart|positions|fund)$/;
 const MAX_DATA = 80;
 

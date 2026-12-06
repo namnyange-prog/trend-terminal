@@ -247,16 +247,20 @@ def make_shell(state: dict) -> None:
             ic["src"] = ic["src"].lstrip("/")
     (SITE / "manifest.webmanifest").write_text(json.dumps(man, ensure_ascii=False, indent=1), encoding="utf-8")
     sw = (st / "sw.js").read_text(encoding="utf-8")
-    sw = sw.replace('const SHELL_FILES = ["/", "/manifest.webmanifest", "/static/lightweight-charts.standalone.production.js?v=4.0",\n  "/static/qrcode.js?v=4.0", "/static/fonts/PretendardVariable.woff2", "/static/icons/icon-192.png"];',
-                    'const SHELL_FILES = ["./", "manifest.webmanifest", "static/lightweight-charts.standalone.production.js?v=4.0",\n  "static/qrcode.js?v=4.0", "static/fonts/PretendardVariable.woff2", "static/icons/icon-192.png",\n  "data/state.json", "data/kr/results.json", "data/us/results.json",\n  "data/kr/index.json", "data/us/index.json"];')
+    m = re.search(r"const SHELL_FILES = \[(.*?)\];", sw, re.S)
+    assert m, "sw.js 변환 실패: SHELL_FILES"
+    files = ["./" if f == "/" else f.lstrip("/") for f in re.findall(r'"([^"]+)"', m.group(1))]
+    files += ["data/state.json", "data/kr/results.json", "data/us/results.json", "data/kr/index.json", "data/us/index.json"]
+    sw = sw[:m.start()] + "const SHELL_FILES = [" + ", ".join(json.dumps(f) for f in files) + "];" + sw[m.end():]
     sw = sw.replace('const hit = await caches.match(req, {cacheName: DATA});', 'const hit = await caches.match(req);')
     sw = sw.replace('const CACHE_API = /^\\/api\\/(state|results|chart|positions|fund)$/;', 'const CACHE_API = /\\/data\\/.+\\.json$/;')
     sw = sw.replace('return req.mode === "navigate" ? "/" : req;', 'return req.mode === "navigate" ? new URL("./", self.registration.scope).href : req;')
     sw = sw.replace('if (url.pathname.startsWith("/api/")) {\n    if (CACHE_API.test(url.pathname)) e.respondWith(apiFirst(req));\n    return;\n  }',
                     'if (CACHE_API.test(url.pathname)) { e.respondWith(apiFirst(req)); return; }')
     sw = sw.replace('const home = await caches.match("/");', 'const home = await caches.match(new URL("./", self.registration.scope).href);')
-    sw = sw.replace('const VERSION = "5.0.0";', f'const VERSION = "5.0.0-{state.get("built", "").replace(" ", "T")}";')
-    for need in ('"./", "manifest.webmanifest"', "CACHE_API = /\\/data\\/", "registration.scope", "caches.match(req);"):
+    sw, nv = re.subn(r'const VERSION = "([^"]*)";', lambda m: f'const VERSION = "{m.group(1)}-{state.get("built", "").replace(" ", "T")}";', sw, count=1)
+    assert nv == 1, "sw.js 변환 실패: VERSION"
+    for need in ('"./", "manifest.webmanifest"', "GowunBatang-Regular.woff2", "CACHE_API = /\\/data\\/", "registration.scope", "caches.match(req);"):
         assert need in sw, f"sw.js 변환 실패: {need}"
     (SITE / "sw.js").write_text(sw, encoding="utf-8")
     (SITE / ".nojekyll").write_text("")

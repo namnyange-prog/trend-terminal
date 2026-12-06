@@ -10,11 +10,15 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="추세 터미널">
 <link rel="manifest" href="/manifest.webmanifest">
-<link rel="icon" type="image/png" sizes="32x32" href="/static/icons/favicon.png">
+<link rel="icon" type="image/png" sizes="64x64" href="/static/icons/favicon.png">
+<link rel="icon" type="image/svg+xml" href="/static/icons/logo.svg">
+<link rel="preload" href="/static/fonts/GowunBatang-Regular.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
 <title>추세추종 터미널</title>
 <style>
-@font-face{font-family:"Pretendard";src:url("/static/fonts/PretendardVariable.woff2") format("woff2-variations"),url("/static/fonts/PretendardVariable.woff2") format("woff2");font-weight:45 920;font-display:swap}
+@font-face{font-family:"Gowun Batang";src:url("/static/fonts/GowunBatang-Regular.woff2") format("woff2");font-weight:100 500;font-display:swap}
+@font-face{font-family:"Gowun Batang";src:url("/static/fonts/GowunBatang-Bold.woff2") format("woff2");font-weight:600 900;font-display:swap}
+@font-face{font-family:"Pretendard";src:url("/static/fonts/PretendardVariable.woff2") format("woff2-variations"),url("/static/fonts/PretendardVariable.woff2") format("woff2");font-weight:45 920;font-display:swap;unicode-range:U+0000-024F,U+1100-11FF,U+2000-206F,U+20A0-20CF,U+3130-318F,U+AC00-D7A3}
 :root{
   --bg:#071217; --panel:#0f2127; --panel2:#0b1a1f; --hover:#152c33; --elev:#183139;
   --line:rgba(151,252,228,.075); --line2:rgba(151,252,228,.15); --line3:rgba(151,252,228,.28);
@@ -33,7 +37,7 @@
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--text);
-  font-family:"Pretendard",-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR","Segoe UI",Roboto,sans-serif;
+  font-family:"Gowun Batang","Pretendard",-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR","Segoe UI",Roboto,sans-serif;
   font-size:13px;-webkit-font-smoothing:antialiased;overflow:hidden}
 button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 input,select{font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--line2);border-radius:4px;padding:6px 8px;outline:none}
@@ -50,7 +54,7 @@ body{display:flex;flex-direction:column;height:100vh;height:100dvh}
 #top{position:relative;z-index:60;height:46px;flex:none;display:flex;align-items:center;gap:12px;padding:0 12px;border-bottom:1px solid var(--line);background:var(--bg)}
 .brand{display:flex;align-items:center;gap:8px;font-weight:700;color:var(--white);letter-spacing:-.2px;white-space:nowrap}
 .brand span{color:var(--muted);font-weight:500}
-.brand svg{width:22px;height:22px;flex:none}
+.brand svg,.brand .mark{width:22px;height:22px;flex:none}
 .seg{display:flex;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:2px}
 .seg button{padding:4px 10px;border-radius:4px;color:var(--muted);font-weight:600;white-space:nowrap}
 .seg button.on{background:var(--hover);color:var(--white);box-shadow:inset 0 0 0 1px var(--line2)}
@@ -387,7 +391,7 @@ select option{background:#0f2127}
   #rail{display:flex;grid-column:1;grid-row:1/-1}
   #top,#topProgress,#offline,main,footer{grid-column:2}
   #top{height:62px;border-bottom:0;background:transparent;padding:0 14px 0 6px;gap:14px}
-  .brand svg{display:none}
+  .brand svg,.brand .mark{display:none}
   .brand{font-size:16px;gap:6px}
   .brand b{font-weight:500;color:var(--muted)}
   .brand span{color:var(--white);font-weight:700}
@@ -404,8 +408,8 @@ select option{background:#0f2127}
 .rl svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 .rl:hover{background:rgba(151,252,228,.07);color:var(--text)}
 .rl.on{background:var(--raised);color:var(--mint);border-color:var(--line2);box-shadow:inset 0 1px 0 rgba(255,255,255,.06),0 8px 18px -10px rgba(0,0,0,.9)}
-.rl.logo{width:46px;height:46px;border-radius:15px;background:linear-gradient(145deg,#b0fff2,#50d2c1);color:var(--ink);margin-bottom:6px;box-shadow:0 10px 24px -12px rgba(151,252,228,.7)}
-.rl.logo svg{stroke-width:2.3}
+.rl.logo{width:46px;height:46px;border-radius:12px;background:none;padding:0;margin-bottom:6px;box-shadow:0 10px 24px -12px rgba(151,252,228,.55)}
+.rl.logo img{width:46px;height:46px;display:block}
 .rl .bdg{position:absolute;top:1px;right:0;min-width:17px;height:17px;border-radius:9px;background:var(--down);color:#fff;font-size:10px;font-weight:800;display:grid;place-items:center;padding:0 4px;box-shadow:0 0 0 2px #10242a}
 .rl .bdg:empty{display:none}
 .rl.alert-on::after{content:"";position:absolute;top:9px;right:10px;width:7px;height:7px;border-radius:50%;background:var(--mint);box-shadow:0 0 0 2px #10242a}
@@ -518,7 +522,7 @@ select option{background:#0f2127}
   .donly{display:none!important}
   #top{height:auto;min-height:52px;padding:calc(env(safe-area-inset-top) + 6px) 10px 6px;gap:8px;flex:none}
   .brand span,.brand b{display:none}
-  .brand svg{width:26px;height:26px}
+  .brand svg,.brand .mark{width:26px;height:26px}
   .seg button{padding:6px 12px;font-size:14px}
   #pills{display:none}
   .search{display:none;position:fixed;left:8px;right:8px;top:calc(env(safe-area-inset-top) + 8px);width:auto;z-index:90}
@@ -645,7 +649,7 @@ select option{background:#0f2127}
 </head>
 <body data-mv="home" class="home">
 <nav id="rail" aria-label="메뉴">
-  <button class="rl logo" id="rlLogo" data-tip="추세추종 터미널 · 홈" aria-label="홈"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 16.5l4.2-4.2 2.6 2.4 2.7-3 1.6 1.4L19 8"/></svg></button>
+  <button class="rl logo" id="rlLogo" data-tip="추세추종 터미널 · 홈" aria-label="홈"><img src="/static/icons/logo.svg" alt="" draggable="false"></button>
   <button class="rl on" id="rlHome" data-tip="홈" aria-label="홈"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10.5L12 4l8 6.5V19a1.5 1.5 0 01-1.5 1.5H15v-6H9v6H5.5A1.5 1.5 0 014 19z"/></svg></button>
   <button class="rl" id="rlChart" data-tip="차트·분석" aria-label="차트·분석"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 20.5h17"/><rect x="5.5" y="10" width="3" height="6.5" rx="1"/><rect x="10.5" y="5" width="3" height="11.5" rx="1"/><rect x="15.5" y="12" width="3" height="4.5" rx="1"/></svg></button>
   <button class="rl" id="rlTodo" data-tip="오늘 할 일" aria-label="오늘 할 일"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5l1.6 1.6L8.6 5M4 12.5l1.6 1.6 3-3.1M4 18.5l1.6 1.6 3-3.1M11.5 7H20M11.5 13H20M11.5 19H20"/></svg><span class="bdg" id="rlTodoN"></span></button>
@@ -658,7 +662,7 @@ select option{background:#0f2127}
 </nav>
 <header id="top">
   <div class="brand">
-    <svg viewBox="0 0 24 24"><defs><linearGradient id="lgB" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#b0fff2"/><stop offset="1" stop-color="#50d2c1"/></linearGradient></defs><rect width="24" height="24" rx="7" fill="url(#lgB)"/><path d="M5 16.5l4.2-4.2 2.6 2.4 2.7-3 1.6 1.4L19 8" stroke="#05171c" stroke-width="2.1" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <img class="mark" src="/static/icons/logo.svg" alt="" draggable="false">
     <b>추세추종</b><span>터미널</span>
   </div>
   <button id="homeBtn" class="btn sm donly" title="홈: 환율·지수·비트코인, 섹터 점유율">홈</button>
@@ -1135,6 +1139,7 @@ const shortName = (n) => String(n || "").replace(/ (Common Stock|Class [A-Z] Com
 // ═════════════ 차트 ═════════════
 const C = {};
 function initChart() {
+  if (document.fonts && !C.fontHook) { C.fontHook = true; document.fonts.ready.then(() => { if (C.chart) C.chart.applyOptions({layout: {fontFamily: getComputedStyle(document.body).fontFamily}}); }); }
   C.chart = LWC.createChart($("#chart"), {
     autoSize: true,
     layout: {background: {type: LWC.ColorType.Solid, color: COL.bg}, textColor: COL.text, fontSize: 11,
