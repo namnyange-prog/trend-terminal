@@ -2,15 +2,20 @@ name: check
 # 점검 도구. Actions → check → Run workflow
 #   what = keys : 원본 공시 연결(SEC 연락처, DART 인증키) 확인
 #   what = tv   : 트레이딩뷰 시세 점검(실시간/지연 여부, 오늘 봉 값, 브라우저 접근)
+#   what = dump : 배포된 데이터 파일을 실행 기록에 압축해 찍기(paths 입력에 쉼표로 경로 나열)
 #   what = ui   : 배포된 웹앱을 실제 브라우저(PC·좁은 PC·휴대폰)로 열어 시세·목록·차트·검색·설정 점검
 on:
   workflow_dispatch:
     inputs:
       what:
-        description: "keys = 공시 연결 / ui = 웹앱 화면 점검 / tv = 트레이딩뷰 시세 점검"
+        description: "keys = 공시 연결 / ui = 웹앱 화면 점검 / tv = 트레이딩뷰 시세 점검 / dump = 데이터 파일 출력"
         type: choice
-        options: [keys, ui, tv]
+        options: [keys, ui, tv, dump]
         default: keys
+      paths:
+        description: "dump 때만: 쉼표로 나열한 데이터 경로(예: data/kr/results.json)"
+        type: string
+        default: ""
 permissions:
   contents: read
 jobs:
@@ -56,3 +61,17 @@ jobs:
           python-version: "3.12"
       - run: pip install -q requests
       - run: python tools/tv_probe.py
+  dump:
+    if: inputs.what == 'dump'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      PYTHONUTF8: "1"
+      DUMP_PATHS: ${{ inputs.paths }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q requests
+      - run: python tools/dump_data.py "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/" "$DUMP_PATHS"
