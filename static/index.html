@@ -119,7 +119,8 @@ aside{background:var(--bg);overflow:hidden;display:flex;flex-direction:column;mi
 .qtag.live{color:var(--mint);border-color:rgba(151,252,228,.35)}
 .qtag.live::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--mint);margin-right:4px;vertical-align:1px;animation:livePulse 1.6s ease-in-out infinite}
 @keyframes livePulse{0%,100%{opacity:1}50%{opacity:.25}}
-.qnote b.pace-hi{color:var(--mint);font-weight:700}
+.legend .pace{margin-left:6px;font-weight:600;color:var(--muted)}
+.legend .pace.hi{color:var(--mint)}
 .qtag.rt{color:var(--mint);border-color:var(--ring)}
 .grade{width:20px;height:20px;border-radius:5px;display:grid;place-items:center;font-weight:800;font-size:12px;color:var(--ink);flex:none}
 .gA{background:var(--gA)}.gB{background:var(--gB)}.gC{background:var(--gC)}.gD{background:var(--gD);color:var(--muted)}
@@ -158,7 +159,7 @@ aside{background:var(--bg);overflow:hidden;display:flex;flex-direction:column;mi
 .toggles button.on{color:var(--mint);background:var(--mintS)}
 #chartWrap{position:relative;flex:1;min-height:0}
 #chart{position:absolute;inset:0}
-.legend{position:absolute;left:12px;top:8px;z-index:5;pointer-events:none;font-size:12px;line-height:1.7;color:var(--text)}
+.legend{position:absolute;left:12px;top:8px;right:76px;z-index:5;pointer-events:none;font-size:12px;line-height:1.7;color:var(--text)}
 .legend .l1 span{margin-right:10px}
 .legend .l2 span{margin-right:12px}
 .legend i{font-style:normal;color:var(--muted);margin-right:3px}
@@ -275,6 +276,7 @@ pre.logview{grid-column:1/-1;margin:0;max-height:260px;overflow:auto;background:
 .gate input{font-size:20px;letter-spacing:4px;text-align:center;text-transform:uppercase;font-family:ui-monospace,Menlo,Consolas,monospace;padding:10px}
 .toast{position:fixed;bottom:40px;left:50%;transform:translateX(-50%);background:var(--elev);border:1px solid var(--line2);padding:10px 16px;border-radius:8px;z-index:200;box-shadow:0 10px 30px rgba(0,0,0,.6);font-size:13px;max-width:min(520px,calc(100vw - 24px));text-align:center}
 ::-webkit-scrollbar{width:8px;height:8px}::-webkit-scrollbar-thumb{background:rgba(151,252,228,.14);border-radius:4px}::-webkit-scrollbar-track{background:transparent}
+@media (max-width:1400px) and (min-width:861px){#hChg .qnote{display:none}}
 @media (max-width:1240px) and (min-width:861px){main{grid-template-columns:280px 1fr 310px}.search{width:220px}.pills{display:none}#phoneBtn span{display:none}}
 
 /* ── 모바일 전용 화면 ── */
@@ -581,7 +583,8 @@ select option{background:#0f2127}
   .nav-arrow{width:36px;height:36px;border-radius:8px;font-size:22px;line-height:1;color:var(--muted);background:var(--panel);border:1px solid var(--line);flex:none}
   .nav-arrow:active{background:var(--hover)}
   .title{flex:1;flex-direction:column;align-items:flex-start;gap:0;min-width:0}
-  #hSym{font-size:17px}
+  #hSym{font-size:17px;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+  #hChg{white-space:nowrap}
   #hName{font-size:12px;max-width:100%}
   #hTag{display:none!important}
   #hPrice{font-size:17px;order:3}
@@ -1379,7 +1382,7 @@ function updateLegend(time) {
   if (S.toggles.ema) l2 += `<span style="color:${COL.ema21}"><i>EMA21</i>${pick(d.series.ema21)}</span>`;
   if (S.toggles.vidya && S.vidya) { const vv = S.vidya.byTime.get(k.time); if (vv) l2 += `<span style="color:${vv.up ? COL.up : COL.down}"><i>VIDYA${vv.up ? "↑" : "↓"}</i>${f(vv.value)}</span>`; }
   if (S.toggles.lv) l2 += `<span style="color:${COL.mint}"><i>피벗</i>${pick(d.series.pivot)}</span><span style="color:${COL.down}"><i>손절</i>${pick(d.series.stop)}</span>`;
-  $("#legend").innerHTML = `<div class="l1 num"><span class="muted">${esc(k.time)}${k.partial ? " · 장중(미완성)" : ""}</span><span class="ohl"><i>시</i>${f(k.open)}</span><span class="ohl"><i>고</i>${f(k.high)}</span><span class="ohl"><i>저</i>${f(k.low)}</span><span><i>종</i><b class="${cls}">${f(k.close)}</b></span><span class="${cls}">${fmtPct(ch, 2)}</span><span><i>거래량</i>${vol}</span></div><div class="l2 num">${l2}</div>`;
+  $("#legend").innerHTML = `<div class="l1 num"><span class="muted">${k.partial ? esc(k.time.slice(5)) + " 장중" : esc(k.time)}</span><span class="ohl"><i>시</i>${f(k.open)}</span><span class="ohl"><i>고</i>${f(k.high)}</span><span class="ohl"><i>저</i>${f(k.low)}</span><span><i>종</i><b class="${cls}">${f(k.close)}</b></span><span class="${cls}">${fmtPct(ch, 2)}</span><span><i>거래량</i>${vol}${k.partial && d.live && d.live.pace != null && d.live.date === k.time ? `<b class="pace${d.live.pace >= 1.4 ? " hi" : ""}" title="지금까지 거래량을 장 진행 비율로 환산해 최근 50일 평균과 비교(지연 반영)">페이스 ${d.live.pace.toFixed(1)}배</b>` : ""}</span></div><div class="l2 num">${l2}</div>`;
 }
 
 // ═════════════ 목록 ═════════════
@@ -1648,7 +1651,7 @@ function renderHeader(d) {
   $("#hPrice").textContent = fmtPx(L.close, d.currency);
   const ch = L.change != null ? L.change * 100 : null;
   $("#hChg").innerHTML = `<span class="${ch >= 0 ? "up" : "down"}">${fmtPct(ch, 2)}</span>` +
-    (d.live && d.live.src === "tv" ? `<span class="qtag live" title="트레이딩뷰 무료 시세(${d.live.delay ? d.live.delay + "분 지연" : "실시간"})로 오늘 봉을 30초마다 다시 그립니다. 피벗·등급·신호는 ${esc(d.last.date)} 종가 기준이고, 장 마감 뒤 스캔이 확정 봉으로 맞춥니다">장중 · ${d.live.delay ? d.live.delay + "분 지연" : "실시간"}</span><span class="muted qnote" style="font-size:11px"> ${esc(d.live.asof)} 갱신${d.live.pace != null ? ` · 거래량 페이스 <b class="${d.live.pace >= 1.4 ? "pace-hi" : ""}">${d.live.pace.toFixed(1)}배</b>` : ""}</span>`
+    (d.live && d.live.src === "tv" ? `<span class="qtag live" title="장중 오늘 봉: 트레이딩뷰 무료 시세(${d.live.delay ? d.live.delay + "분 지연" : "실시간"})로 30초마다 다시 그립니다(${esc(d.live.asof)} 갱신). 피벗·등급·신호는 ${esc(d.last.date)} 종가 기준이고, 장 마감 뒤 스캔이 확정 봉으로 맞춥니다">${d.live.delay ? d.live.delay + "분 지연" : "실시간"}</span><span class="muted qnote" style="font-size:11px"> ${esc(d.live.asof)} 갱신</span>`
       : d.live ? `<span class="qtag" title="장이 끝나기 전 봉은 흐리게 그리고, 피벗·등급·신호는 ${esc(d.last.date)} 종가로 계산합니다">장중</span><span class="muted qnote" style="font-size:11px"> 신호는 ${esc(d.last.date.slice(5))} 종가 기준</span>` : "");
   paintQuotes();
 }
