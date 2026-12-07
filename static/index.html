@@ -36,17 +36,6 @@
   --hatch:repeating-linear-gradient(135deg,rgba(var(--mint-rgb),.06) 0 1.5px,transparent 1.5px 7px);
   --shadow:inset 0 1px 0 rgba(255,255,255,.045),0 18px 40px -22px rgba(0,0,0,.8);
 }
-/* 미국 약세(공매도·풋 후보) 탭: 클로드 주황 계열 */
-:root.bear{
-  --bg:#1a0e09; --panel:#2a1810; --panel2:#21130c; --hover:#3a2117; --elev:#43271b;
-  --mint:#D97757; --mint-rgb:217,119,87; --teal:#E9A27F; --teal-rgb:233,162,127; --deep:#B9583B; --ink:#200e06;
-  --mint-hi:#F0A07F; --mint-lo:#D97757;
-  --text:rgba(253,241,235,.93); --muted:rgba(242,221,210,.64); --dim:rgba(234,208,195,.46); --white:#fff8f4;
-  --gA:#D97757; --gB:#C98B6D; --gD:rgba(242,221,210,.16);
-  --glass:linear-gradient(180deg,rgba(56,32,22,.9),rgba(33,19,12,.93));
-  --raised:linear-gradient(180deg,#523022,#3e2318);
-  --well:rgba(22,9,4,.45);
-}
 .sideseg{display:flex;gap:4px;padding:8px 10px 2px}
 .sideseg button{flex:1 1 0;padding:7px 8px;border-radius:8px;border:1px solid var(--line2);background:var(--panel);color:var(--muted);font-weight:700;font-size:12.5px;white-space:nowrap}
 .sideseg button small{font-weight:500;opacity:.75;margin-left:4px;font-size:11px}
@@ -670,18 +659,6 @@ select option{background:#0f2127}
   .hm-map{height:300px}
   .dlg{border-radius:0}
   .gate .dlg{border-radius:18px}
-}
-/* 약세 테마: 고정색으로 칠해진 곳들 */
-:root.bear .row.sel{background-color:#3d2217}
-:root.bear .dlg,:root.bear .dlg header,:root.bear .dlg footer{background:#2a1810}
-:root.bear .toast,:root.bear .rl[data-tip]:hover::before{background:#43271b}
-:root.bear .rl .bdg,:root.bear .rl.alert-on::after{box-shadow:0 0 0 2px #2a1810}
-:root.bear select option{background:#2a1810}
-:root.bear .modal,:root.bear body.searching::after{background:rgba(20,8,4,.72)}
-@media (max-width:860px){
-  :root.bear #top{background:rgba(26,14,9,.82)}
-  :root.bear .mbar{background:rgba(42,24,16,.93)}
-  :root.bear #mnav{background:rgba(26,14,9,.9)}
 }
 </style>
 </head>
@@ -1892,26 +1869,14 @@ async function loadFund(sym, seq) {
 
 // ═════════════ 스캔 ═════════════
 const MK_NAME = {us: "미국", kr: "한국", ub: "미국 약세"};
-const COL_BULL = Object.assign({}, COL);
-const COL_BEAR = {mint: "#D97757", grid: "rgba(217,119,87,0.05)", line: "rgba(217,119,87,0.1)", bandOn: "rgba(217,119,87,0.75)", label: "#4a2a1d",
-  text: "rgba(242,221,210,0.64)", cross: "rgba(242,221,210,0.35)"};
-function syncSide() {     // 시장 버튼·강세/약세 버튼·주황 테마를 지금 시장(S.market)에 맞춤
+function syncSide() {     // 시장 버튼·강세/약세 버튼을 지금 시장(S.market)에 맞춤(색은 강세·약세 같음)
   const bear = isBear(), base = S.market === "kr" ? "kr" : "us";
   $$("#mktSeg button").forEach((b) => b.classList.toggle("on", b.dataset.m === base));
   $("#sideSeg").classList.toggle("hidden", !ST || base !== "us");
   $$("#sideSeg button").forEach((b) => b.classList.toggle("on", b.dataset.s === S.market));
-  document.documentElement.classList.toggle("bear", bear);
-  const tc = document.querySelector('meta[name="theme-color"]'); if (tc) tc.setAttribute("content", bear ? "#1a0e09" : "#071217");
   const fb = $('#filters button[data-f="buy"]'); if (fb) fb.textContent = W().ok;
   const f12 = $('#filters button[data-f="s12"]'); if (f12) f12.classList.toggle("hidden", bear);
   if (bear && S.filter === "s12") { S.filter = "all"; $$("#filters button").forEach((b) => b.classList.toggle("on", b.dataset.f === "all")); }
-  Object.assign(COL, COL_BULL, bear ? COL_BEAR : {});
-  if (C.chart) {
-    C.chart.applyOptions({layout: {textColor: COL.text, panes: {separatorColor: COL.line}}, grid: {vertLines: {color: COL.grid}, horzLines: {color: COL.grid}},
-      crosshair: {vertLine: {color: COL.cross, labelBackgroundColor: COL.label}, horzLine: {color: COL.cross, labelBackgroundColor: COL.label}},
-      rightPriceScale: {borderColor: COL.line}, timeScale: {borderColor: COL.line}});
-    if (C.rs) C.rs.applyOptions({color: COL.mint});
-  }
 }
 function setScanBusy(on) {
   const b = $("#scanBtn");
@@ -2294,7 +2259,9 @@ function secGo(k) {
 const WD_IDX = {Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6};
 const SESS = [
   {key: "kr", name: "한국장", tz: "Asia/Seoul", parts: [{k: "open", n: "정규장", a: 540, b: 930}]},
-  {key: "us", name: "미국장", tz: "America/New_York", parts: [{k: "ext", n: "프리마켓", a: 240, b: 570}, {k: "open", n: "정규장", a: 570, b: 960}, {k: "ext", n: "애프터마켓", a: 960, b: 1200}]},
+  // 2026-12-06(일) 밤부터 23/5: 야간 거래 21:00–다음 날 04:00(일~목 밤 시작), 20:00–21:00 매일 1시간 휴장, 금 20:00–일 21:00 주말 휴장
+  {key: "us", name: "미국장", tz: "America/New_York", parts: [{k: "ext", n: "프리마켓", a: 240, b: 570}, {k: "open", n: "정규장", a: 570, b: 960}, {k: "ext", n: "애프터마켓", a: 960, b: 1200},
+    {k: "ext", n: "야간 거래", a: 1260, b: 1680, d: [0, 1, 2, 3, 4]}], pause: {a: 1200, b: 1260, n: "일시 휴장(1시간)"}},
 ];
 function tzNow(tz) {
   try {
@@ -2309,8 +2276,14 @@ function sessState(M) {
   const t = tzNow(M.tz), wk = t.wd >= 1 && t.wd <= 5, reg = M.parts.find((p) => p.k === "open");
   let next = null;
   for (let d = 0; d < 8 && next == null; d++) { const w = (t.wd + d) % 7; if (w >= 1 && w <= 5) { const x = d * 1440 + reg.a - t.min; if (x > 0) next = x; } }
-  if (wk) for (const p of M.parts) if (t.min >= p.a && t.min < p.b) return {cur: p, left: p.b - t.min, frac: (t.min - p.a) / (p.b - p.a), next, wk};
-  return {cur: null, next, wk};
+  for (const p of M.parts) {          // d = 시작 요일(없으면 월~금). 자정을 넘는 구간(b > 1440)은 전날 시작분도 봄
+    const days = p.d || [1, 2, 3, 4, 5];
+    for (const [wd, m] of [[t.wd, t.min], [(t.wd + 6) % 7, t.min + 1440]])
+      if (days.includes(wd) && m >= p.a && m < p.b) return {cur: p, left: p.b - m, frac: (m - p.a) / (p.b - p.a), next, wk};
+  }
+  const pause = M.pause && t.wd >= 1 && t.wd <= 4 && t.min >= M.pause.a && t.min < M.pause.b ? M.pause : null;
+  const friNight = M.pause && t.wd === 5 && t.min >= M.pause.a;        // 금요일 20시 이후는 주말 휴장
+  return {cur: null, next, wk: wk && !friNight, pause, pauseLeft: pause ? pause.b - t.min : 0};
 }
 const fmtDur = (m) => { m = Math.max(0, Math.round(m)); const h = Math.floor(m / 60), mm = m % 60; return h >= 24 ? `${Math.floor(h / 24)}일 ${h % 24}시간` : h ? `${h}시간 ${mm}분` : `${mm}분`; };
 const kstAt = (mins) => new Intl.DateTimeFormat("ko-KR", {timeZone: "Asia/Seoul", weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23"}).format(new Date(Date.now() + mins * 60000));
@@ -2342,11 +2315,11 @@ function clockTick(force) {
       chip = `<span class="chip ${st.cur.k}">${st.cur.n}</span>`;
       lft = `${st.cur.k === "open" ? "마감" : "끝"}까지 ${fmtDur(st.left)}`;
       pg = `<div class="pg"><i style="width:${(st.frac * 100).toFixed(1)}%"></i></div>`;
-      if (M.key === "us") sub = st.cur.k === "open" ? `한국 시간 ${kstAt(st.left)} 마감` : (st.cur.n === "프리마켓" ? `정규장 한국 시간 ${kstAt(st.next)} 개장` : "다음 정규장 " + kstAt(st.next));
+      if (M.key === "us") sub = st.cur.k === "open" ? `한국 시간 ${kstAt(st.left)} 마감` : (st.cur.n !== "애프터마켓" ? `정규장 한국 시간 ${kstAt(st.next)} 개장` : "다음 정규장 " + kstAt(st.next));
       else sub = "09:00–15:30 · 마감 동시호가 15:20부터";
     } else {
-      chip = `<span class="chip closed">${st.wk ? "장 마감" : "주말 휴장"}</span>`;
-      lft = st.next != null ? `개장까지 ${fmtDur(st.next)}` : "";
+      chip = `<span class="chip closed">${st.pause ? st.pause.n : st.wk ? "장 마감" : "주말 휴장"}</span>`;
+      lft = st.pause ? `야간 거래까지 ${fmtDur(st.pauseLeft)}` : st.next != null ? `개장까지 ${fmtDur(st.next)}` : "";
       sub = st.next != null ? `다음 정규장 한국 시간 ${kstAt(st.next)}` : "";
     }
     return `<div class="ss"><div class="a"><b>${M.name}</b>${chip}<span class="lft">${lft}</span></div>${pg}<div class="b">${esc(sub)}</div></div>`;

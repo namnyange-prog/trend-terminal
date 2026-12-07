@@ -121,11 +121,11 @@ async def run(b, tag, w, h, mobile):
     if mobile:
         await click('#mnav button[data-v="list"]', "목록 탭(약세)", wait=500)
     if await click('#sideSeg button[data-s="ub"]', "약세 전환", wait=6000):
-        r = await pg.evaluate("""() => ({m: S.market, bear: document.documentElement.classList.contains('bear'), rows: S.rows.length, date: S.scanDate,
+        r = await pg.evaluate("""() => ({m: S.market, rows: S.rows.length, date: S.scanDate,
             st: [...new Set(S.rows.map(x => stLabel(x['상태'])))], side: [...new Set(S.rows.map(x => x._side))],
             lp: [...document.querySelectorAll('#list .lp')].filter(e => e.textContent.trim()).length})""")
         NOTES.append(f"[{tag}] 약세: {r}")
-        if r["m"] != "ub" or not r["bear"]:
+        if r["m"] != "ub":
             ISSUES.append(f"[{tag}] 약세 전환 안 됨: {r}")
         if not r["rows"]:
             ISSUES.append(f"[{tag}] 약세 후보 없음")
@@ -150,8 +150,8 @@ async def run(b, tag, w, h, mobile):
         if mobile:
             await click('#mnav button[data-v="list"]', "목록 탭(강세 복귀)", wait=500)
         await click('#sideSeg button[data-s="us"]', "강세 복귀", wait=5000)
-        back = await pg.evaluate("({m: S.market, bear: document.documentElement.classList.contains('bear'), rows: S.rows.length})")
-        if back["m"] != "us" or back["bear"] or not back["rows"]:
+        back = await pg.evaluate("({m: S.market, rows: S.rows.length})")
+        if back["m"] != "us" or not back["rows"]:
             ISSUES.append(f"[{tag}] 강세 복귀 이상: {back}")
         if mobile:
             await click('#mnav button[data-v="home"]', "홈 탭(약세 점검 뒤)", wait=500)
