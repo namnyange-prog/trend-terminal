@@ -1,6 +1,6 @@
 """배포된 웹앱(GitHub Pages)을 실제 브라우저로 열어 점검합니다(실제 시세·실제 데이터).
 GitHub → Actions → check → Run workflow → what: ui 로 실행. 결과는 실행 기록(로그)에 나옵니다.
-점검: 처음 화면·시세판·섹터 맵·캘린더·할 일, 두 시장 목록·차트·검색·필터·정렬·설정, 휴대폰 화면 전환,
+점검: 처음 화면·시세판·섹터 맵·캘린더·할 일, 두 시장 목록·차트·검색·필터·정렬·설정, 미국 약세 탭(전환·차트·공매도 계획), 휴대폰 화면 전환,
       콘솔 오류·실패한 요청·가로 넘침, 차트 파일이 실제로 열리는지(상위 종목), 처음 열리는 데 걸린 시간."""
 import asyncio
 import json
@@ -116,6 +116,45 @@ async def run(b, tag, w, h, mobile):
             await click('#mnav button[data-v="home"]', "홈 탭", wait=600)
         else:
             await click("#rlHome", "홈", wait=600)
+    # 미국 약세(공매도·풋 후보): 전환 버튼 → 주황 테마·목록·차트 파일·공매도 계획 → 강세로 복귀
+    await click('#mktSeg button[data-m="us"]', "시장 us(약세 전)", wait=3000)
+    if mobile:
+        await click('#mnav button[data-v="list"]', "목록 탭(약세)", wait=500)
+    if await click('#sideSeg button[data-s="ub"]', "약세 전환", wait=6000):
+        r = await pg.evaluate("""() => ({m: S.market, bear: document.documentElement.classList.contains('bear'), rows: S.rows.length, date: S.scanDate,
+            st: [...new Set(S.rows.map(x => stLabel(x['상태'])))], side: [...new Set(S.rows.map(x => x._side))],
+            lp: [...document.querySelectorAll('#list .lp')].filter(e => e.textContent.trim()).length})""")
+        NOTES.append(f"[{tag}] 약세: {r}")
+        if r["m"] != "ub" or not r["bear"]:
+            ISSUES.append(f"[{tag}] 약세 전환 안 됨: {r}")
+        if not r["rows"]:
+            ISSUES.append(f"[{tag}] 약세 후보 없음")
+        elif r["side"] != ["bear"]:
+            ISSUES.append(f"[{tag}] 약세 목록에 강세 줄이 섞임: {r['side']}")
+        bad = await pg.evaluate("""async () => { const out = [];
+            for (const x of S.rows.slice(0, 12)) { try { const d = await api(`/api/chart?market=ub&symbol=${encodeURIComponent(x['종목'])}`);
+              if (!d || !d.series || d.series.candles.length < 100 || d.side !== 'bear') out.push(x['종목'] + ':이상'); } catch (e) { out.push(x['종목'] + ':' + e.message.slice(0, 40)); } }
+            return out; }""")
+        if bad:
+            ISSUES.append(f"[{tag}] 약세 차트 파일 문제: {bad}")
+        for f in ("buy", "near", "ab", "all"):
+            await click(f'#filters button[data-f="{f}"]', f"약세 필터 {f}", wait=200)
+        if r["rows"]:
+            await click("#list .row", "약세 첫 종목", wait=3500)
+            if mobile:
+                await click('#mnav button[data-v="panel"]', "약세 분석 탭", wait=600)
+            p = await pg.evaluate("({ok: !!S.chartData, side: S.chartData && S.chartData.side, plan: $('#right').innerText.includes('공매도 계획'), tmpl: $('#right').innerText.includes('하락 추세 템플릿')})")
+            NOTES.append(f"[{tag}] 약세 차트·분석: {p}")
+            if not (p["ok"] and p["side"] == "bear" and p["plan"] and p["tmpl"]):
+                ISSUES.append(f"[{tag}] 약세 차트·분석 이상: {p}")
+        if mobile:
+            await click('#mnav button[data-v="list"]', "목록 탭(강세 복귀)", wait=500)
+        await click('#sideSeg button[data-s="us"]', "강세 복귀", wait=5000)
+        back = await pg.evaluate("({m: S.market, bear: document.documentElement.classList.contains('bear'), rows: S.rows.length})")
+        if back["m"] != "us" or back["bear"] or not back["rows"]:
+            ISSUES.append(f"[{tag}] 강세 복귀 이상: {back}")
+        if mobile:
+            await click('#mnav button[data-v="home"]', "홈 탭(약세 점검 뒤)", wait=500)
     # 검색: 결과가 나오는지 + 목록이 다른 요소에 가려지지 않는지(휴대폰은 화면 탭마다)
     word = await pg.evaluate("(S.rows[0] || {})['종목'] || 'A'")
     for v in (["home", "list", "chart", "panel"] if mobile else ["home"]):

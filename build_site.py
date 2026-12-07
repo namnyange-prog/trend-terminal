@@ -11,6 +11,7 @@
   site/data/{us,kr}/results.json       스캔 결과(PC 앱의 스캔 결과 목록과 같음)
   site/data/{us,kr}/c/<종목>.json       후보·관심 종목 차트와 계산 결과(PC 앱의 차트 화면과 같음)
   site/data/{us,kr}/index.json          검색용 목록
+  site/data/ub/…                        미국 약세(공매도·풋 후보) 결과·차트·검색 목록(bear.py)
 계좌 금액·위험 설정·보유 종목은 휴대폰에만 저장되고, 수량·비중·보유 신호는 휴대폰에서 다시 계산합니다.
 """
 from __future__ import annotations
@@ -210,6 +211,8 @@ def build(markets: list) -> int:
                     ts.console(f"  (지난 결과 보관 실패: {e})")
             break
         app.settings.pop("refresh", None)
+        if m == "us":
+            build_bear(app, summary)
     state = app.state(False)
     state.update(static=True, built=dt.datetime.now(ta.KST).strftime("%Y-%m-%d %H:%M"), summary=summary,
                  repo=os.environ.get("GITHUB_REPOSITORY", ""))
@@ -219,6 +222,74 @@ def build(markets: list) -> int:
     ts.flush_console()
     bad = [m for m in markets if summary.get(m, {}).get("error")]
     return 1 if len(bad) == len(markets) else 0
+
+
+def build_bear(app, summary: dict) -> None:
+    """미국 강세 스캔 뒤 같은 가격 데이터로 약세(공매도·풋 후보) 스캔 → site/data/ub/."""
+    import bear
+    m, out = "ub", SITE / "data" / "ub"
+    last_good = ta.CACHE / "last_site" / m
+    ts.console("\n===== 미국 약세 스캔 =====")
+    t0 = time.time()
+    try:
+        if summary.get("us", {}).get("stale") or app.scan["us"].get("error"):
+            raise RuntimeError("미국 강세 스캔이 실패해 가격 데이터가 없습니다")
+        cfg = ta.cfg_for("us", app.settings)
+        res = bear.scan(app, cfg)
+        rs_all = res.pop("_rs_all", None)
+        res["fx"] = app.fx_rate()
+        res["scan_log"] = res["report"].splitlines()
+        res["coverage"] = (summary.get("us") or {}).get("coverage")
+        res["error"] = None
+        shutil.rmtree(out, ignore_errors=True)
+        jdump(out / "results.json", res)
+        index, nbytes, fails = [], 0, []
+        cfgv = ta.cfg_for("us", app.settings)
+        for r in res["rows"]:
+            sym = str(r["종목"])
+            try:
+                d = bear.build_chart(app, sym, rs_all)
+                hit = app.fund_cache.get(("us", d["meta"]["yf"]))
+                f = (hit or (None, {}))[1] or {}
+                fv = ts.fund_view(f, cfgv)
+                sc, g, why = bear.bear_earnings_grade(f, cfgv.eps_min, cfgv.rev_min)
+                d["fund"] = dict(fv, score=sc, grade=g, why=why, side="bear")
+                fn = safe_name(d["meta"]["sym"])
+                nbytes += jdump(out / "c" / f"{fn}.json", d)
+                index.append({"sym": d["meta"]["sym"], "name": d["meta"].get("name"), "mkt": d["meta"].get("mkt"), "f": fn})
+            except Exception as e:  # noqa: BLE001
+                fails.append(f"{sym}: {ta.friendly(e)}")
+        jdump(out / "index.json", index)
+        mism = consistency(res["rows"], out)
+        if mism:
+            res["mismatch"] = mism[:20]
+            jdump(out / "results.json", res)
+        summary[m] = {"date": res["date"], "count": len(res["rows"]), "charts": len(index), "chart_mb": round(nbytes / 1e6, 1),
+                      "coverage": res["coverage"], "error": None, "chart_fail": fails[:20], "mismatch": mism[:20]}
+        ts.console(f"  미국 약세: 후보 {len(res['rows'])}개, 차트 {len(index)}개({nbytes / 1e6:.1f}MB), {time.time() - t0:.0f}초")
+        ts.console(f"  약세 스캔·차트 일치 점검: {'이상 없음' if not mism else str(len(mism)) + '개 불일치 — ' + '; '.join(mism[:5])}")
+        if fails:
+            ts.console(f"  약세 차트 실패 {len(fails)}개: {'; '.join(fails[:5])}")
+        try:
+            if last_good.exists():
+                shutil.rmtree(last_good)
+            shutil.copytree(out, last_good)
+        except OSError as e:
+            ts.console(f"  (지난 약세 결과 보관 실패: {e})")
+    except Exception as e:  # noqa: BLE001
+        ts._FLOG.exception("약세 스캔 실패")
+        err = ta.friendly(e)
+        ts.console(f"  ! 미국 약세 스캔 실패: {err}")
+        shutil.rmtree(out, ignore_errors=True)
+        if (last_good / "results.json").exists():
+            shutil.copytree(last_good, out, dirs_exist_ok=True)
+            old = json.loads((out / "results.json").read_text(encoding="utf-8"))
+            old["stale"] = f"이번 약세 스캔 실패({err}) — 지난 결과({old.get('date') or '?'}) 표시 중"
+            jdump(out / "results.json", old)
+        else:
+            jdump(out / "results.json", {"rows": [], "date": None, "error": err, "side": "bear"})
+            jdump(out / "index.json", [])
+        summary[m] = {"date": None, "count": 0, "error": err, "chart_fail": []}
 
 
 def make_shell(state: dict) -> None:
@@ -250,7 +321,8 @@ def make_shell(state: dict) -> None:
     m = re.search(r"const SHELL_FILES = \[(.*?)\];", sw, re.S)
     assert m, "sw.js 변환 실패: SHELL_FILES"
     files = ["./" if f == "/" else f.lstrip("/") for f in re.findall(r'"([^"]+)"', m.group(1))]
-    files += ["data/state.json", "data/kr/results.json", "data/us/results.json", "data/kr/index.json", "data/us/index.json"]
+    files += ["data/state.json", "data/kr/results.json", "data/us/results.json", "data/kr/index.json", "data/us/index.json",
+              "data/ub/results.json", "data/ub/index.json"]
     sw = sw[:m.start()] + "const SHELL_FILES = [" + ", ".join(json.dumps(f) for f in files) + "];" + sw[m.end():]
     sw = sw.replace('const hit = await caches.match(req, {cacheName: DATA});', 'const hit = await caches.match(req);')
     sw = sw.replace('const CACHE_API = /^\\/api\\/(state|results|chart|positions|fund)$/;', 'const CACHE_API = /\\/data\\/.+\\.json$/;')
