@@ -155,6 +155,8 @@ async def run(b, tag, w, h, mobile):
             ISSUES.append(f"[{tag}] 강세 복귀 이상: {back}")
         if mobile:
             await click('#mnav button[data-v="home"]', "홈 탭(약세 점검 뒤)", wait=500)
+        else:
+            await click("#rlHome", "홈(약세 점검 뒤)", wait=600)
     # 검색: 결과가 나오는지 + 목록이 다른 요소에 가려지지 않는지(휴대폰은 화면 탭마다)
     word = await pg.evaluate("(S.rows[0] || {})['종목'] || 'A'")
     for v in (["home", "list", "chart", "panel"] if mobile else ["home"]):
