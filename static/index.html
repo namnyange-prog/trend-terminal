@@ -109,6 +109,8 @@ aside{background:var(--bg);overflow:hidden;display:flex;flex-direction:column;mi
 .r1{display:flex;align-items:center;gap:8px}
 .r1 .sym{font-weight:700;color:var(--white);font-size:13px;white-space:nowrap}
 .r1 .nm{color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1}
+.r1 .secx{flex:0 1 auto;min-width:0;max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10.5px;line-height:16px;color:var(--dim);border:1px solid var(--line2);border-radius:4px;padding:0 5px;cursor:pointer}
+.r1 .secx:hover{color:var(--mint);border-color:rgba(151,252,228,.4)}
 .r2{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;margin-top:4px;font-size:11.5px;color:var(--muted)}
 .r2 .sc{margin-left:auto;color:var(--text);font-weight:600}
 .r1 .lp{margin-left:auto;white-space:nowrap;font-size:12.5px;color:var(--text);font-weight:600;flex:none;border-radius:4px;padding:0 3px;transition:background-color .6s}
@@ -1532,7 +1534,7 @@ function renderList() {
     for (const x of rows) {
       const sym = String(x["종목"]);
       html += `<div class="row${S.sel === sym ? " sel" : ""}" data-sym="${esc(sym)}">
-        <div class="r1"><span class="grade ${gradeClass(x["등급"])}">${esc(x["등급"])}</span><span class="sym">${esc(isUS() ? sym : x["종목명"])}</span><span class="nm">${esc(isUS() ? shortName(x["종목명"]) : sym)}</span><span class="lp num"></span></div>
+        <div class="r1"><span class="grade ${gradeClass(x["등급"])}">${esc(x["등급"])}</span><span class="sym">${esc(isUS() ? sym : x["종목명"])}</span><span class="nm">${esc(isUS() ? shortName(x["종목명"]) : sym)}</span>${x["섹터"] && x["섹터"] !== "미분류" ? `<span class="secx" data-sec="${esc(x["섹터"])}" title="${esc(x["섹터"])}${x["산업"] ? " · " + esc(x["산업"]) : ""} — 누르면 이 섹터만">${esc(x["섹터"])}</span>` : ""}<span class="lp num"></span></div>
         <div class="r2"><span class="st ${stClass(x["상태"])}">${esc(x["상태"])}</span><span class="num pv">피벗 ${fmtPct(x["피벗대비%"])}</span><span class="num">RS ${x["RS등급"] ?? "—"}</span>${x["스테이지"] === "1→2 전환" ? `<span class="st st-s12" title="1단계 바닥에서 2단계로 전환 초기(200일선 상승 전환 ${x["200일선상승일"] ?? "—"}일째)">1→2</span>` : ""}${x["실적등급"] && x["실적등급"] !== "-" ? `<span class="eg">실적<b class="lt-${esc(x["실적등급"])}">${esc(x["실적등급"])}</b></span>` : ""}${holdReason(x) ? `<span class="st st-wait" title="피벗 근처지만 지금은 매수 수량 0">보류·${esc(holdReason(x))}</span>` : ""}<span class="sc num">${x["종합점수"] != null ? Number(x["종합점수"]).toFixed(0) : "—"}</span></div></div>`;
     }
   } else if (S.tab === "pos") {
@@ -2523,6 +2525,8 @@ function bind() {
   $("#alertCopy").onclick = copyAlerts;
   $("#sortSel").value = S.sort; $("#sortSel").onchange = (e) => { S.sort = e.target.value; store.set("sort", S.sort); renderList(); };
   $("#list").onclick = (e) => {
+    const sc = e.target.closest(".secx");
+    if (sc) { e.stopPropagation(); S.sector = sc.dataset.sec; renderList(); $("#list").scrollTop = 0; toast(`${S.sector} 섹터만 목록에 표시합니다`, 1500); return; }
     const r = e.target.closest(".row"); if (!r || !r.dataset.sym) return;
     if (r.dataset.mkt && r.dataset.mkt !== S.market) { S.market = r.dataset.mkt; store.set("market", S.market); $$("#mktSeg button").forEach((b) => b.classList.toggle("on", b.dataset.m === S.market)); setPlaceholder(); loadResults(); }
     openSymbol(r.dataset.sym, {scroll: false});
