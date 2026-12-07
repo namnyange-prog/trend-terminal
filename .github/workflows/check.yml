@@ -1,14 +1,15 @@
 name: check
 # 점검 도구. Actions → check → Run workflow
 #   what = keys : 원본 공시 연결(SEC 연락처, DART 인증키) 확인
+#   what = tv   : 트레이딩뷰 시세 점검(실시간/지연 여부, 오늘 봉 값, 브라우저 접근)
 #   what = ui   : 배포된 웹앱을 실제 브라우저(PC·좁은 PC·휴대폰)로 열어 시세·목록·차트·검색·설정 점검
 on:
   workflow_dispatch:
     inputs:
       what:
-        description: "keys = 공시 연결 / ui = 웹앱 화면 점검"
+        description: "keys = 공시 연결 / ui = 웹앱 화면 점검 / tv = 트레이딩뷰 시세 점검"
         type: choice
-        options: [keys, ui]
+        options: [keys, ui, tv]
         default: keys
 permissions:
   contents: read
@@ -42,3 +43,16 @@ jobs:
           python-version: "3.12"
       - run: pip install -q playwright && python -m playwright install --with-deps chromium > /dev/null
       - run: python tools/ui_check.py "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/"
+  tv:
+    if: inputs.what == 'tv'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q requests
+      - run: python tools/tv_probe.py
