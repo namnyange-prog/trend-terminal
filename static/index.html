@@ -116,6 +116,10 @@ aside{background:var(--bg);overflow:hidden;display:flex;flex-direction:column;mi
 .r1 .lp.flash-up{background:rgba(52,211,160,.22)}.r1 .lp.flash-down{background:rgba(237,112,136,.22)}
 .pv.cross{color:var(--mint);font-weight:700}
 .qtag{display:inline-block;font-size:10.5px;color:var(--muted);border:1px solid var(--line2);border-radius:4px;padding:0 4px;margin-left:6px;vertical-align:2px;white-space:nowrap}
+.qtag.live{color:var(--mint);border-color:rgba(151,252,228,.35)}
+.qtag.live::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--mint);margin-right:4px;vertical-align:1px;animation:livePulse 1.6s ease-in-out infinite}
+@keyframes livePulse{0%,100%{opacity:1}50%{opacity:.25}}
+.qnote b.pace-hi{color:var(--mint);font-weight:700}
 .qtag.rt{color:var(--mint);border-color:var(--ring)}
 .grade{width:20px;height:20px;border-radius:5px;display:grid;place-items:center;font-weight:800;font-size:12px;color:var(--ink);flex:none}
 .gA{background:var(--gA)}.gB{background:var(--gB)}.gC{background:var(--gC)}.gD{background:var(--gD);color:var(--muted)}
@@ -1288,6 +1292,80 @@ function applyChart(d) {
   $("#empty").classList.add("hidden");
   updateLegend(null);
 }
+// ── 장중 오늘 봉: 트레이딩뷰 무료 시세(미국 15분·한국 20분 지연)로 30초마다 다시 그림 ──
+// 신호·등급·피벗은 확정 종가 기준 그대로. 장 마감 뒤 스캔이 확정 봉으로 바꿔 줍니다.
+const LIVE = {timer: null, busy: false, key: ""};
+const LIVE_EVERY = 30000;
+function liveMarket() { return S.market === "kr" ? SESS[0] : SESS[1]; }
+function liveWindow() {          // 정규장 + 지연 시간만큼(마감 직후 지연 값까지 받음)
+  const M = liveMarket(), reg = M.parts.find((p) => p.k === "open"), t = tzNow(M.tz), delay = S.market === "kr" ? 20 : 15;
+  if (t.wd < 1 || t.wd > 5) return null;
+  if (t.min < reg.a || t.min > reg.b + delay + 5) return null;
+  const seen = Math.min(reg.b, t.min - delay);           // 지연을 빼면 지금 보이는 값은 장 시작 후 몇 분까지인지
+  return {delay, frac: Math.max(0.02, Math.min(1, (seen - reg.a) / (reg.b - reg.a)))};
+}
+function localDate(tz, ms) { try { return new Intl.DateTimeFormat("sv-SE", {timeZone: tz}).format(new Date(ms)); } catch (e) { return new Date(ms).toISOString().slice(0, 10); } }
+async function tvQuote(meta) {
+  const ep = S.market === "kr" ? "korea" : "america";
+  const cols = ["open", "high", "low", "close", "volume", "time", "update_mode", "exchange"];
+  const tv = String(meta.tv || "");
+  const body = tv.includes(":") ? {symbols: {tickers: [tv]}, columns: cols}
+    : {filter: [{left: "name", operation: "equal", right: String(meta.sym).replace("-", ".")}], symbols: {query: {types: ["stock", "fund", "dr"]}}, columns: cols, range: [0, 10]};
+  const r = await fetch(`https://scanner.tradingview.com/${ep}/scan`, {method: "POST", body: JSON.stringify(body), headers: {"Content-Type": "text/plain"}});
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  const rows = (await r.json()).data || [];
+  const main = ["NASDAQ", "NYSE", "AMEX", "NYSE ARCA", "CBOE", "KRX"];
+  const row = rows.find((x) => main.includes(x.d[7])) || rows[0];
+  if (!row) return null;
+  const o = {}; cols.forEach((k, i) => { o[k] = row.d[i]; });
+  return o;
+}
+function liveStop() { clearInterval(LIVE.timer); LIVE.timer = null; }
+function liveStart() {
+  liveStop();
+  const d = S.chartData; if (!d) return;
+  LIVE.key = S.market + ":" + d.meta.sym;
+  LIVE.timer = setInterval(liveTick, LIVE_EVERY);
+  liveTick();
+}
+async function liveTick() {
+  const d = S.chartData;
+  if (!d || LIVE.busy || document.hidden || LIVE.key !== S.market + ":" + d.meta.sym) return;
+  const w = liveWindow(); if (!w) return;
+  const M = liveMarket(), today = localDate(M.tz, Date.now());
+  if (!d.liveOwn) { d.series = Object.assign({}, d.series, {candles: d.series.candles.slice(), volume: d.series.volume.slice()}); d.liveOwn = true; }   // 캐시된 원본(보유 신호 계산용)은 건드리지 않음
+  const cs = d.series.candles, vs = d.series.volume;
+  const fin = cs.filter((x) => !x.partial);
+  if (!fin.length || fin[fin.length - 1].time >= today) return;      // 오늘 확정 봉이 이미 있음
+  LIVE.busy = true;
+  try {
+    const q = await tvQuote(d.meta);
+    if (!q || !(q.close > 0) || !(q.open > 0) || !q.time) return;
+    if (localDate(M.tz, q.time * 1000) !== today) return;              // 아직 어제 봉(장 시작 직후 지연 구간)
+    if (S.chartData !== d) return;                                      // 그사이 다른 종목으로 바뀜
+    const pr = d.currency === "KRW" ? 0 : (d.precision || 2), rd = (v) => Math.round(v * 10 ** pr) / 10 ** pr;
+    const prev = fin[fin.length - 1].close;
+    const bar = {time: today, open: rd(q.open), high: rd(Math.max(q.high, q.open, q.close)), low: rd(Math.min(q.low, q.open, q.close)), close: rd(q.close), partial: true};
+    const vbar = {time: today, value: q.volume || 0, up: q.close >= prev, partial: true};
+    if (cs.length && cs[cs.length - 1].time === today) { cs[cs.length - 1] = bar; vs[vs.length - 1] = vbar; }
+    else { cs.push(bar); vs.push(vbar); }
+    S.timeIndex.set(today, cs.length - 1);
+    const up = bar.close >= bar.open, fc = up ? "rgba(52,211,160,.62)" : "rgba(237,112,136,.62)";
+    C.candles.update(Object.assign({}, bar, {color: fc, borderColor: fc, wickColor: fc}));
+    C.vol.update({time: today, value: vbar.value, color: up ? "rgba(52,211,160,.28)" : "rgba(237,112,136,.28)"});
+    const fv = vs.filter((x) => !x.partial).slice(-50).map((x) => x.value), avg = fv.length ? fv.reduce((a, b) => a + b, 0) / fv.length : 0;
+    const asof = new Intl.DateTimeFormat("ko-KR", {timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", hourCycle: "h23"}).format(new Date());
+    const md = /delayed_streaming_(\d+)/.exec(String(q.update_mode || "")), delay = md ? Math.round(+md[1] / 60) : (/streaming/.test(String(q.update_mode || "")) ? 0 : w.delay);
+    d.live = {src: "tv", date: today, close: q.close, change: q.close / prev - 1, delay, asof,
+      pace: avg > 0 ? (q.volume || 0) / (avg * w.frac) : null};
+    renderHeader(d);
+    updateLegend(null);
+  } catch (e) {
+    console.warn("장중 시세 갱신 실패", e);
+  } finally { LIVE.busy = false; }
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) liveTick(); });
+
 function updateLegend(time) {
   const d = S.chartData; if (!d) return;
   const cs = d.series.candles; const i = time != null && S.timeIndex.has(time) ? S.timeIndex.get(time) : cs.length - 1;
@@ -1405,7 +1483,7 @@ function paintQuotes(prev) {
     if (row && pv && row["피벗"]) { const d = (q.price / row["피벗"] - 1) * 100; pv.textContent = "피벗 " + fmtPct(d); pv.classList.toggle("cross", d >= 0 && (row["피벗대비%"] ?? -1) < 0); pv.title = "현재가 기준(스캔 때 " + fmtPct(row["피벗대비%"]) + ")"; }
   });
   const q = S.sel && QT.data[S.sel], d = S.chartData;
-  if (q && d && String(d.meta.sym) === S.sel) {
+  if (q && d && String(d.meta.sym) === S.sel && !(d.live && d.live.src === "tv")) {   // 장중 오늘 봉 갱신 중이면 머리글은 그쪽이 맡음
     $("#hPrice").textContent = fmtPx(q.price, d.currency);
     $("#hChg").innerHTML = `<span class="${q.chg >= 0 ? "up" : "down"}">${fmtPct(q.chg, 2)}</span><span class="qtag${q.delay ? "" : " rt"}" title="${esc(q.src || "")} 시세">${qLabel(q)}</span><span class="muted qnote" style="font-size:11px"> 신호는 ${esc(d.last.date.slice(5))} 종가 기준</span>`;
   }
@@ -1539,6 +1617,7 @@ async function openSymbol(sym, opts = {}) {
     renderHeader(d);
     renderPanel(d);
     renderMbar(d);
+    liveStart();
     addRecent(d);
     store.set("last_" + S.market, d.meta.sym);
     $("#fStatus").textContent = `${d.meta.sym} · 기준일 ${d.last.date}`;
@@ -1569,7 +1648,8 @@ function renderHeader(d) {
   $("#hPrice").textContent = fmtPx(L.close, d.currency);
   const ch = L.change != null ? L.change * 100 : null;
   $("#hChg").innerHTML = `<span class="${ch >= 0 ? "up" : "down"}">${fmtPct(ch, 2)}</span>` +
-    (d.live ? `<span class="qtag" title="장이 끝나기 전 봉은 흐리게 그리고, 피벗·등급·신호는 ${esc(d.last.date)} 종가로 계산합니다">장중</span><span class="muted qnote" style="font-size:11px"> 신호는 ${esc(d.last.date.slice(5))} 종가 기준</span>` : "");
+    (d.live && d.live.src === "tv" ? `<span class="qtag live" title="트레이딩뷰 무료 시세(${d.live.delay ? d.live.delay + "분 지연" : "실시간"})로 오늘 봉을 30초마다 다시 그립니다. 피벗·등급·신호는 ${esc(d.last.date)} 종가 기준이고, 장 마감 뒤 스캔이 확정 봉으로 맞춥니다">장중 · ${d.live.delay ? d.live.delay + "분 지연" : "실시간"}</span><span class="muted qnote" style="font-size:11px"> ${esc(d.live.asof)} 갱신${d.live.pace != null ? ` · 거래량 페이스 <b class="${d.live.pace >= 1.4 ? "pace-hi" : ""}">${d.live.pace.toFixed(1)}배</b>` : ""}</span>`
+      : d.live ? `<span class="qtag" title="장이 끝나기 전 봉은 흐리게 그리고, 피벗·등급·신호는 ${esc(d.last.date)} 종가로 계산합니다">장중</span><span class="muted qnote" style="font-size:11px"> 신호는 ${esc(d.last.date.slice(5))} 종가 기준</span>` : "");
   paintQuotes();
 }
 function renderMbar(d) {

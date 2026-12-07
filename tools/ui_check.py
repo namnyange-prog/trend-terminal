@@ -103,6 +103,14 @@ async def run(b, tag, w, h, mobile):
         NOTES.append(f"[{tag}] {mk} 차트: {cd}")
         if not cd["ok"]:
             ISSUES.append(f"[{tag}] {mk} 차트 안 열림")
+        # 장중이면 오늘 봉이 트레이딩뷰 지연 시세로 갱신되는지(장 밖이면 건너뜀)
+        lv = await pg.evaluate("""async () => { if (!S.chartData || !liveWindow()) return {skip: true};
+            for (let i = 0; i < 12 && !(S.chartData.live && S.chartData.live.src === 'tv'); i++) { await liveTick(); await new Promise(r => setTimeout(r, 500)); }
+            const L = S.chartData.live, c = S.chartData.series.candles; return {skip: false, ok: !!(L && L.src === 'tv'), live: L, last: c[c.length - 1]}; }""")
+        if not lv.get("skip"):
+            NOTES.append(f"[{tag}] {mk} 장중 오늘 봉: {lv.get('live')} · 봉 {lv.get('last')}")
+            if not lv.get("ok"):
+                ISSUES.append(f"[{tag}] {mk} 장중인데 오늘 봉이 갱신되지 않음")
         if mobile:
             await click('#mnav button[data-v="panel"]', "분석 탭", wait=600)
             await click('#mnav button[data-v="home"]', "홈 탭", wait=600)
