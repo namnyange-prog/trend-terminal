@@ -35,9 +35,12 @@ def main():
             a, b = snap.get(row["s"]), row["d"]
             print("  ", row["s"], "현재가", a[3], "→", b[3], "· 거래량", a[4], "→", b[4], "· 모드", b[6])
     # 추가로 쓸 만한 열이 있는지(실패해도 무시)
-    for extra in (["average_volume_30d_calc", "average_volume_10d_calc", "relative_volume_10d_calc"], ["time", "update_time"]):
-        r = scan("america", ["NYSE:RS"], extra)
-        print("\n열 시험", extra, "→ HTTP", r.status_code, r.text[:200])
+    for extra in (["average_volume_30d_calc", "average_volume_10d_calc", "relative_volume_10d_calc"], ["time", "update_time"],
+                  ["premarket_close", "premarket_change", "premarket_volume"], ["postmarket_close", "postmarket_change", "postmarket_volume"],
+                  ["overnight_close"], ["overnight_change"], ["overnight_volume"], ["night_close"], ["extended_hours_close"],
+                  ["market_session"], ["session"], ["current_session"], ["is_overnight"], ["last_price"], ["lp"]):
+        r = scan("america", ["NASDAQ:AAPL", "NYSE:RS"], extra)
+        print("\n열 시험", extra, "→ HTTP", r.status_code, r.text[:300])
 
 
 if __name__ == "__main__":
