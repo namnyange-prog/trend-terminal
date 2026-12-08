@@ -517,18 +517,20 @@ class Book:
         self.trades: list = []
 
 
-def prepare_sectors(S: dict, cache: Path) -> None:
+def prepare_sectors(S: dict, cache: Path, market: str = "kr") -> None:
     """앱의 '섹터 점유율'과 같은 방식: 날마다 후보(트렌드 템플릿+RS70+유동성 통과) 중 섹터별 종목 수를 세어 상위 섹터를 고릅니다.
     섹터는 트레이딩뷰 분류(지금 상장 종목). 상장폐지 종목은 한국거래소 업종명 → 지금 상장 종목에서 그 업종이 가장 많이 속한
     트레이딩뷰 섹터로 옮겨 붙입니다(빠뜨리면 상폐 종목이 아예 매매 대상에서 빠져 결과가 좋게 나옴)."""
     import collections
     syms = [str(x) for x in S["syms"]]
-    code = [x[2:] if x.startswith("D:") else x.split(".")[0] for x in syms]
-    secmap = ts.load_sectors("kr", cache) or {}
+    code = [x[2:] if x.startswith("D:") else (x.split(".")[0] if market == "kr" else x) for x in syms]
+    secmap = ts.load_sectors(market, cache) or {}
     tv = {c: (secmap.get(ts._sector_key(c)) or [None])[0] for c in code}
     say(f"섹터: 트레이딩뷰 분류 {sum(v is not None for v in tv.values()):,}/{len(code):,}종목")
     dl_ind = {}
     try:
+        if market != "kr":
+            raise RuntimeError("미국은 상장폐지 목록 없음")
         import FinanceDataReader as fdr
         dl = fdr.StockListing("KRX-DELISTING")
         dl_ind = dict(zip(dl["Symbol"].astype(str), dl["Industry"].astype(str)))
@@ -1628,8 +1630,8 @@ def main() -> int:
     start_cash = 100_000.0 if a.market == "us" else 100_000_000.0
     prepare(S, start_cash, a.market)
     prepare_idle(S, D, a.market)
-    if a.market == "kr" and a.keys and "|SC" in a.keys:
-        prepare_sectors(S, cache)
+    if a.keys and "|SC" in a.keys:
+        prepare_sectors(S, cache, a.market)
     _G["S"] = S
     grid = []
     Es, Gs, Ms, Xs, Ps, Ss = (["E1", "E2", "E3", "E4"], ["A", "AB", "ABC"], [True, False], ["XA", "X50", "X21", "XT20", "XTR", "XH2R", "XTM"],
