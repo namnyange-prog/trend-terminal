@@ -529,6 +529,7 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
     eq_prev = bk.cash
     pending_exit: dict = {}
     exposure_days = 0
+    expo_max, expo_over = 0.0, 0
 
     def px(a, i, j):
         x = a[i, j]
@@ -802,6 +803,10 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
         eq = bk.cash + mv
         if bk.pos:
             exposure_days += mv / eq if eq > 0 else 0
+            if eq > 0:
+                ex_t = mv / eq
+                expo_max = max(expo_max, ex_t)
+                expo_over += ex_t > 1.0
         if eq <= 0:
             eq_curve[i:] = 1e-6
             bk.pos.clear()
@@ -812,7 +817,8 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
         eq_hist.append(eq)
     for j in list(bk.pos):        # 마지막 날 종가로 정리(성과 계산용)
         sell(j, n - 1, C[n - 1, j], bk.pos[j]["qty"], "기간 끝")
-    return {"eq": eq_curve, "trades": bk.trades, "exposure": exposure_days / max(1, n - i0)}
+    return {"eq": eq_curve, "trades": bk.trades, "exposure": exposure_days / max(1, n - i0),
+            "expo_max": expo_max, "expo_over": expo_over / max(1, n - i0)}
 
 
 def simulate_rot(cfg: dict, S: dict, log_trades: bool = False) -> dict:
@@ -1436,6 +1442,8 @@ def main() -> int:
                                  "trades_first": res["trades"][:15], "trades_last": res["trades"][-15:],
                                  "best": sorted(res["trades"], key=lambda t: -t["ret"])[:8],
                                  "worst": sorted(res["trades"], key=lambda t: t["ret"])[:8]}
+            details[r["key"]]["expo_max"] = round(float(res.get("expo_max", 0)) * 100, 1)
+            details[r["key"]]["expo_over100"] = round(float(res.get("expo_over", 0)) * 100, 1)
             if a.daily:
                 ed = eq.dropna()
                 details[r["key"]]["daily"] = [round(float(v_) / float(ed.iloc[0]), 5) for v_ in ed.values]
