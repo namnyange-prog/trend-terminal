@@ -625,6 +625,7 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
     NOM = bool(cfg.get("NOM", 0))           # 신용 없이: 총 투자 비중 100% 이내, 빌리지 않음
     BORROW = 0.0 if NOM else (LEV - 1)
     eq_peak, eq_hist = S["start_cash"], []
+    PLAN = bool(cfg.get("PLAN"))           # 실거래용: 마지막 날 상태와 다음 거래일 주문 계획을 함께 돌려줌
     SC_ = cfg.get("SC", "")                # 섹터 점유율 상위 K개 섹터만 매수: '2'(종목 수), '2R'(평소 대비 쏠림)
     LMs = cfg.get("LM", "")                # 지정가 매수: 피벗×(1+x%) 또는 C(신호일 종가)
     LM_ = None if not LMs else ("C" if LMs == "C" else float(LMs) / 100)
@@ -701,6 +702,37 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
         p["qty"] += qty
         p["bought"] += qty
 
+    def ddm_parts(i, rg_ok):
+        """새 진입 크기 배수의 구성(낙폭 관리·연간 손실 한도·돌파 성공률). i = 진입하는 날."""
+        parts = {}
+        if DDM in ("DD1", "DD4"):
+            dd_ = eq_prev / eq_peak - 1
+            parts[DDM] = 1.0 if dd_ > -0.08 else (0.5 if dd_ > -0.15 else 0.25)
+            if DDM == "DD4" and len(eq_hist) >= 50 and eq_prev < sum(eq_hist[-50:]) / 50:
+                parts[DDM] *= 0.5
+        elif DDM == "DD2" and len(eq_hist) >= 50:
+            parts[DDM] = 0.5 if eq_prev < sum(eq_hist[-50:]) / 50 else 1.0
+        elif DDM == "DD3" and len(eq_hist) >= 50:
+            parts[DDM] = 0.0 if eq_prev < sum(eq_hist[-50:]) / 50 else 1.0
+        elif DDM == "DDT" and len(bk.trades) >= 5:
+            parts[DDM] = 0.5 if sum(t_["ret"] for t_ in bk.trades[-10:]) < 0 else 1.0
+        if YB:
+            parts["YB"] = yb_mult if eq_prev / yr_eq0 - 1 < -yb_thr else 1.0
+        if RG and rg_ok:
+            if RG == "BR":
+                parts[RG] = S["br"][i - 1]
+            elif RG == "BS1":
+                parts[RG] = 0.0 if S["bs"][i - 1] < 0.5 else 1.0
+            elif RG == "BS2":
+                parts[RG] = 0.5 if S["bs"][i - 1] < 0.5 else 1.0
+        return parts
+
+    def ddm_now(i, rg_ok):
+        m_ = 1.0
+        for v_ in ddm_parts(i, rg_ok).values():
+            m_ *= v_
+        return m_
+
     for i in range(i0, n):
         # 0) 밤사이: 쉬는 현금은 여유 자산 수익(어제 종가 기준 비중), 빌린 돈엔 이자
         if i > i0:
@@ -732,32 +764,9 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
             cands = sorted(cands, key=lambda c: c["lastc"])
         elif cands and RANK == "UD":
             cands = sorted(cands, key=lambda c: -c["ud"])
-        ddm = 1.0
-        if DDM == "DD1":
-            dd_ = eq_prev / eq_peak - 1
-            ddm = 1.0 if dd_ > -0.08 else (0.5 if dd_ > -0.15 else 0.25)
-        elif DDM == "DD2" and len(eq_hist) >= 50:
-            ddm = 0.5 if eq_prev < sum(eq_hist[-50:]) / 50 else 1.0
-        elif DDM == "DD3" and len(eq_hist) >= 50:
-            ddm = 0.0 if eq_prev < sum(eq_hist[-50:]) / 50 else 1.0
-        elif DDM == "DD4":
-            dd_ = eq_prev / eq_peak - 1
-            ddm = 1.0 if dd_ > -0.08 else (0.5 if dd_ > -0.15 else 0.25)
-            if len(eq_hist) >= 50 and eq_prev < sum(eq_hist[-50:]) / 50:
-                ddm *= 0.5
-        elif DDM == "DDT" and len(bk.trades) >= 5:
-            ddm = 0.5 if sum(t_["ret"] for t_ in bk.trades[-10:]) < 0 else 1.0
         if i > i0 and dates[i].year != dates[i - 1].year:
             yr_eq0 = eq_prev
-        if YB and eq_prev / yr_eq0 - 1 < -yb_thr:
-            ddm *= yb_mult
-        if RG and i > i0:
-            if RG == "BR":
-                ddm *= S["br"][i - 1]
-            elif RG == "BS1":
-                ddm *= 0.0 if S["bs"][i - 1] < 0.5 else 1.0
-            elif RG == "BS2":
-                ddm *= 0.5 if S["bs"][i - 1] < 0.5 else 1.0
+        ddm = ddm_now(i, i > i0)
         if ddm <= 0:
             cands = ()
         if cands:
@@ -959,7 +968,7 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
                 cj = S["cap_day"][i] if capj is None else capj[j][i]
                 if cj <= 0:
                     why = "시장 조정 청산"
-            if why and i < n - 1:
+            if why and (i < n - 1 or PLAN):
                 pending_exit[j] = (why, 1.0)
         mv = sum(p["qty"] * C[i, jj] for jj, p in bk.pos.items() if C[i, jj] == C[i, jj])
         eq = bk.cash + mv
@@ -977,10 +986,121 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
         eq_prev = eq
         eq_peak = max(eq_peak, eq)
         eq_hist.append(eq)
+    plan = None
+    if PLAN:
+        plan = _next_day_plan(cfg, S, bk, pending_exit, eq_prev, ddm_parts, yr_eq0, i0, n, CWM, NOM, LEV, RISK_T, RISK_CAP, HEAT_CAP, MP, G, M, MB)
     for j in list(bk.pos):        # 마지막 날 종가로 정리(성과 계산용)
         sell(j, n - 1, C[n - 1, j], bk.pos[j]["qty"], "기간 끝")
     return {"eq": eq_curve, "trades": bk.trades, "exposure": exposure_days / max(1, n - i0),
-            "expo_max": expo_max, "expo_over": expo_over / max(1, n - i0)}
+            "expo_max": expo_max, "expo_over": expo_over / max(1, n - i0), "plan": plan}
+
+
+def _next_day_plan(cfg, S, bk, pending_exit, eq_prev, ddm_parts, yr_eq0, i0, n, CWM, NOM, LEV, RISK_T, RISK_CAP, HEAT_CAP, MP, G, M, MB) -> dict:
+    """마지막 거래일 종가 기준 장부 상태와 다음 거래일 주문 계획(E1 돌파 매수·규칙 매도).
+    비중은 이 전략 몫(슬리브) 평가액 대비 %라서 실제 계좌 금액과 무관합니다."""
+    A = S["arr"]
+    C, sma50 = A["C"], A["sma50"]
+    dates, syms = S["dates"], S["syms"]
+    last = n - 1
+    TD = int(cfg.get("TD", 10))
+
+    def cl(j):
+        x = C[last, j]
+        return float(x) if x == x else float("nan")
+    pos = []
+    for j, p in bk.pos.items():
+        held = last - p["i_in"]
+        c_ = cl(j)
+        pos.append({"sym": str(syms[j]), "qty": int(p["qty"]), "avg": round(float(p["avg"]), 2), "stop": round(float(p["stop"]), 2),
+                    "in": str(dates[p["i_in"]].date()), "held": int(held), "close": c_, "sma50": round(float(sma50[last, j]), 2),
+                    "w": round(p["qty"] * c_ / eq_prev * 100, 2), "ret": round((c_ / p["avg"] - 1) * 100, 2),
+                    "tstop_in": int(TD - held) if held < TD else None, "exit": pending_exit.get(j, (None,))[0], "g": p["g"]})
+    # 다음 거래일 새 진입: 시뮬레이션의 2) 단계와 같은 규칙(시가 매도 뒤 남는 자리·크기 배수·한도)
+    nd = S.get("next_date")
+    yr0 = eq_prev if (nd is not None and last >= 0 and pd.Timestamp(nd).year != dates[last].year) else yr_eq0
+    # 시뮬레이션에선 시가 매도가 진입보다 먼저라 그 매매도 '최근 10번'에 들어감 → 오늘 종가로 추정해 넣고 계산
+    est = []
+    for j in pending_exit:
+        p = bk.pos.get(j)
+        if p and cl(j) == cl(j) and p["cost"] > 0:
+            est.append({"ret": (p["realized"] + p["qty"] * cl(j) * (1 - bk.cs)) / p["cost"] - 1})
+    bk.trades.extend(est)
+    try:
+        parts = ddm_parts(n, last >= 0)
+    finally:
+        del bk.trades[len(bk.trades) - len(est):]
+    if "YB" in parts:
+        yb = cfg.get("YB", "")
+        parts["YB"] = ({"H": 0.5, "Q": 0.25, "S": 0.0}.get(yb[-1:], 1.0)
+                       if eq_prev / yr0 - 1 < -float(yb[:-1]) / 100 else 1.0)
+    ddm = 1.0
+    for v_ in parts.values():
+        ddm *= v_
+    stay = {j: p for j, p in bk.pos.items() if j not in pending_exit}
+    heat = sum(max(0.0, (p["avg"] - p["stop"])) * p["qty"] for p in stay.values()) / eq_prev * 100
+    invested = sum(p["qty"] * (C[last, j] if C[last, j] == C[last, j] else p["avg"]) for j, p in stay.items())
+    cash = bk.cash + sum(bk.pos[j]["qty"] * cl(j) * (1 - bk.cs) for j in pending_exit if j in bk.pos and cl(j) == cl(j))
+    BORROW = 0.0 if NOM else (LEV - 1)
+    slots = MP - len(stay)
+    orders, backups, skipped = [], [], []
+    N_BACKUP = 3
+
+    def size(c, st):
+        """시뮬레이션과 같은 크기 규칙(체결가 대신 지정가로 계산 = 보수적). st = (heat, invested, cash)."""
+        heat, invested, cash = st
+        mm, capf = (c["mm"], c["cap"]) if M else (1.0, 1.0)
+        lim = c["piv"] * (1 + BUY_ZONE)
+        per = lim - c["stop"]
+        if per <= 0:
+            return None
+        risk_pct = min(RISK_T * mm * GRADE_MULT[c["g"]] * LEV * (1.5 if MB and c["mm"] >= 1.0 else 1.0), RISK_CAP) * ddm
+        val = eq_prev * risk_pct / 100 / per * lim
+        val = min(val, eq_prev * c["capw"] * CWM / 100)                 # 한 종목 한도(코스피 20%, 코스닥 12.5%)
+        val = min(val, max(eq_prev * capf * (1.0 if NOM else LEV) - invested, 0.0))
+        if heat + val / lim * per / eq_prev * 100 > HEAT_CAP:
+            val = max(0.0, (HEAT_CAP - heat) / 100 * eq_prev / per * lim)
+        val = min(val, max(cash + BORROW * eq_prev, 0.0) / (1 + bk.cb))
+        if val <= 0:
+            return None
+        o = {"sym": str(syms[c["j"]]), "g": c["g"], "piv": round(c["piv"], 2), "limit": round(lim, 2), "stop": round(c["stop"], 2),
+             "stop_pct": round((1 - c["stop"] / lim) * 100, 2), "w": round(val / eq_prev * 100, 2), "risk": round(risk_pct, 3),
+             "close": cl(c["j"]), "mk": c.get("mk", "")}
+        return o, (heat + val / lim * per / eq_prev * 100, invested + val, cash - val * (1 + bk.cb))
+    st = (heat, invested, cash)
+    hist = [st]
+    cands = S["cbd"][cfg["E"]].get(last, ()) if ddm > 0 else ()
+    for c in cands:
+        sym = str(syms[c["j"]])
+        if c["j"] in stay:
+            continue
+        if c["g"] not in G:
+            skipped.append((sym, f"{c['g']}등급"))
+            continue
+        if (c["mm"] if M else 1.0) <= 0:
+            skipped.append((sym, "시장 조정"))
+            continue
+        if len(orders) < slots:
+            r_ = size(c, st)
+            if r_ is None:
+                skipped.append((sym, "한도 소진"))
+                continue
+            orders.append(r_[0])
+            st = r_[1]
+            hist.append(st)
+        elif slots > 0 and len(backups) < N_BACKUP:
+            # 예비: 앞 주문 하나가 안 사졌을 때(시가 > 지정가) 시뮬레이션은 다음 신호를 삼 → 그 경우의 크기
+            r_ = size(c, hist[-2] if len(hist) >= 2 else hist[-1])
+            if r_ is not None:
+                backups.append(r_[0])
+        else:
+            skipped.append((sym, "자리 없음(최대 종목 수)"))
+    yr_ret = eq_prev / yr0 - 1
+    last10 = [t_["ret"] for t_ in bk.trades[-10:]]
+    return {"asof": str(dates[last].date()) if last >= 0 else None, "next": str(pd.Timestamp(nd).date()) if nd is not None else None,
+            "eq": float(eq_prev), "cash_w": round(bk.cash / eq_prev * 100, 2), "positions": pos, "orders": orders, "backups": backups, "skipped": skipped,
+            "ddm": round(ddm, 4), "ddm_parts": {k: round(float(v), 4) for k, v in parts.items()}, "slots": int(slots),
+            "ytd": round(yr_ret * 100, 2), "last10": round(sum(last10) * 100, 2), "n_trades": len(bk.trades),
+            "bs": round(float(S["bs"][last]), 3) if last >= 0 else None, "trades": bk.trades[-20:]}
 
 
 def simulate_rot(cfg: dict, S: dict, log_trades: bool = False) -> dict:

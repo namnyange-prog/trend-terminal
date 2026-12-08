@@ -1,0 +1,48 @@
+name: live-signals
+# 자동매매 1단계(신호 전용): 한국장 마감 뒤 '다음 거래일 주문표'를 텔레그램으로 보냅니다. 주문은 내지 않습니다.
+# 필요한 설정(Settings → Secrets and variables → Actions):
+#   Secrets  TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
+#   Variables LIVE_START(모델 장부 시작일 = 첫 주문일, 예: 2026-12-10)
+# 실행 기록은 공개라서 종목·비중은 남기지 않고 수만 찍습니다. 금액·증권사 키는 이 저장소에 두지 않습니다.
+on:
+  schedule:
+    - cron: "20 9 * * 1-5"    # 한국 시간 평일 18:20 (스캔 16:40 뒤)
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "오늘 시세가 없어도(휴장 등) 만들기"
+        type: boolean
+        default: false
+      start:
+        description: "모델 장부 시작일(비우면 LIVE_START 변수)"
+        default: ""
+permissions:
+  contents: read
+concurrency:
+  group: live
+  cancel-in-progress: false
+jobs:
+  signals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      TZ: Asia/Seoul
+      PYTHONUTF8: "1"
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      LIVE_START: ${{ inputs.start || vars.LIVE_START }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt holidays
+      - name: 시세 캐시 복원(스캔이 받은 오늘 시세)
+        uses: actions/cache/restore@v4
+        with:
+          path: trend_data/cache
+          key: data-${{ github.run_id }}
+          restore-keys: data-
+      - name: 주문표 만들고 보내기
+        run: python tools/live.py ${{ inputs.force && '--force' || '' }}
