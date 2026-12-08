@@ -544,6 +544,10 @@ def prepare_sectors(S: dict, cache: Path) -> None:
                     if ov > best:
                         best, bcol = ov, col
             say(f"  상폐 업종과 겹치는 상장 업종 열: {bcol} ({best}개 업종명 일치)")
+            say(f"  예시 상폐 Industry {list(dl[dcol].astype(str).value_counts().head(12).index)}")
+            for col in ("Sector", "Industry"):
+                if col in desc.columns:
+                    say(f"  예시 상장 {col} {list(desc[col].astype(str).value_counts().head(12).index)}")
             if bcol:
                 ksic_of = dict(zip(desc["Code"].astype(str), desc[bcol].astype(str)))
     except Exception as ex_:  # noqa: BLE001
