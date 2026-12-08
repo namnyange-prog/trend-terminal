@@ -173,7 +173,7 @@ def load_kr(start: str, cache: Path, delisted: bool = False) -> dict:
     say(f"여유 자산: { {k: len(v) for k, v in ia.items()} }")
     long_ = {}
     try:
-        tl = ["SPY", "^GSPC", "KRW=X", "GC=F", "^KS11", "IEF"]
+        tl = ["SPY", "^GSPC", "KRW=X", "GC=F", "^KS11", "IEF", "BTC-USD", "ETH-USD", "BTC-KRW", "ETH-KRW"]
         e3, _ = ts.yf_download_ex(tl, "1990-01-01", chunk=len(tl))
         for t_ in tl:
             if t_ in e3["Close"].columns and e3["Close"][t_].notna().sum() > 200:
