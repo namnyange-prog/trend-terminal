@@ -517,6 +517,78 @@ class Book:
         self.trades: list = []
 
 
+def prepare_sectors(S: dict, cache: Path) -> None:
+    """앱의 '섹터 점유율'과 같은 방식: 날마다 후보(트렌드 템플릿+RS70+유동성 통과) 중 섹터별 종목 수를 세어 상위 섹터를 고릅니다.
+    섹터는 트레이딩뷰 분류(지금 상장 종목). 상장폐지 종목은 한국거래소 업종명 → 지금 상장 종목에서 그 업종이 가장 많이 속한
+    트레이딩뷰 섹터로 옮겨 붙입니다(빠뜨리면 상폐 종목이 아예 매매 대상에서 빠져 결과가 좋게 나옴)."""
+    import collections
+    syms = [str(x) for x in S["syms"]]
+    code = [x[2:] if x.startswith("D:") else x.split(".")[0] for x in syms]
+    secmap = ts.load_sectors("kr", cache) or {}
+    tv = {c: (secmap.get(ts._sector_key(c)) or [None])[0] for c in code}
+    say(f"섹터: 트레이딩뷰 분류 {sum(v is not None for v in tv.values()):,}/{len(code):,}종목")
+    ksic_of, dl_ind = {}, {}
+    try:
+        import FinanceDataReader as fdr
+        desc = fdr.StockListing("KRX-DESC")
+        dl = fdr.StockListing("KRX-DELISTING")
+        say(f"  KRX-DESC 열 {list(desc.columns)} / KRX-DELISTING 열 {list(dl.columns)}")
+        dcol = "Industry" if "Industry" in dl.columns else None
+        if dcol:
+            dl_ind = dict(zip(dl["Symbol"].astype(str), dl[dcol].astype(str)))
+            dvals = set(dl_ind.values())
+            best, bcol = -1, None
+            for col in ("Sector", "Industry"):
+                if col in desc.columns:
+                    ov = len(dvals & set(desc[col].astype(str)))
+                    if ov > best:
+                        best, bcol = ov, col
+            say(f"  상폐 업종과 겹치는 상장 업종 열: {bcol} ({best}개 업종명 일치)")
+            if bcol:
+                ksic_of = dict(zip(desc["Code"].astype(str), desc[bcol].astype(str)))
+    except Exception as ex_:  # noqa: BLE001
+        say(f"  업종 목록 실패: {ex_!r}")
+    vote = collections.defaultdict(collections.Counter)
+    for c in code:
+        if tv.get(c) and ksic_of.get(c):
+            vote[ksic_of[c]][tv[c]] += 1
+    ind2tv = {k: v.most_common(1)[0][0] for k, v in vote.items()}
+    sec, filled = [], 0
+    for x, c in zip(syms, code):
+        t_ = tv.get(c)
+        if t_ is None and x.startswith("D:"):
+            t_ = ind2tv.get(dl_ind.get(c, ""))
+            filled += t_ is not None
+        sec.append(t_ or ts.NO_SECTOR)
+    n_d = sum(x.startswith("D:") for x in syms)
+    say(f"  상장폐지 {n_d}종목 중 업종으로 섹터 붙임 {filled}")
+    names = sorted(set(sec))
+    sid = np.array([names.index(x) for x in sec])
+    S["sec_names"], S["sec_id"] = names, sid
+    pool = S["pool_m"]
+    onehot = np.zeros((len(syms), len(names)), dtype=np.float32)
+    onehot[np.arange(len(syms)), sid] = 1
+    cnt = pool.astype(np.float32) @ onehot
+    base = (~np.isnan(S["arr"]["C"])).astype(np.float32) @ onehot
+    un = names.index(ts.NO_SECTOR) if ts.NO_SECTOR in names else -1
+    if un >= 0:
+        cnt[:, un] = -1
+    S["sectop"] = {}
+    for K in (1, 2, 3):
+        rk = np.argsort(-cnt, axis=1)[:, :K]
+        m = np.zeros_like(cnt, dtype=bool)
+        np.put_along_axis(m, rk, True, axis=1)
+        S["sectop"][str(K)] = m & (cnt > 0)
+        share = np.where(cnt > 0, cnt, 0)
+        ratio = np.where((cnt >= 3) & (base > 0), (share / np.maximum(share.sum(1, keepdims=True), 1)) / (base / np.maximum(base.sum(1, keepdims=True), 1)), -1)
+        rk2 = np.argsort(-ratio, axis=1)[:, :K]
+        m2 = np.zeros_like(cnt, dtype=bool)
+        np.put_along_axis(m2, rk2, True, axis=1)
+        S["sectop"][f"{K}R"] = m2 & (ratio > 0)
+    top = pd.Series([names[k] for k in np.argmax(cnt, axis=1)], index=S["dates"])
+    say(f"  1위 섹터 분포(전 기간 일수): {top[top.index >= S['dates'][0]].value_counts().head(8).to_dict()}")
+
+
 def _u01(i: int, j: int, seed: int) -> float:
     """(날짜, 종목, 시드)로 정해지는 0~1 난수(재현 가능)."""
     h = (i * 0x9E3779B1 ^ j * 0x85EBCA77 ^ seed * 0xC2B2AE3D) & 0xFFFFFFFF
@@ -548,6 +620,7 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
     NOM = bool(cfg.get("NOM", 0))           # 신용 없이: 총 투자 비중 100% 이내, 빌리지 않음
     BORROW = 0.0 if NOM else (LEV - 1)
     eq_peak, eq_hist = S["start_cash"], []
+    SC_ = cfg.get("SC", "")                # 섹터 점유율 상위 K개 섹터만 매수: '2'(종목 수), '2R'(평소 대비 쏠림)
     LMs = cfg.get("LM", "")                # 지정가 매수: 피벗×(1+x%) 또는 C(신호일 종가)
     LM_ = None if not LMs else ("C" if LMs == "C" else float(LMs) / 100)
     MSs = cfg.get("MS", "")                # 무작위 미체결 비율 'xx' 또는 'xx_s'(시드)
@@ -699,6 +772,8 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
                     mm = capf = 1.0
                 if mm <= 0:
                     continue
+                if SC_ and not S["sectop"][SC_][i - 1, S["sec_id"][j]]:
+                    continue                          # 어제 기준 섹터 점유율 상위 섹터가 아니면 매수 안 함
                 o = px(O, i, j)
                 if MS_ and _u01(i, j, MS_SEED) < MS_:
                     continue                          # 주문이 체결되지 않았다고 가정(무작위, 재현 가능)
@@ -1240,6 +1315,8 @@ def key_of(c: dict) -> str:
         k += f"|RG:{c['RG']}"
     if c.get("CX"):
         k += f"|CX{c['CX']:g}"
+    if c.get("SC"):
+        k += f"|SC{c['SC']}"
     if c.get("LM"):
         k += f"|LM{c['LM']}"
     if c.get("MS"):
@@ -1296,6 +1373,8 @@ def parse_key(k: str) -> dict:
             c["YB"] = t[2:]
         elif t.startswith("LM"):
             c["LM"] = t[2:]
+        elif t.startswith("SC"):
+            c["SC"] = t[2:]
         elif t.startswith("MS"):
             c["MS"] = t[2:]
     return c
@@ -1549,6 +1628,8 @@ def main() -> int:
     start_cash = 100_000.0 if a.market == "us" else 100_000_000.0
     prepare(S, start_cash, a.market)
     prepare_idle(S, D, a.market)
+    if a.market == "kr" and a.keys and "|SC" in a.keys:
+        prepare_sectors(S, cache)
     _G["S"] = S
     grid = []
     Es, Gs, Ms, Xs, Ps, Ss = (["E1", "E2", "E3", "E4"], ["A", "AB", "ABC"], [True, False], ["XA", "X50", "X21", "XT20", "XTR", "XH2R", "XTM"],
