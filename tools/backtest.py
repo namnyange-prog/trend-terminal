@@ -483,6 +483,7 @@ def build_candidates(D: dict, market: str, sim_start: pd.Timestamp, workers: int
     say(f"후보 {len(cand):,}건 · 상태 {vc} · 돌파 {int(cand['crossed'].sum()):,}건(거래량 확인 {int((cand['crossed'] & (cand['vol_today'] >= BRK_VOL)).sum()):,})")
     ema21 = C.ewm(span=21, adjust=False).mean()
     arrays = {"O": O.values, "H": H.values, "L": L.values, "C": C.values, "V": V.values, "sma50": fr["sma50"].values, "sma150": fr["sma150"].values,
+              "sma20": C.rolling(20).mean().values,
               "ema21": ema21.values, "avg50p": avg50p}
     states = {k2: s for k2, s in st.items()}
     di = C.index
@@ -506,7 +507,8 @@ ENTRY = {"E1": "돌파+거래량 확인 → 다음 날 시가", "E2": "피벗 �
 EXIT = {"XA": "앱 규칙(2R 본전·+20% 절반·8주 규칙·50일선 대량 이탈)", "X50": "50일선 종가 이탈", "X21": "21일 지수이평 종가 이탈",
         "XT20": "+20% 전량 익절(8주 규칙)", "XTR": "고점 대비 −10% 종가 추적", "XH2R": "2R에 절반 익절·본전·50일선",
         "XTM": "10일 안에 +5% 못 가면 정리·50일선", "XTR20": "고점 대비 −20% 종가 추적", "X150": "150일선 종가 이탈",
-        "XTM150": "10일 안에 +5% 못 가면 정리·150일선", "XTMR": "10일 안에 +5% 못 가면 정리·고점 −20%"}
+        "XTM150": "10일 안에 +5% 못 가면 정리·150일선", "XTMR": "10일 안에 +5% 못 가면 정리·고점 −20%",
+        "XTM20": "10일 안에 +5% 못 가면 정리·20일선", "XTM21E": "10일 안에 +5% 못 가면 정리·21일 지수이평"}
 GRADES = {"A": {"A"}, "AB": {"A", "B"}, "ABC": {"A", "B", "C"}}
 
 
@@ -606,6 +608,7 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
     A = S["arr"]
     O, H, L, C, V = A["O"], A["H"], A["L"], A["C"], A["V"]
     sma50, ema21, avg50p, sma150 = A["sma50"], A["ema21"], A["avg50p"], A["sma150"]
+    sma20 = A.get("sma20")
     MP = cfg.get("MP", MAX_POS)
     RK = cfg.get("RK")
     LEV = float(cfg.get("LEV", 1.0))
@@ -937,7 +940,7 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
             elif X == "X150":
                 if c_ < sma150[i, j]:
                     why = "150일선 이탈"
-            elif X in ("XTM", "XTM150", "XTMR", "XTME", "XTMB", "XTMP"):
+            elif X in ("XTM", "XTM150", "XTMR", "XTME", "XTMB", "XTMP", "XTM20", "XTM21E"):
                 if i - p["i_in"] == TD and c_ < avg * (1 + TP):
                     why = "10일 시간 손절"
                 elif X in ("XTM", "XTMB", "XTMP") and c_ < sma50[i, j]:
@@ -946,6 +949,10 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
                     why = "21일선 이탈(수익 후)" if c_ >= sma50[i, j] else "50일선 이탈"
                 elif X == "XTM150" and c_ < sma150[i, j]:
                     why = "150일선 이탈"
+                elif X == "XTM20" and c_ < sma20[i, j]:
+                    why = "20일선 이탈"
+                elif X == "XTM21E" and c_ < ema21[i, j]:
+                    why = "21일 지수이평 이탈"
                 elif X == "XTMR" and c_ < p["peak"] * 0.80:
                     why = "고점 −20%"
             if MX and not why:
