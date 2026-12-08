@@ -179,7 +179,7 @@ def load_kr(start: str, cache: Path, delisted: bool = False) -> dict:
               "NEO-USD", "MIOTA-USD", "BNB-USD", "LINK-USD", "DOGE-USD", "SOL-USD", "AVAX-USD", "DOT-USD", "MATIC-USD",
               "UNI7083-USD", "LUNA1-USD", "FTT-USD", "ATOM-USD", "ALGO-USD", "XTZ-USD", "VET-USD", "FIL-USD", "ICP-USD",
               "SHIB-USD", "NEAR-USD", "HBAR-USD", "ZEC-USD", "WAVES-USD", "BSV-USD", "XEM-USD", "OMG-USD", "QTUM-USD",
-              "ICX-USD", "ZIL-USD", "BAT-USD", "LSK-USD", "STEEM-USD", "BTG-USD", "XVG-USD", "SC-USD", "DGB-USD"]
+              "ICX-USD", "ZIL-USD", "BAT-USD", "LSK-USD", "STEEM-USD", "BTG-USD", "XVG-USD", "SC-USD", "DGB-USD", "MSTR", "IBIT", "COIN"]
         e3, _ = ts.yf_download_ex(tl, "1990-01-01", chunk=20)
         for t_ in tl:
             if t_ in e3["Close"].columns and e3["Close"][t_].notna().sum() > 200:
