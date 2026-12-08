@@ -171,8 +171,29 @@ def load_kr(start: str, cache: Path, delisted: bool = False) -> dict:
     except Exception as ex_:  # noqa: BLE001
         say(f"다자산 시세 실패: {ex_!r}")
     say(f"여유 자산: { {k: len(v) for k, v in ia.items()} }")
+    long_ = {}
+    try:
+        tl = ["SPY", "^GSPC", "KRW=X", "GC=F", "^KS11", "IEF"]
+        e3, _ = ts.yf_download_ex(tl, "1990-01-01", chunk=len(tl))
+        for t_ in tl:
+            if t_ in e3["Close"].columns and e3["Close"][t_].notna().sum() > 200:
+                long_[t_] = e3["Close"][t_].dropna()
+    except Exception as ex_:  # noqa: BLE001
+        say(f"장기 시세 실패: {ex_!r}")
+    try:
+        import FinanceDataReader as fdr_
+        for sym_ in ("FRED:DEXKOUS", "KS11", "USD/KRW"):
+            try:
+                x_ = fdr_.DataReader(sym_, "1990-01-01")
+                col_ = "Close" if "Close" in x_.columns else x_.columns[0]
+                long_["fdr:" + sym_] = pd.to_numeric(x_[col_], errors="coerce").dropna()
+            except Exception as ex2:  # noqa: BLE001
+                say(f"FDR {sym_} 실패: {ex2!r}")
+    except Exception as ex_:  # noqa: BLE001
+        say(f"FDR 없음: {ex_!r}")
+    say(f"장기 시세: { {k: (str(v.index[0].date()), len(v)) for k, v in long_.items()} }")
     return {"panel": panel, "idx": idx, "bench": bench, "bench_name": "코스피 지수(배당 제외)", "mkt": mk, "excl": None, "ia": ia, "rf": None,
-            "assets": assets}
+            "assets": assets, "assets_long": long_}
 
 
 # ─────────────────────────────── 시장 상태(날짜별) ───────────────────────────────
@@ -1331,6 +1352,72 @@ def prepare_idle(S: dict, D: dict, market: str) -> None:
         S["ia_ret"]["RATE"] = np.maximum(ann - 0.003, 0.0) / 252
         S["ia_up"]["RATE"] = np.ones(len(dates), dtype=bool)
         S["ia_up_n"]["RATE"] = {"50": S["ia_up"]["RATE"], "100": S["ia_up"]["RATE"], "200": S["ia_up"]["RATE"]}
+    if market == "kr" and "KBOND" in S["ia_ret"] and D.get("assets"):
+        A_ = D["assets"]
+        n_ = len(dates)
+
+        def r_of(ser):
+            c = ser.reindex(ser.index.union(dates)).ffill().reindex(dates)
+            return (c / c.shift(1) - 1).fillna(0.0).values
+        b_ = D["bench"].reindex(D["bench"].index.union(dates)).ffill().reindex(dates)
+        kbr = S["ia_ret"]["KBOND"]
+        alt = {}
+        if "KRW=X" in A_:
+            rk = r_of(A_["KRW=X"])
+            ru = rk
+            if "261240.KS" in A_:          # KODEX 미국달러선물(상장 전은 원/달러 현물)
+                f0 = A_["261240.KS"].index[0]
+                ru = np.where(np.asarray(dates <= f0), rk, r_of(A_["261240.KS"]))
+            alt["USD"] = (ru, 0.154, 0.001)
+            if "GC=F" in A_:               # 금(원화) ≈ KRX 금현물: 매매차익 비과세, 수수료 0.3%
+                rg = (1 + r_of(A_["GC=F"])) * (1 + rk) - 1
+                alt["GLD"] = (rg, 0.0, 0.003)
+                alt["UG"] = ((ru + rg) / 2, 0.077, 0.002)
+        if "114800.KS" in A_:              # 절반 인버스 + 절반 단기채
+            alt["IV"] = (r_of(A_["114800.KS"]) * 0.5 + kbr * 0.5, 0.077, 0.0005)
+        ones = np.ones(n_, dtype=bool)
+        for nn in (100, 200):
+            ma_ = b_.rolling(nn, min_periods=nn).mean()
+            dn = (b_ < ma_).fillna(False).values
+            for an, (ra, tx, sw) in alt.items():
+                out = np.zeros(n_)
+                acc, inside = 1.0, False
+                for t in range(1, n_):
+                    if dn[t - 1]:              # 어제 종가에 코스피가 n일선 아래 → 오늘은 대체 자산
+                        if not inside:
+                            inside, acc = True, 1.0
+                            out[t] = (1 - sw) * (1 + ra[t]) - 1
+                        else:
+                            out[t] = ra[t]
+                        acc *= 1 + ra[t]
+                    else:
+                        if inside:                 # 대체 자산 정리: 구간 차익에 세금, 전환 비용
+                            inside = False
+                            g = acc - 1
+                            keep = 1 - (tx * g / acc if g > 0 else 0.0) - sw
+                            out[t] = keep * (1 + kbr[t]) - 1
+                        else:
+                            out[t] = kbr[t]
+                nm_ = f"K{an}{nn}"
+                S["ia_ret"][nm_] = out
+                S["ia_up"][nm_] = ones
+                S["ia_up_n"][nm_] = {"50": ones, "100": ones, "200": ones}
+                say(f"  여유 자산 {nm_}: 코스피 {nn}일선 아래 비율 {dn.mean() * 100:.0f}%")
+        if "USD" in alt:                       # 늘 달러(해마다 차익의 15.4% 세금으로 근사)
+            ra, tx, sw = alt["USD"]
+            out = np.zeros(n_)
+            acc = 1.0
+            for t in range(1, n_):
+                if dates[t].year != dates[t - 1].year:
+                    g = acc - 1
+                    out[t] = (1 - (tx * g / acc if g > 0 else 0.0)) * (1 + ra[t]) - 1
+                    acc = 1 + ra[t]
+                else:
+                    out[t] = ra[t]
+                    acc *= 1 + ra[t]
+            S["ia_ret"]["USDA"] = out
+            S["ia_up"]["USDA"] = ones
+            S["ia_up_n"]["USDA"] = {"50": ones, "100": ones, "200": ones}
     if market == "us" and D.get("rf") is not None:
         rf = D["rf"].reindex(D["rf"].index.union(dates)).ffill().reindex(dates).fillna(0.0).values
         S["fin_m"] = rf + 0.015     # 증권사 신용 이자(단기 국채 + 1.5%p)
@@ -1653,6 +1740,8 @@ def main() -> int:
             x_ = v_.reindex(v_.index.union(dates)).ffill().reindex(dates[S["i0"]:])
             ad_[k_] = [None if v2 != v2 else float(f"{v2:.6g}") for v2 in x_.values]
         out["assets_daily"] = ad_
+        out["assets_long"] = {k_: [[str(d_.date()), float(f"{v2:.6g}")] for d_, v2 in v_.items() if v2 == v2]
+                              for k_, v_ in (D.get("assets_long") or {}).items()}
     states = {k: v.reindex(dates).ffill() for k, v in S["states"].items()}
     out["state_share"] = {k: {s: round(float((v.iloc[S["i0"]:] == s).mean()) * 100, 1) for s in MULT} for k, v in states.items()}
     # 사람이 읽는 요약
