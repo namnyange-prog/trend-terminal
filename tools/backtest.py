@@ -160,8 +160,19 @@ def load_kr(start: str, cache: Path, delisted: bool = False) -> dict:
     except Exception as ex_:  # noqa: BLE001
         say(f"KODEX 200 실패: {ex_!r}")
     ia["KQ"] = idx["KOSDAQ"]["Close"].dropna()
+    assets = {}
+    try:
+        tick = ["133690.KS", "360750.KS", "143850.KS", "132030.KS", "148070.KS", "261240.KS", "114800.KS", "KRW=X", "SPY", "QQQ", "GC=F", "TLT", "IEF"]
+        e2, _ = ts.yf_download_ex(tick, start, chunk=len(tick))
+        for t_ in tick:
+            if t_ in e2["Close"].columns and e2["Close"][t_].notna().sum() > 200:
+                assets[t_] = e2["Close"][t_].dropna()
+        say(f"다자산 시세: { {k: (str(v.index[0].date()), len(v)) for k, v in assets.items()} }")
+    except Exception as ex_:  # noqa: BLE001
+        say(f"다자산 시세 실패: {ex_!r}")
     say(f"여유 자산: { {k: len(v) for k, v in ia.items()} }")
-    return {"panel": panel, "idx": idx, "bench": bench, "bench_name": "코스피 지수(배당 제외)", "mkt": mk, "excl": None, "ia": ia, "rf": None}
+    return {"panel": panel, "idx": idx, "bench": bench, "bench_name": "코스피 지수(배당 제외)", "mkt": mk, "excl": None, "ia": ia, "rf": None,
+            "assets": assets}
 
 
 # ─────────────────────────────── 시장 상태(날짜별) ───────────────────────────────
@@ -905,6 +916,156 @@ def simulate_rot(cfg: dict, S: dict, log_trades: bool = False) -> dict:
     return {"eq": eq_curve, "trades": trades, "exposure": exposure / max(1, n - i0)}
 
 
+def prepare_mr(S: dict) -> None:
+    """단기 되돌림 매매용 지표: RSI(2)(와일더), 5·10·200일선, 3일 수익률, 50일 평균 거래대금."""
+    A = S["arr"]
+    Cd = pd.DataFrame(A["C"])
+    dlt = Cd.diff()
+    au = dlt.clip(lower=0).ewm(alpha=0.5, adjust=False).mean()
+    ad = (-dlt).clip(lower=0).ewm(alpha=0.5, adjust=False).mean()
+    tot = au + ad
+    rsi = (100 * au / tot.where(tot > 0)).fillna(50.0)
+    S["mr"] = {"rsi2": rsi.values.astype("float32"), "sma5": Cd.rolling(5).mean().values.astype("float32"),
+               "sma10": Cd.rolling(10).mean().values.astype("float32"),
+               "sma200": Cd.rolling(200, min_periods=200).mean().values.astype("float32"),
+               "r3": (Cd / Cd.shift(3) - 1).values.astype("float32"),
+               "liq": (Cd * pd.DataFrame(A["V"])).rolling(50, min_periods=30).mean().values.astype("float32")}
+
+
+def simulate_mr(cfg: dict, S: dict, log_trades: bool = False) -> dict:
+    """단기 되돌림: 많이 빠진(과매도) 유동성 종목을 사서 며칠 안에 반등하면 팝니다.
+    OS: R5·R10 = RSI(2) 5·10 미만, D3 = 3일 −10% 이하 / TR: 200 = 200일선 위만 / EX: MA5 = 종가 > 5일선, R70 = RSI(2) > 70
+    MH: 최대 보유일 / SL: 손절 비율(0 = 없음) / NP: 최대 종목 수(동일 비중) / MODE: C = 신호일 종가 동시호가 매매, O = 다음 날 시가
+    RG: M = 앱 시장 상태가 '조정'이면 신규 매수 쉼 / LQ: 50일 평균 거래대금 하한(억 원). 쉬는 현금은 단기채(KBOND)."""
+    A = S["arr"]
+    O, L, C = A["O"], A["L"], A["C"]
+    mr = S["mr"]
+    rsi, sma5, sma200, r3, liq = mr["rsi2"], mr["sma5"], mr["sma200"], mr["r3"], mr["liq"]
+    dates, i0 = S["dates"], S["i0"]
+    n = len(dates)
+    lastv = S["lastv"]
+    OS, TR, EX, MH, SL = cfg["OS"], cfg["TR"], cfg["EX"], int(cfg["MH"]), float(cfg["SL"])
+    NP, MODE, RG, LQ = int(cfg["NP"]), cfg["MODE"], cfg["RG"], float(cfg["LQ"]) * 1e8
+    cb, cs = S["cb"] + 0.0005, S["cs"] + 0.0005          # 단기채 파킹 매매 비용 포함
+    ia_r = S["ia_ret"].get("KBOND") if cfg.get("IDLE", "KBOND") else None
+    mko = S.get("mkt_of")
+    if RG == "M":
+        if mko is not None:
+            capk, capq = S["cap_by"]["KOSPI"], S["cap_by"]["KOSDAQ"]
+            is_kp = np.array([m_ == "KOSPI" for m_ in mko])
+        else:
+            capk = capq = S["cap_day"]
+            is_kp = np.ones(C.shape[1], dtype=bool)
+    cash = S["start_cash"]
+    pos: dict = {}
+    trades: list = []
+    eq_curve = np.full(n, np.nan)
+    pend_buy: list = []
+    pend_sell: set = set()
+    expo = 0.0
+
+    def sell(j, i, price, why):
+        nonlocal cash
+        p_ = pos.pop(j)
+        cash += p_["q"] * price * (1 - cs)
+        ret = p_["q"] * price * (1 - cs) / p_["cost"] - 1
+        trades.append({"in": str(dates[p_["i"]].date()), "out": str(dates[i].date()), "ret": float(ret), "r": np.nan,
+                       "days": int(i - p_["i"]), "why": why, **({"sym": str(S["syms"][j])} if log_trades else {})})
+
+    def cands(i):
+        with np.errstate(invalid="ignore"):
+            if OS == "R5":
+                m = rsi[i] < 5
+            elif OS == "R10":
+                m = rsi[i] < 10
+            else:
+                m = r3[i] <= -0.10
+            m = m & (liq[i] >= LQ) & (C[i] >= 1000)
+            if TR == "200":
+                m = m & (C[i] > sma200[i])
+        idx = np.flatnonzero(m)
+        if RG == "M" and idx.size:
+            cp = np.where(is_kp[idx], capk[i], capq[i])
+            idx = idx[cp > 0]
+        if not idx.size:
+            return idx
+        key = r3[i, idx] if OS == "D3" else rsi[i, idx]
+        return idx[np.argsort(key, kind="stable")]
+
+    def buy(j, i, price):
+        nonlocal cash
+        eqv = cash + sum(p_["q"] * (C[i, jj] if C[i, jj] == C[i, jj] else p_["e"]) for jj, p_ in pos.items())
+        q = math.floor(min(eqv / NP, cash) / (price * (1 + cb)))
+        if q <= 0:
+            return
+        cash -= q * price * (1 + cb)
+        pos[j] = {"q": q, "e": price, "i": i, "cost": q * price * (1 + cb), "stop": price * (1 - SL) if SL else -1.0}
+
+    for i in range(i0, n):
+        if i > i0 and ia_r is not None and cash > 0:
+            cash *= 1 + ia_r[i]
+        for j in list(pos):
+            if i > lastv[j]:
+                sell(j, i, C[lastv[j], j], "상장폐지")
+        if MODE == "O":
+            for j in list(pend_sell):
+                if j in pos:
+                    o = O[i, j] if O[i, j] == O[i, j] else C[i, j]
+                    if o == o:
+                        sell(j, i, o, "되돌림 청산")
+            pend_sell = set()
+            for j in pend_buy:
+                if len(pos) >= NP:
+                    break
+                o = O[i, j]
+                if j in pos or i > lastv[j] or not (o == o and o > 0):
+                    continue
+                buy(j, i, o)
+            pend_buy = []
+        if SL:
+            for j in list(pos):
+                p_ = pos[j]
+                if p_["i"] == i:
+                    continue
+                lo = L[i, j]
+                if lo == lo and lo <= p_["stop"]:
+                    o = O[i, j]
+                    sell(j, i, min(o, p_["stop"]) if o == o else p_["stop"], "손절")
+        for j in list(pos):
+            p_ = pos[j]
+            if p_["i"] >= i:
+                continue
+            c_ = C[i, j]
+            if c_ != c_:
+                continue
+            ex = (i - p_["i"] >= MH) or (EX == "MA5" and c_ > sma5[i, j]) or (EX == "R70" and rsi[i, j] > 70)
+            if ex:
+                if MODE == "C":
+                    sell(j, i, c_, "되돌림 청산")
+                else:
+                    pend_sell.add(j)
+        if i < n - 1:
+            cd = cands(i)
+            if MODE == "C":
+                for j in cd:
+                    if len(pos) >= NP:
+                        break
+                    if j in pos or i >= lastv[j]:
+                        continue
+                    buy(j, i, C[i, j])
+            else:
+                free = NP - len(pos) + len(pend_sell)
+                pend_buy = [int(j) for j in cd if j not in pos][:max(0, free)]
+        mv = sum(p_["q"] * C[i, jj] for jj, p_ in pos.items() if C[i, jj] == C[i, jj])
+        eqv = cash + mv
+        eq_curve[i] = eqv
+        if eqv > 0:
+            expo += mv / eqv
+    for j in list(pos):
+        sell(j, n - 1, C[n - 1, j], "기간 끝")
+    return {"eq": eq_curve, "trades": trades, "exposure": expo / max(1, n - i0)}
+
+
 def simulate_ix(cfg: dict, S: dict, log_trades: bool = False) -> dict:
     """지수(ETF) 하나를 L배로 들고, 추세(종가 > n일선) 또는 앱 시장 상태로 켜고 끕니다. 하락 구간엔 현금(C) 또는 1배 공매도(S).
     L배는 매일 수익 × L − 빌린 몫 이자 − 운용보수 0.9%/년(레버리지 ETF 방식, 매일 재조정). 신호는 종가, 다음 날 수익부터."""
@@ -981,6 +1142,8 @@ def _run_one(cfg: dict) -> dict:
 
 
 def key_of(c: dict) -> str:
+    if c.get("fam") == "M":
+        return f"M:{c['OS']}|{c['TR']}|{c['EX']}|MH{c['MH']}|SL{c['SL']:g}|n{c['NP']}|{c['MODE']}|{c['RG']}|LQ{c['LQ']:g}"
     if c.get("fam") == "I":
         return f"I:{c['A']}|L{c['L']}|{c['F']}|{c['B']}"
     if c.get("fam") == "R":
@@ -1019,6 +1182,10 @@ def key_of(c: dict) -> str:
 
 def parse_key(k: str) -> dict:
     """key_of의 반대: 'B:E2|AB|M|XTM|1|V|n10|L2.5|S:T12+D30|DD1' → 설정."""
+    if k.startswith("M:"):
+        os_, tr, ex, mh, sl, np_, mode, rg, lq = k[2:].split("|")
+        return {"fam": "M", "OS": os_, "TR": tr, "EX": ex, "MH": int(mh[2:]), "SL": float(sl[2:]), "NP": int(np_[1:]),
+                "MODE": mode, "RG": rg, "LQ": float(lq[2:])}
     if k.startswith("I:"):
         a_, l_, f_, b_ = k[2:].split("|")
         return {"fam": "I", "A": a_, "L": int(l_[1:]), "F": f_, "B": b_}
@@ -1212,6 +1379,7 @@ def main() -> int:
     ap.add_argument("--quick", action="store_true", help="변형을 줄여 빠르게(점검용)")
     ap.add_argument("--round2", action="store_true", help="2차: 시장 필터(앱/200일선/없음)·긴 청산·최대 종목 6/10")
     ap.add_argument("--keys", default="", help="이 변형들만 자세히(쉼표, 예: B:E1|ABC|M|XTM|P|V)")
+    ap.add_argument("--round8", action="store_true", help="8차(한국): 단기 되돌림 매매 격자 + 다자산 시세 출력")
     ap.add_argument("--round7", action="store_true", help="7차(한국): 채택 아이디어 조합 + 앙상블 구성원(일별)")
     ap.add_argument("--round6", action="store_true", help="6차(한국): 기준 4개에서 아이디어 하나씩(필터·청산·국면·순위·낙폭·파킹·종목 수·크기·비용·진입·등급)")
     ap.add_argument("--daily", action="store_true", help="자세히 보기에 일별 자산 포함")
@@ -1236,9 +1404,17 @@ def main() -> int:
     if a.quick:
         Es, Gs, Ms, Xs, Ps, Ss = ["E1"], ["ABC"], [True], ["XA", "X50"], [True], ["V", "F8"]
         Ns, Fs, SLs, Bs = [10], ["W"], [0], [1, 2]
-    if a.keys and not (a.round6 or a.round7):
+    if a.keys and not (a.round6 or a.round7 or a.round8):
         for k in [x.strip() for x in a.keys.split(",") if x.strip()]:
             grid.append(parse_key(k))
+    elif a.round8:
+        prepare_mr(S)
+        for os_, tr, ex, mh, sl, np_, mode, rg, lq in itertools.product(["R5", "R10", "D3"], ["200", "-"], ["MA5", "R70"], [5, 10],
+                                                                         [0.0, 0.1], [5, 10], ["C", "O"], ["-", "M"], [50, 200]):
+            grid.append({"fam": "M", "OS": os_, "TR": tr, "EX": ex, "MH": mh, "SL": sl, "NP": np_, "MODE": mode, "RG": rg, "LQ": lq})
+        if a.keys:
+            for k in [x.strip() for x in a.keys.split(",") if x.strip()]:
+                grid.append(parse_key(k))
     elif a.round7:
         seen7 = set()
 
@@ -1419,8 +1595,8 @@ def main() -> int:
     detail_keys = ({key_of(base_cfg)} | {r["key"] for r in top_is[:5]} | {r["key"] for r in top_full[:3]}
                    | {r["key"] for r in top_is_r} | {r["key"] for r in top_is_b})
     if a.keys:
-        detail_keys = {key_of(parse_key(k.strip())) for k in a.keys.split(",") if k.strip()} if (a.round6 or a.round7) else {r["key"] for r in results}
-    if a.round3 or a.round4 or a.round5 or a.round6 or a.round7:
+        detail_keys = {key_of(parse_key(k.strip())) for k in a.keys.split(",") if k.strip()} if (a.round6 or a.round7 or a.round8) else {r["key"] for r in results}
+    if a.round3 or a.round4 or a.round5 or a.round6 or a.round7 or a.round8:
         def cg(r, part):
             return r[part].get("cagr", -99) if r[part] else -99
         ok_dd = [r for r in results if r["is"] and r["is"].get("mdd", -100) > -40]
@@ -1472,6 +1648,11 @@ def main() -> int:
         out["bench_daily"] = [round(float(v_) / float(bd.iloc[0]), 5) for v_ in bd.values]
         out["bench_daily_d0"] = str(bd.index[0].date())
         out["dates_daily"] = [str(d_.date()) for d_ in dates[S["i0"]:]]
+        ad_ = {}
+        for k_, v_ in (D.get("assets") or {}).items():
+            x_ = v_.reindex(v_.index.union(dates)).ffill().reindex(dates[S["i0"]:])
+            ad_[k_] = [None if v2 != v2 else float(f"{v2:.6g}") for v2 in x_.values]
+        out["assets_daily"] = ad_
     states = {k: v.reindex(dates).ffill() for k, v in S["states"].items()}
     out["state_share"] = {k: {s: round(float((v.iloc[S["i0"]:] == s).mean()) * 100, 1) for s in MULT} for k, v in states.items()}
     # 사람이 읽는 요약
@@ -1489,7 +1670,7 @@ def main() -> int:
     return 0
 
 
-SIMS.update(B=simulate, R=simulate_rot, I=simulate_ix)
+SIMS.update(B=simulate, R=simulate_rot, I=simulate_ix, M=simulate_mr)
 
 if __name__ == "__main__":
     sys.exit(main())
