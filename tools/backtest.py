@@ -511,6 +511,17 @@ class Book:
         self.trades: list = []
 
 
+def _u01(i: int, j: int, seed: int) -> float:
+    """(날짜, 종목, 시드)로 정해지는 0~1 난수(재현 가능)."""
+    h = (i * 0x9E3779B1 ^ j * 0x85EBCA77 ^ seed * 0xC2B2AE3D) & 0xFFFFFFFF
+    h ^= h >> 15
+    h = (h * 0x2C1B3C6D) & 0xFFFFFFFF
+    h ^= h >> 12
+    h = (h * 0x297A2D39) & 0xFFFFFFFF
+    h ^= h >> 15
+    return h / 4294967296
+
+
 def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
     A = S["arr"]
     O, H, L, C, V = A["O"], A["H"], A["L"], A["C"], A["V"]
@@ -683,7 +694,7 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
                 if mm <= 0:
                     continue
                 o = px(O, i, j)
-                if MS_ and ((i * 2654435761 + j * 40503 + MS_SEED * 99991) % 4294967296) / 4294967296 < MS_:
+                if MS_ and _u01(i, j, MS_SEED) < MS_:
                     continue                          # 주문이 체결되지 않았다고 가정(무작위, 재현 가능)
                 if E in ("E1", "E4") and LM_ is not None:
                     lim = C[i - 1, j] if LM_ == "C" else c["piv"] * (1 + LM_)
