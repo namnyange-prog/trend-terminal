@@ -527,45 +527,40 @@ def prepare_sectors(S: dict, cache: Path) -> None:
     secmap = ts.load_sectors("kr", cache) or {}
     tv = {c: (secmap.get(ts._sector_key(c)) or [None])[0] for c in code}
     say(f"섹터: 트레이딩뷰 분류 {sum(v is not None for v in tv.values()):,}/{len(code):,}종목")
-    ksic_of, dl_ind = {}, {}
+    dl_ind = {}
     try:
         import FinanceDataReader as fdr
-        desc = fdr.StockListing("KRX-DESC")
         dl = fdr.StockListing("KRX-DELISTING")
-        say(f"  KRX-DESC 열 {list(desc.columns)} / KRX-DELISTING 열 {list(dl.columns)}")
-        dcol = "Industry" if "Industry" in dl.columns else None
-        if dcol:
-            dl_ind = dict(zip(dl["Symbol"].astype(str), dl[dcol].astype(str)))
-            dvals = set(dl_ind.values())
-            best, bcol = -1, None
-            for col in ("Sector", "Industry"):
-                if col in desc.columns:
-                    ov = len(dvals & set(desc[col].astype(str)))
-                    if ov > best:
-                        best, bcol = ov, col
-            say(f"  상폐 업종과 겹치는 상장 업종 열: {bcol} ({best}개 업종명 일치)")
-            say(f"  예시 상폐 Industry {list(dl[dcol].astype(str).value_counts().head(12).index)}")
-            for col in ("Sector", "Industry"):
-                if col in desc.columns:
-                    say(f"  예시 상장 {col} {list(desc[col].astype(str).value_counts().head(12).index)}")
-            if bcol:
-                ksic_of = dict(zip(desc["Code"].astype(str), desc[bcol].astype(str)))
+        dl_ind = dict(zip(dl["Symbol"].astype(str), dl["Industry"].astype(str)))
     except Exception as ex_:  # noqa: BLE001
-        say(f"  업종 목록 실패: {ex_!r}")
-    vote = collections.defaultdict(collections.Counter)
-    for c in code:
-        if tv.get(c) and ksic_of.get(c):
-            vote[ksic_of[c]][tv[c]] += 1
-    ind2tv = {k: v.most_common(1)[0][0] for k, v in vote.items()}
-    sec, filled = [], 0
+        say(f"  상장폐지 업종 목록 실패: {ex_!r}")
+    # 한국거래소 업종(상폐 목록) → 앱의 트레이딩뷰 섹터. 앞에서부터 먼저 맞는 낱말로 정함(통신장비를 통신보다 먼저)
+    KW = [("통신장비", "전자·반도체"), ("반도체", "전자·반도체"), ("IT부품", "전자·반도체"), ("정보기기", "전자·반도체"), ("전기·전자", "전자·반도체"),
+          ("전기전자", "전자·반도체"), ("소프트웨어", "소프트웨어·IT"), ("IT서비스", "소프트웨어·IT"), ("컴퓨터", "소프트웨어·IT"),
+          ("인터넷", "소프트웨어·IT"), ("디지털", "소프트웨어·IT"), ("제약", "제약·바이오"), ("의약", "제약·바이오"), ("의료", "제약·바이오"),
+          ("바이오", "제약·바이오"), ("운송장비", "자동차·내구재"), ("운수장비", "자동차·내구재"), ("자동차", "자동차·내구재"),
+          ("기계", "산업재"), ("기타제조", "산업재"), ("화학", "화학·소재"), ("종이", "화학·소재"), ("비금속", "금속·광물"),
+          ("금속", "금속·광물"), ("철강", "금속·광물"), ("광업", "금속·광물"), ("음식료", "필수소비재"), ("섬유", "필수소비재"),
+          ("농림", "필수소비재"), ("전기·가스", "유틸리티"), ("전기가스", "유틸리티"), ("건설", "산업 서비스"), ("운송", "운송"),
+          ("운수", "운송"), ("방송", "통신"), ("통신", "통신"), ("유통", "유통"), ("금융", "금융"), ("은행", "금융"), ("증권", "금융"),
+          ("보험", "금융"), ("부동산", "금융"), ("오락", "소비자 서비스"), ("출판", "소비자 서비스"), ("서비스", "기업 서비스")]
+
+    def kw_map(txt):
+        for k_, v_ in KW:
+            if k_ in txt:
+                return v_
+        return None
+    sec, filled, miss = [], 0, collections.Counter()
     for x, c in zip(syms, code):
         t_ = tv.get(c)
         if t_ is None and x.startswith("D:"):
-            t_ = ind2tv.get(dl_ind.get(c, ""))
+            t_ = kw_map(dl_ind.get(c, ""))
+            if t_ is None:
+                miss[dl_ind.get(c, "?")] += 1
             filled += t_ is not None
         sec.append(t_ or ts.NO_SECTOR)
     n_d = sum(x.startswith("D:") for x in syms)
-    say(f"  상장폐지 {n_d}종목 중 업종으로 섹터 붙임 {filled}")
+    say(f"  상장폐지 {n_d}종목 중 업종으로 섹터 붙임 {filled} (못 붙임 {dict(miss.most_common(6))})")
     names = sorted(set(sec))
     sid = np.array([names.index(x) for x in sec])
     S["sec_names"], S["sec_id"] = names, sid
