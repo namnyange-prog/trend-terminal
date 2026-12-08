@@ -16,9 +16,16 @@ CHUNK = 3000
 
 def main() -> int:
     base = sys.argv[1].rstrip("/") + "/"
-    paths = [p.strip().lstrip("/") for p in sys.argv[2].split(",") if p.strip()]
+    paths = [p.strip() if p.strip().startswith("http") else p.strip().lstrip("/") for p in sys.argv[2].split(",") if p.strip()]
     bad = 0
     for p in paths:
+        if p.startswith("http"):            # 외부 주소: 내용 대신 상태·크기만(접근 점검용)
+            try:
+                r = requests.get(p, timeout=60, stream=True)
+                print(f"URL {p} → HTTP {r.status_code} · {r.headers.get('Content-Length')} bytes · {r.headers.get('Content-Type')}")
+            except Exception as e:  # noqa: BLE001
+                print(f"URL {p} → 실패 {e!r}")
+            continue
         try:
             r = requests.get(base + p, timeout=30)
             r.raise_for_status()
