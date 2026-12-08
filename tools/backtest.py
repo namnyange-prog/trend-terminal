@@ -324,8 +324,18 @@ def build_candidates(D: dict, market: str, sim_start: pd.Timestamp, workers: int
     arrays = {"O": O.values, "H": H.values, "L": L.values, "C": C.values, "V": V.values, "sma50": fr["sma50"].values,
               "ema21": ema21.values, "avg50p": avg50p}
     states = {k2: s for k2, s in st.items()}
+    di = C.index
+    wk = pd.Series(di.isocalendar().week.values * 10000 + di.isocalendar().year.values, index=di)
+    mo = pd.Series(di.month + di.year * 100, index=di)
+    reb = {"W": set(np.flatnonzero(wk.values != np.r_[wk.values[1:], -1])),
+           "M": set(np.flatnonzero(mo.values != np.r_[mo.values[1:], -1]))}
+    if market == "us":
+        cap_day = np.array([min(CAP.get(st[k2].iloc[x] if st[k2].iloc[x] == st[k2].iloc[x] else "", 0.5) for k2 in st) for x in range(len(di))])
+    else:
+        cap_day = np.array([max(CAP.get(st[k2].iloc[x] if st[k2].iloc[x] == st[k2].iloc[x] else "", 0.5) for k2 in st) for x in range(len(di))])
     return {"cand": cand, "arr": arrays, "dates": C.index, "syms": C.columns, "states": states,
-            "pool_daily": pool.sum(axis=1)}
+            "pool_daily": pool.sum(axis=1), "pool_m": pool.values, "rsraw_m": fr["rs_raw"].values.astype("float32"),
+            "reb": reb, "cap_day": cap_day}
 
 
 # ─────────────────────────────── 모의 매매 ───────────────────────────────
@@ -425,7 +435,7 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
                     fill = max(o, c["piv"])
                 else:
                     fill = C[i, j]
-                stop = c["stop"]
+                stop = c["stop"] if cfg.get("S", "V") == "V" else fill * (1 - (0.08 if cfg["S"] == "F8" else 0.12))
                 if fill <= stop:
                     continue
                 risk_pct = min(RISK * mm * GRADE_MULT[c["g"]], 2.5)
@@ -548,6 +558,88 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
     return {"eq": eq_curve, "trades": bk.trades, "exposure": exposure_days / max(1, n - i0)}
 
 
+def simulate_rot(cfg: dict, S: dict, log_trades: bool = False) -> dict:
+    """같은 선정(트렌드 템플릿+RS70+유동성)에서 RS 원점수 상위 N개를 동일 비중으로 들고, 주(W)·월(M) 마지막 거래일
+    종가에 다시 골라 다음 날 시가에 바꿉니다. 이미 든 종목은 편입 조건을 지키고 순위가 B×N 안이면 유지(회전 줄이기).
+    M: 시장 상태별 총 비중 상한(조정이면 전부 현금). SL: 매수가 대비 손절 %(0 = 없음, 장중 손절가)."""
+    A = S["arr"]
+    O, L, C = A["O"], A["L"], A["C"]
+    POOL, RR = S["pool_m"], S["rsraw_m"]
+    dates, i0 = S["dates"], S["i0"]
+    n = len(dates)
+    N, M, SL, B = cfg["N"], cfg["M"], cfg["SL"], cfg["B"]
+    reb = S["reb"][cfg["F"]]
+    cash, cb, cs = S["start_cash"], S["cb"], S["cs"]
+    pos: dict = {}
+    trades: list = []
+    eq_curve = np.full(n, np.nan)
+    target = None
+    tcap = 1.0
+    exposure = 0.0
+
+    def px(a, i, j):
+        x = a[i, j]
+        return C[i, j] if x != x else x
+
+    def sell(j, i, price, why):
+        nonlocal cash
+        p = pos.pop(j)
+        cash += p["qty"] * price * (1 - cs)
+        ret = p["qty"] * price * (1 - cs) / p["cost"] - 1
+        trades.append({"sym": str(S["syms"][j]), "in": str(dates[p["i_in"]].date()), "out": str(dates[i].date()),
+                       "days": int(i - p["i_in"]), "ret": float(ret), "r": np.nan, "why": why, "e": round(float(p["e"]), 4),
+                       "x": round(float(price), 4)} if log_trades else
+                      {"in": str(dates[p["i_in"]].date()), "ret": float(ret), "r": np.nan, "days": int(i - p["i_in"]), "why": why})
+
+    for i in range(i0, n):
+        if target is not None:
+            for j in list(pos):
+                if j not in target:
+                    sell(j, i, px(O, i, j), "리밸런스 제외")
+            eqo = cash + sum(p["qty"] * px(O, i, j) for j, p in pos.items())
+            w = eqo * tcap / N
+            for j in target:
+                if j in pos:
+                    continue
+                o = px(O, i, j)
+                if not (o > 0):
+                    continue
+                q = min(math.floor(w / o), math.floor(cash / (o * (1 + cb))))
+                if q <= 0:
+                    continue
+                cash -= q * o * (1 + cb)
+                pos[j] = {"qty": q, "e": o, "cost": q * o * (1 + cb), "i_in": i, "stop": o * (1 - SL / 100) if SL else -1}
+            target = None
+        if SL:
+            for j in list(pos):
+                p = pos[j]
+                lo_ = L[i, j]
+                if lo_ == lo_ and lo_ <= p["stop"]:
+                    sell(j, i, min(px(O, i, j), p["stop"]) if p["i_in"] < i else p["stop"], "손절")
+        if i in reb and i < n - 1:
+            capf = S["cap_day"][i] if M else 1.0
+            if capf <= 0:
+                target = []
+            else:
+                mem = np.flatnonzero(POOL[i])
+                if mem.size:
+                    order = mem[np.argsort(-RR[i, mem], kind="stable")]
+                    within = set(order[:B * N].tolist())
+                    keep = [j for j in pos if j in within]
+                    new = [int(j) for j in order if j not in pos][:max(0, N - len(keep))]
+                    target = keep + new
+                else:
+                    target = []
+            tcap = capf
+        mv = sum(p["qty"] * C[i, j] for j, p in pos.items() if C[i, j] == C[i, j])
+        eq = cash + mv
+        exposure += mv / eq if eq > 0 else 0
+        eq_curve[i] = eq
+    for j in list(pos):
+        sell(j, n - 1, C[n - 1, j], "기간 끝")
+    return {"eq": eq_curve, "trades": trades, "exposure": exposure / max(1, n - i0)}
+
+
 # ─────────────────────────────── 성과 지표 ───────────────────────────────
 def metrics(eq: pd.Series, trades: list | None = None) -> dict:
     eq = eq.dropna()
@@ -579,7 +671,7 @@ def metrics(eq: pd.Series, trades: list | None = None) -> dict:
 
 def _run_one(cfg: dict) -> dict:
     S = _G["S"]
-    res = simulate(cfg, S, log_trades=True)
+    res = (simulate_rot if cfg.get("fam") == "R" else simulate)(cfg, S, log_trades=True)
     eq = pd.Series(res["eq"], index=S["dates"]).iloc[S["i0"]:]
     tr = res["trades"]
     cut = str(IS_END.date())
@@ -590,7 +682,9 @@ def _run_one(cfg: dict) -> dict:
 
 
 def key_of(c: dict) -> str:
-    return f"{c['E']}|{c['G']}|{'M' if c['M'] else '-'}|{c['X']}|{'P' if c['P'] else '1'}"
+    if c.get("fam") == "R":
+        return f"R:N{c['N']}|{c['F']}|{'M' if c['M'] else '-'}|SL{c['SL']}|B{c['B']}"
+    return f"B:{c['E']}|{c['G']}|{'M' if c['M'] else '-'}|{c['X']}|{'P' if c['P'] else '1'}|{c.get('S', 'V')}"
 
 
 def prepare(S: dict, start_cash: float, market: str) -> None:
@@ -671,11 +765,15 @@ def main() -> int:
     prepare(S, start_cash, a.market)
     _G["S"] = S
     grid = []
-    Es, Gs, Ms, Xs, Ps = (["E1", "E2", "E3", "E4"], ["A", "AB", "ABC"], [True, False], list(EXIT), [True, False])
+    Es, Gs, Ms, Xs, Ps, Ss = (["E1", "E2", "E3", "E4"], ["A", "AB", "ABC"], [True, False], list(EXIT), [True, False], ["V", "F8", "F12"])
+    Ns, Fs, SLs, Bs = [5, 10, 20], ["W", "M"], [0, 10], [1, 2]
     if a.quick:
-        Es, Gs, Ms, Xs, Ps = ["E1", "E2"], ["AB"], [True, False], ["XA", "X50"], [True]
-    for E, G, M, X, P in itertools.product(Es, Gs, Ms, Xs, Ps):
-        grid.append({"E": E, "G": G, "M": M, "X": X, "P": P})
+        Es, Gs, Ms, Xs, Ps, Ss = ["E1"], ["ABC"], [True], ["XA", "X50"], [True], ["V", "F8"]
+        Ns, Fs, SLs, Bs = [10], ["W"], [0], [1, 2]
+    for E, G, M, X, P, S_ in itertools.product(Es, Gs, Ms, Xs, Ps, Ss):
+        grid.append({"fam": "B", "E": E, "G": G, "M": M, "X": X, "P": P, "S": S_})
+    for N_, F_, M, SL_, B_ in itertools.product(Ns, Fs, [True, False], SLs, Bs):
+        grid.append({"fam": "R", "N": N_, "F": F_, "M": M, "SL": SL_, "B": B_})
     say(f"매매법 변형 {len(grid)}개 모의 매매 시작")
     t1 = time.time()
     results = []
@@ -699,12 +797,15 @@ def main() -> int:
 
     top_is = sorted(results, key=lambda r: mar(r, "is"), reverse=True)[:8]
     top_full = sorted(results, key=lambda r: mar(r, "full"), reverse=True)[:5]
-    base_cfg = {"E": "E1", "G": "ABC", "M": True, "X": "XA", "P": True}
-    detail_keys = {key_of(base_cfg)} | {r["key"] for r in top_is[:5]} | {r["key"] for r in top_full[:3]}
+    top_is_r = sorted([r for r in results if r["cfg"].get("fam") == "R"], key=lambda r: mar(r, "is"), reverse=True)[:3]
+    top_is_b = sorted([r for r in results if r["cfg"].get("fam") != "R"], key=lambda r: mar(r, "is"), reverse=True)[:3]
+    base_cfg = {"fam": "B", "E": "E1", "G": "ABC", "M": True, "X": "XA", "P": True, "S": "V"}
+    detail_keys = ({key_of(base_cfg)} | {r["key"] for r in top_is[:5]} | {r["key"] for r in top_full[:3]}
+                   | {r["key"] for r in top_is_r} | {r["key"] for r in top_is_b})
     details = {}
     for r in results:
         if r["key"] in detail_keys:
-            res = simulate(r["cfg"], S, log_trades=True)
+            res = (simulate_rot if r["cfg"].get("fam") == "R" else simulate)(r["cfg"], S, log_trades=True)
             eq = pd.Series(res["eq"], index=dates).iloc[S["i0"]:]
             why = {}
             for t in res["trades"]:
@@ -720,6 +821,7 @@ def main() -> int:
            "pool_daily_avg": round(float(S["pool_daily"][S["pool_daily"].index >= dates[S["i0"]]].mean()), 1),
            "signals": {e: int(sum(len(v) for v in S["cbd"][e].values())) for e in S["cbd"]},
            "entry_names": ENTRY, "exit_names": EXIT, "base_key": key_of(base_cfg),
+           "rot_note": "R:N=보유 종목 수, W/M=주·월 리밸런스, M=시장 필터, SL=손절%, B=유지 순위 배수",
            "results": [{"key": r["key"], "cfg": r["cfg"], "full": r["full"], "is": r["is"], "oos": r["oos"], "exposure": r["exposure"]}
                        for r in results],
            "details": details, "secs": round(time.time() - T0)}
@@ -730,8 +832,11 @@ def main() -> int:
     say("── 표본 안(~2021) MAR 상위 ──")
     for r in top_is:
         say(f"  {r['key']:<24} IS {r['is']} | OOS {r['oos']} | FULL {r['full']}")
-    base = next(r for r in results if r["key"] == key_of(base_cfg))
-    say(f"앱 기본 규칙 {base['key']}: IS {base['is']} | OOS {base['oos']} | FULL {base['full']}")
+    base = next((r for r in results if r["key"] == key_of(base_cfg)), None)
+    if base:
+        say(f"앱 기본 규칙 {base['key']}: IS {base['is']} | OOS {base['oos']} | FULL {base['full']}")
+    for r in top_is_r:
+        say(f"  로테이션 {r['key']:<24} IS {r['is']} | OOS {r['oos']} | FULL {r['full']}")
     dump(out, a.market)
     say("완료")
     return 0
