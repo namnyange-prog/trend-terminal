@@ -1004,6 +1004,7 @@ def main() -> int:
     ap.add_argument("--quick", action="store_true", help="변형을 줄여 빠르게(점검용)")
     ap.add_argument("--round2", action="store_true", help="2차: 시장 필터(앱/200일선/없음)·긴 청산·최대 종목 6/10")
     ap.add_argument("--keys", default="", help="이 변형들만 자세히(쉼표, 예: B:E1|ABC|M|XTM|P|V)")
+    ap.add_argument("--round5", action="store_true", help="5차: 4차에서 좋았던 선정 필터 조합 × 크기 × 낙폭 관리")
     ap.add_argument("--round4", action="store_true", help="4차: 선정 필터(Stage1→2·이격·RS선·VCP)×낙폭 관리×크기")
     ap.add_argument("--round3", action="store_true", help="3차: 수익 극대화 레버(레버리지·여유 자산·집중·추가 매수·순위·지수 추세)")
     a = ap.parse_args()
@@ -1030,6 +1031,29 @@ def main() -> int:
             if rest and rest[0].startswith("n"):
                 c["MP"] = int(rest[0][1:])
             grid.append(c)
+    elif a.round5:
+        def bc5(k):
+            e, g, mm, x, pp, ss, *rest = k.split("|")
+            c = {"fam": "B", "E": e, "G": g, "M": "2" if mm == "2" else (mm == "M"), "X": x, "P": pp == "P", "S": ss}
+            if rest:
+                c["MP"] = int(rest[0][1:])
+            return c
+        if a.market == "us":
+            bases = ["E2|A|-|XTR20|1|V", "E2|AB|-|XTR20|1|V|n10", "E4|AB|-|X150|1|F8|n10", "E2|A|-|X150|1|V"]
+            sels = ["", "X50", "S12", "S12+X50", "S12+T12", "S12+X50+T12", "X25"]
+            for b, sel, lev, dd, idle, conc in itertools.product(bases, sels, [1.0, 1.5, 2.0], ["", "DD1", "DD2"], [None, "SPY"], [0, 1]):
+                c = bc5(b)
+                c.update(SEL=sel, LEV=lev, DD=dd, IDLE=idle)
+                if conc:
+                    c.update(RK=3.0, MP=3, CWM=1.6)
+                grid.append(c)
+        else:
+            bases = ["E1|ABC|M|XTM|1|V", "E2|AB|M|XTM|1|V|n10"]
+            sels = ["", "T12", "X50", "D30", "T12+X50", "T12+D30", "X50+D30", "T12+X50+D30", "RS85+X50", "RS85+X50+T12"]
+            for b, sel, lev, dd, mx in itertools.product(bases, sels, [1.0, 1.5, 2.0, 2.5, 3.0], ["", "DD1", "DD2"], [0, 1]):
+                c = bc5(b)
+                c.update(SEL=sel, LEV=lev, DD=dd, MX=mx)
+                grid.append(c)
     elif a.round4:
         def bc4(k):
             e, g, mm, x, pp, ss, *rest = k.split("|")
@@ -1119,7 +1143,7 @@ def main() -> int:
                    | {r["key"] for r in top_is_r} | {r["key"] for r in top_is_b})
     if a.keys:
         detail_keys = {r["key"] for r in results}
-    if a.round3 or a.round4:
+    if a.round3 or a.round4 or a.round5:
         def cg(r, part):
             return r[part].get("cagr", -99) if r[part] else -99
         ok_dd = [r for r in results if r["is"] and r["is"].get("mdd", -100) > -40]
