@@ -1368,6 +1368,7 @@ def prepare_idle(S: dict, D: dict, market: str) -> None:
             if "261240.KS" in A_:          # KODEX 미국달러선물(상장 전은 원/달러 현물)
                 f0 = A_["261240.KS"].index[0]
                 ru = np.where(np.asarray(dates <= f0), rk, r_of(A_["261240.KS"]))
+                ru = np.where(np.abs(ru) > 0.08, rk, ru)     # 하루 ±8% 넘는 잘못 찍힌 값(예: 2019-03-14)은 현물로 대체
             alt["USD"] = (ru, 0.154, 0.001)
             if "GC=F" in A_:               # 금(원화) ≈ KRX 금현물: 매매차익 비과세, 수수료 0.3%
                 rg = (1 + r_of(A_["GC=F"])) * (1 + rk) - 1
@@ -1376,10 +1377,15 @@ def prepare_idle(S: dict, D: dict, market: str) -> None:
         if "114800.KS" in A_:              # 절반 인버스 + 절반 단기채
             alt["IV"] = (r_of(A_["114800.KS"]) * 0.5 + kbr * 0.5, 0.077, 0.0005)
         ones = np.ones(n_, dtype=bool)
+        own_up = {}                            # 대체 자산 자체가 100일선 위인지(가격 = 일수익 누적)
+        for an, (ra, tx, sw) in alt.items():
+            px_ = pd.Series(np.cumprod(1 + ra), index=dates)
+            own_up[an] = (px_ > px_.rolling(100, min_periods=100).mean()).values
         for nn in (100, 200):
             ma_ = b_.rolling(nn, min_periods=nn).mean()
-            dn = (b_ < ma_).fillna(False).values
-            for an, (ra, tx, sw) in alt.items():
+            dn0 = (b_ < ma_).fillna(False).values
+            for an, (ra, tx, sw) in list(alt.items()) + [(a2 + "T", alt[a2]) for a2 in ("USD", "GLD") if a2 in alt]:
+                dn = dn0 & own_up[an[:-1]] if an.endswith("T") and an[:-1] in own_up and an not in alt else dn0
                 out = np.zeros(n_)
                 acc, inside = 1.0, False
                 for t in range(1, n_):
@@ -1403,6 +1409,10 @@ def prepare_idle(S: dict, D: dict, market: str) -> None:
                 S["ia_up"][nm_] = ones
                 S["ia_up_n"][nm_] = {"50": ones, "100": ones, "200": ones}
                 say(f"  여유 자산 {nm_}: 코스피 {nn}일선 아래 비율 {dn.mean() * 100:.0f}%")
+        if "GLD" in alt:                       # 늘 금(KRX 금현물 근사, 비과세)
+            S["ia_ret"]["GLDA"] = alt["GLD"][0]
+            S["ia_up"]["GLDA"] = ones
+            S["ia_up_n"]["GLDA"] = {"50": ones, "100": ones, "200": ones}
         if "USD" in alt:                       # 늘 달러(해마다 차익의 15.4% 세금으로 근사)
             ra, tx, sw = alt["USD"]
             out = np.zeros(n_)
