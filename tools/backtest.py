@@ -316,12 +316,19 @@ def build_candidates(D: dict, market: str, sim_start: pd.Timestamp, workers: int
         ms = [smap["KOSPI" if mk[jj] == "KOSPI" else "KOSDAQ"][tt] for tt, jj in zip(t, j)]
         cand["mstate"] = ms
         cand["mmult"] = [MULT.get(s, 0.5) for s in ms]
+    # 단순 시장 필터(M2): 지수 종가 > 200일선 (미국 S&P 500, 한국은 종목의 지수)
+    up200 = {k2: (v["Close"] > v["Close"].rolling(200).mean()).reindex(C.index).ffill().fillna(False).values for k2, v in D["idx"].items()}
+    if market == "us":
+        cand["m2"] = up200["SP500"][t].astype(float)
+    else:
+        mk2 = D["mkt"].reindex(C.columns).values
+        cand["m2"] = [float(up200["KOSPI" if mk2[jj] == "KOSPI" else "KOSDAQ"][tt]) for tt, jj in zip(t, j)]
     cand["sym"] = C.columns[j]
     cand = cand[(cand["date"] >= sim_start)].reset_index(drop=True)
     vc = cand["status"].value_counts().to_dict()
     say(f"후보 {len(cand):,}건 · 상태 {vc} · 돌파 {int(cand['crossed'].sum()):,}건(거래량 확인 {int((cand['crossed'] & (cand['vol_today'] >= BRK_VOL)).sum()):,})")
     ema21 = C.ewm(span=21, adjust=False).mean()
-    arrays = {"O": O.values, "H": H.values, "L": L.values, "C": C.values, "V": V.values, "sma50": fr["sma50"].values,
+    arrays = {"O": O.values, "H": H.values, "L": L.values, "C": C.values, "V": V.values, "sma50": fr["sma50"].values, "sma150": fr["sma150"].values,
               "ema21": ema21.values, "avg50p": avg50p}
     states = {k2: s for k2, s in st.items()}
     di = C.index
@@ -343,7 +350,7 @@ ENTRY = {"E1": "돌파+거래량 확인 → 다음 날 시가", "E2": "피벗 �
          "E3": "돌파+거래량 확인 → 그날 종가", "E4": "돌파(거래량 무관) → 다음 날 시가"}
 EXIT = {"XA": "앱 규칙(2R 본전·+20% 절반·8주 규칙·50일선 대량 이탈)", "X50": "50일선 종가 이탈", "X21": "21일 지수이평 종가 이탈",
         "XT20": "+20% 전량 익절(8주 규칙)", "XTR": "고점 대비 −10% 종가 추적", "XH2R": "2R에 절반 익절·본전·50일선",
-        "XTM": "10일 안에 +5% 못 가면 정리·50일선"}
+        "XTM": "10일 안에 +5% 못 가면 정리·50일선", "XTR20": "고점 대비 −20% 종가 추적", "X150": "150일선 종가 이탈"}
 GRADES = {"A": {"A"}, "AB": {"A", "B"}, "ABC": {"A", "B", "C"}}
 
 
@@ -357,7 +364,9 @@ class Book:
 def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
     A = S["arr"]
     O, H, L, C, V = A["O"], A["H"], A["L"], A["C"], A["V"]
-    sma50, ema21, avg50p = A["sma50"], A["ema21"], A["avg50p"]
+    sma50, ema21, avg50p, sma150 = A["sma50"], A["ema21"], A["avg50p"], A["sma150"]
+    MP = cfg.get("MP", MAX_POS)
+    RISK_T = MAX_HEAT / MP
     dates = S["dates"]
     n = len(dates)
     E, X, M, P, G = cfg["E"], cfg["X"], cfg["M"], cfg["P"], GRADES[cfg["G"]]
@@ -415,13 +424,17 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
             heat = sum(max(0.0, (p["avg"] - p["stop"])) * p["qty"] for p in bk.pos.values()) / eq_prev * 100
             invested = sum(p["qty"] * (C[i - 1, jj] if C[i - 1, jj] == C[i - 1, jj] else p["avg"]) for jj, p in bk.pos.items())
             for c in cands:
-                if len(bk.pos) >= MAX_POS:
+                if len(bk.pos) >= MP:
                     break
                 j = c["j"]
                 if j in bk.pos or c["g"] not in G:
                     continue
-                mm = c["mm"] if M else 1.0
-                capf = c["cap"] if M else 1.0
+                if M == "2":
+                    mm = capf = c["m2"]
+                elif M:
+                    mm, capf = c["mm"], c["cap"]
+                else:
+                    mm = capf = 1.0
                 if mm <= 0:
                     continue
                 o = px(O, i, j)
@@ -438,7 +451,7 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
                 stop = c["stop"] if cfg.get("S", "V") == "V" else fill * (1 - (0.08 if cfg["S"] == "F8" else 0.12))
                 if fill <= stop:
                     continue
-                risk_pct = min(RISK * mm * GRADE_MULT[c["g"]], 2.5)
+                risk_pct = min(RISK_T * mm * GRADE_MULT[c["g"]], 2.5)
                 ref = c["ent"]
                 if P:
                     avg = ref * (0.5 + 0.3 * 1.025 + 0.2 * 1.05)
@@ -540,6 +553,12 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
             elif X == "XTR":
                 if c_ < p["peak"] * 0.90:
                     why = "고점 −10%"
+            elif X == "XTR20":
+                if c_ < p["peak"] * 0.80:
+                    why = "고점 −20%"
+            elif X == "X150":
+                if c_ < sma150[i, j]:
+                    why = "150일선 이탈"
             elif X == "XTM":
                 if i - p["i_in"] == 10 and c_ < avg * 1.05:
                     why = "10일 시간 손절"
@@ -684,7 +703,9 @@ def _run_one(cfg: dict) -> dict:
 def key_of(c: dict) -> str:
     if c.get("fam") == "R":
         return f"R:N{c['N']}|{c['F']}|{'M' if c['M'] else '-'}|SL{c['SL']}|B{c['B']}"
-    return f"B:{c['E']}|{c['G']}|{'M' if c['M'] else '-'}|{c['X']}|{'P' if c['P'] else '1'}|{c.get('S', 'V')}"
+    mm = "2" if c["M"] == "2" else ("M" if c["M"] else "-")
+    mp = f"|n{c['MP']}" if c.get("MP", MAX_POS) != MAX_POS else ""
+    return f"B:{c['E']}|{c['G']}|{mm}|{c['X']}|{'P' if c['P'] else '1'}|{c.get('S', 'V')}{mp}"
 
 
 def prepare(S: dict, start_cash: float, market: str) -> None:
@@ -712,7 +733,7 @@ def prepare(S: dict, start_cash: float, market: str) -> None:
         for r in sub.itertuples(index=False):
             cw = capw["us"] if market == "us" else capw.get(mk[r.j] if mk is not None else "KOSDAQ", 12.5)
             d.setdefault(int(r.t), []).append({"j": int(r.j), "piv": float(r.pivot), "stop": float(r.stop), "ent": float(r.plan_entry),
-                                                "g": r.grade, "mm": float(r.mmult), "cap": CAP.get(r.mstate, 0.5), "capw": cw})
+                                                "g": r.grade, "mm": float(r.mmult), "cap": CAP.get(r.mstate, 0.5), "capw": cw, "m2": float(r.m2)})
         cbd[e] = d
         say(f"  진입 {e}: 신호 {int(mask.sum()):,}건 / {len(d):,}일")
     S["cbd"] = cbd
@@ -755,6 +776,7 @@ def main() -> int:
     ap.add_argument("--cache", default=str(ROOT / "trend_data" / "cache"))
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2)))
     ap.add_argument("--quick", action="store_true", help="변형을 줄여 빠르게(점검용)")
+    ap.add_argument("--round2", action="store_true", help="2차: 시장 필터(앱/200일선/없음)·긴 청산·최대 종목 6/10")
     a = ap.parse_args()
     cache = Path(a.cache)
     cache.mkdir(parents=True, exist_ok=True)
@@ -765,15 +787,21 @@ def main() -> int:
     prepare(S, start_cash, a.market)
     _G["S"] = S
     grid = []
-    Es, Gs, Ms, Xs, Ps, Ss = (["E1", "E2", "E3", "E4"], ["A", "AB", "ABC"], [True, False], list(EXIT), [True, False], ["V", "F8", "F12"])
+    Es, Gs, Ms, Xs, Ps, Ss = (["E1", "E2", "E3", "E4"], ["A", "AB", "ABC"], [True, False], ["XA", "X50", "X21", "XT20", "XTR", "XH2R", "XTM"],
+                              [True, False], ["V", "F8", "F12"])
     Ns, Fs, SLs, Bs = [5, 10, 20], ["W", "M"], [0, 10], [1, 2]
     if a.quick:
         Es, Gs, Ms, Xs, Ps, Ss = ["E1"], ["ABC"], [True], ["XA", "X50"], [True], ["V", "F8"]
         Ns, Fs, SLs, Bs = [10], ["W"], [0], [1, 2]
-    for E, G, M, X, P, S_ in itertools.product(Es, Gs, Ms, Xs, Ps, Ss):
-        grid.append({"fam": "B", "E": E, "G": G, "M": M, "X": X, "P": P, "S": S_})
-    for N_, F_, M, SL_, B_ in itertools.product(Ns, Fs, [True, False], SLs, Bs):
-        grid.append({"fam": "R", "N": N_, "F": F_, "M": M, "SL": SL_, "B": B_})
+    if a.round2:
+        for E, G, M, X, P, S_, MP in itertools.product(["E1", "E2", "E4"], ["A", "AB", "ABC"], [True, "2", False],
+                                                         ["XA", "XTM", "XTR", "XT20", "X150", "XTR20"], [True, False], ["V", "F8"], [6, 10]):
+            grid.append({"fam": "B", "E": E, "G": G, "M": M, "X": X, "P": P, "S": S_, "MP": MP})
+    else:
+        for E, G, M, X, P, S_ in itertools.product(Es, Gs, Ms, Xs, Ps, Ss):
+            grid.append({"fam": "B", "E": E, "G": G, "M": M, "X": X, "P": P, "S": S_})
+        for N_, F_, M, SL_, B_ in itertools.product(Ns, Fs, [True, False], SLs, Bs):
+            grid.append({"fam": "R", "N": N_, "F": F_, "M": M, "SL": SL_, "B": B_})
     say(f"매매법 변형 {len(grid)}개 모의 매매 시작")
     t1 = time.time()
     results = []
