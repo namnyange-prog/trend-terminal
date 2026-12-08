@@ -887,6 +887,37 @@ def key_of(c: dict) -> str:
     return k
 
 
+def parse_key(k: str) -> dict:
+    """key_of의 반대: 'B:E2|AB|M|XTM|1|V|n10|L2.5|S:T12+D30|DD1' → 설정."""
+    if k.startswith("I:"):
+        a_, l_, f_, b_ = k[2:].split("|")
+        return {"fam": "I", "A": a_, "L": int(l_[1:]), "F": f_, "B": b_}
+    e, g, mm, x, pp, ss, *rest = k[2:].split("|")
+    c = {"fam": "B", "E": e, "G": g, "M": "2" if mm == "2" else (mm == "M"), "X": x, "P": pp == "P", "S": ss}
+    for t in rest:
+        if t.startswith("n") and t[1:].isdigit():
+            c["MP"] = int(t[1:])
+        elif t.startswith("R") and t[1:2].isdigit():
+            c["RK"], c["CWM"] = float(t[1:]), 1.6
+        elif t.startswith("L") and t[1:2].isdigit():
+            c["LEV"] = float(t[1:])
+        elif t.startswith("I:"):
+            c["IDLE"] = t[2:]
+        elif t.startswith("S:"):
+            c["SEL"] = t[2:]
+        elif t in ("W",):
+            c["WP"] = True
+        elif t == "RS":
+            c["RANK"] = "RS"
+        elif t == "MB":
+            c["MB"] = 1
+        elif t.startswith("DD"):
+            c["DD"] = t
+        elif t == "MX":
+            c["MX"] = 1
+    return c
+
+
 SIMS: dict = {}
 SEL_TOK = {
     "S12": lambda c: c["s12"], "S6": lambda c: c["s6"],
@@ -1026,11 +1057,7 @@ def main() -> int:
         Ns, Fs, SLs, Bs = [10], ["W"], [0], [1, 2]
     if a.keys:
         for k in [x.strip() for x in a.keys.split(",") if x.strip()]:
-            e, g, mm, x, pp, ss, *rest = k[2:].split("|")
-            c = {"fam": "B", "E": e, "G": g, "M": "2" if mm == "2" else (mm == "M"), "X": x, "P": pp == "P", "S": ss}
-            if rest and rest[0].startswith("n"):
-                c["MP"] = int(rest[0][1:])
-            grid.append(c)
+            grid.append(parse_key(k))
     elif a.round5:
         def bc5(k):
             e, g, mm, x, pp, ss, *rest = k.split("|")
@@ -1160,7 +1187,9 @@ def main() -> int:
                 why[t["why"]] = why.get(t["why"], 0) + 1
             tr = res["trades"]
             rets = np.array([t["ret"] for t in tr]) if tr else np.array([0.0])
+            ddm_ = ((eq / eq.cummax() - 1) * 100).resample("ME").min()
             details[r["key"]] = {"monthly": monthly(eq), "yearly": yearly(eq), "exit_reasons": why,
+                                 "dd_monthly": [[d_.strftime("%Y-%m"), round(float(v_), 2)] for d_, v_ in ddm_.dropna().items()],
                                  "ret_pct": {q: round(float(np.percentile(rets, q)) * 100, 1) for q in (5, 25, 50, 75, 95)},
                                  "big_winners": int((rets >= 0.5).sum()), "n": int(len(tr)),
                                  "share_top10": round(float(np.sort(rets)[-10:].sum() / max(1e-9, rets[rets > 0].sum())) * 100, 1),
@@ -1171,6 +1200,7 @@ def main() -> int:
     out = {"market": a.market, "start": a.start, "sim_start": str(dates[S["i0"]].date()), "end": str(dates[-1].date()),
            "is_end": str(IS_END.date()), "symbols": int(len(S["syms"])), "bench_name": D["bench_name"],
            "bench": bm, "bench_monthly": monthly(b / b.dropna().iloc[0] * start_cash), "bench_yearly": yearly(b),
+           "bench_dd_monthly": [[d_.strftime("%Y-%m"), round(float(v_), 2)] for d_, v_ in ((b / b.cummax() - 1) * 100).resample("ME").min().dropna().items()],
            "pool_daily_avg": round(float(S["pool_daily"][S["pool_daily"].index >= dates[S["i0"]]].mean()), 1),
            "signals": {e: int(sum(len(v) for v in S["cbd"][e].values())) for e in S["cbd"]},
            "entry_names": ENTRY, "exit_names": EXIT, "base_key": key_of(base_cfg),
