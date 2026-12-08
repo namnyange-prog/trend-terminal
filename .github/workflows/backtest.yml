@@ -28,6 +28,10 @@ on:
         description: "3차 격자(수익 극대화: 레버리지·여유 자산·집중·추가 매수·지수 추세)"
         type: boolean
         default: false
+      round4:
+        description: "4차 격자(선정 필터 Stage1→2·이격·RS선·VCP × 낙폭 관리 × 크기)"
+        type: boolean
+        default: false
       keys:
         description: "이 변형들만 자세히(쉼표)"
         type: string
@@ -68,7 +72,7 @@ jobs:
           restore-keys: bt-${{ matrix.market }}-${{ inputs.start }}-
       - name: 백테스트
         if: steps.want.outputs.go == '1'
-        run: python tools/backtest.py --market ${{ matrix.market }} --start ${{ inputs.start }} --sim-start ${{ inputs.sim_start }} --workers 4 ${{ inputs.quick && '--quick' || '' }} ${{ inputs.round2 && '--round2' || '' }} ${{ inputs.round3 && '--round3' || '' }} --keys "${{ inputs.keys }}"
+        run: python tools/backtest.py --market ${{ matrix.market }} --start ${{ inputs.start }} --sim-start ${{ inputs.sim_start }} --workers 4 ${{ inputs.quick && '--quick' || '' }} ${{ inputs.round2 && '--round2' || '' }} ${{ inputs.round3 && '--round3' || '' }} ${{ inputs.round4 && '--round4' || '' }} --keys "${{ inputs.keys }}"
       - name: 가격 캐시 저장
         if: always() && steps.want.outputs.go == '1'
         uses: actions/cache/save@v4

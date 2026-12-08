@@ -233,7 +233,7 @@ def _base_job(cols: list) -> list:
                 continue
             piv, low_since, contr, blen = r
             out.append((int(t_full), int(j), float(piv), float(low_since), bool(ts.vcp_shape_ok(contr)), int(blen),
-                        float(ts.vcp_sequence(contr)[0]) if contr else np.nan))
+                        float(ts.vcp_sequence(contr)[0]) if contr else np.nan, float(contr[-1]) if contr else np.nan))
     return out
 
 
@@ -271,7 +271,7 @@ def build_candidates(D: dict, market: str, sim_start: pd.Timestamp, workers: int
         for ch in chunks:
             rows += _base_job(ch)
     say(f"베이스 분석 {len(rows):,}건 ({time.time() - t1:.0f}초)")
-    cand = pd.DataFrame(rows, columns=["t", "j", "pivot", "low_since", "q2", "base_len", "seq0"])
+    cand = pd.DataFrame(rows, columns=["t", "j", "pivot", "low_since", "q2", "base_len", "seq0", "lastc"])
     t, j = cand["t"].values, cand["j"].values
     Cv, Vv = C.values, V.values
     avg50p = V.shift(1).rolling(50).mean().values
@@ -333,6 +333,35 @@ def build_candidates(D: dict, market: str, sim_start: pd.Timestamp, workers: int
     else:
         mk2 = D["mkt"].reindex(C.columns).values
         cand["m2"] = [float(up200["KOSPI" if mk2[jj] == "KOSPI" else "KOSDAQ"][tt]) for tt, jj in zip(t, j)]
+    # ── 선정 특징(4차): Stage 1→2 신선도·이격·RS선·돌파일 강도
+    sma200, sma150 = fr["sma200"], fr["sma150"]
+    up200 = (sma200 > sma200.shift(21)).astype(float).where(sma200.notna())
+    up150 = (sma150 > sma150.shift(21)).astype(float).where(sma150.notna())
+    s12 = (up200.rolling(126, min_periods=60).min() == 0).values      # 6개월 안에 200일선이 내려가거나 평평했음 → 막 Stage 2
+    s6 = (up150.rolling(63, min_periods=40).min() == 0).values        # 3개월 안에 150일선이 평평/하락 → 더 이른 Stage 2
+    po = fr["price_ok"].values.astype(np.int32)
+    age = np.zeros_like(po)
+    for x in range(1, po.shape[0]):
+        age[x] = (age[x - 1] + 1) * po[x]
+    if market == "us":
+        ic = D["idx"]["SP500"]["Close"].reindex(C.index).ffill().values[:, None]
+        rsl = C.values / ic
+    else:
+        mkc = D["mkt"].reindex(C.columns).values
+        ik = D["idx"]["KOSPI"]["Close"].reindex(C.index).ffill().values
+        iq = D["idx"]["KOSDAQ"]["Close"].reindex(C.index).ffill().values
+        rsl = C.values / np.where((mkc == "KOSPI")[None, :], ik[:, None], iq[:, None])
+    rsl = pd.DataFrame(rsl, index=C.index)
+    rl_hi = (rsl >= rsl.rolling(252, min_periods=200).max() * 0.995).values
+    with np.errstate(invalid="ignore", divide="ignore"):
+        cand["s12"] = s12[t, j]
+        cand["s6"] = s6[t, j]
+        cand["age"] = age[t, j]
+        cand["ext"] = close / sma200.values[t, j] - 1
+        cand["l52"] = close / fr["lo52"].values[t, j] - 1
+        cand["rl"] = rl_hi[t, j]
+        rng = (H.values[t, j] - L.values[t, j])
+        cand["rng"] = np.where(rng > 0, (close - L.values[t, j]) / rng, 0.5)
     cand["sym"] = C.columns[j]
     cand = cand[(cand["date"] >= sim_start)].reset_index(drop=True)
     vc = cand["status"].value_counts().to_dict()
@@ -352,7 +381,8 @@ def build_candidates(D: dict, market: str, sim_start: pd.Timestamp, workers: int
         cap_day = np.array([max(CAP.get(st[k2].iloc[x] if st[k2].iloc[x] == st[k2].iloc[x] else "", 0.5) for k2 in st) for x in range(len(di))])
     return {"cand": cand, "arr": arrays, "dates": C.index, "syms": C.columns, "states": states,
             "pool_daily": pool.sum(axis=1), "pool_m": pool.values, "rsraw_m": fr["rs_raw"].values.astype("float32"),
-            "reb": reb, "cap_day": cap_day}
+            "reb": reb, "cap_day": cap_day,
+            "cap_by": {k2: np.array([CAP.get(v if v == v else "", 0.5) for v in s.values]) for k2, s in st.items()}}
 
 
 # ─────────────────────────────── 모의 매매 ───────────────────────────────
@@ -385,6 +415,14 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
     CWM = float(cfg.get("CWM", 1.0))
     WP, RANK, MB = cfg.get("WP", False), cfg.get("RANK", "S"), cfg.get("MB", 0)
     IDLE = cfg.get("IDLE")
+    SEL = sel_fn(cfg.get("SEL", ""))
+    DDM, MX = cfg.get("DD", ""), cfg.get("MX", 0)
+    eq_peak, eq_hist = S["start_cash"], []
+    if MX:
+        if S.get("mkt_of") is not None:
+            capj = [S["cap_by"]["KOSPI" if mk_ == "KOSPI" else "KOSDAQ"] for mk_ in S["mkt_of"]]
+        else:
+            capj = None
     if IDLE:
         nm, _, md = IDLE.partition("~")
         ia_r, ia_up = S["ia_ret"][nm], S["ia_up"][nm]
@@ -469,6 +507,14 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
         cands = cand_by_day.get(sig_i, ())
         if cands and RANK == "RS":
             cands = sorted(cands, key=lambda c: -c["rs"])
+        ddm = 1.0
+        if DDM == "DD1":
+            dd_ = eq_prev / eq_peak - 1
+            ddm = 1.0 if dd_ > -0.08 else (0.5 if dd_ > -0.15 else 0.25)
+        elif DDM == "DD2" and len(eq_hist) >= 50:
+            ddm = 0.5 if eq_prev < sum(eq_hist[-50:]) / 50 else 1.0
+        elif DDM == "DD3" and len(eq_hist) >= 50:
+            ddm = 0.0 if eq_prev < sum(eq_hist[-50:]) / 50 else 1.0
         if cands:
             heat = sum(max(0.0, (p["avg"] - p["stop"])) * p["qty"] for p in bk.pos.values()) / eq_prev * 100
             invested = sum(p["qty"] * (C[i - 1, jj] if C[i - 1, jj] == C[i - 1, jj] else p["avg"]) for jj, p in bk.pos.items())
@@ -476,7 +522,7 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
                 if len(bk.pos) >= MP:
                     break
                 j = c["j"]
-                if j in bk.pos or c["g"] not in G:
+                if j in bk.pos or c["g"] not in G or (SEL and not SEL(c)):
                     continue
                 if M == "2":
                     mm = capf = c["m2"]
@@ -500,7 +546,7 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
                 stop = c["stop"] if cfg.get("S", "V") == "V" else fill * (1 - (0.08 if cfg["S"] == "F8" else 0.12))
                 if fill <= stop:
                     continue
-                risk_pct = min(RISK_T * mm * GRADE_MULT[c["g"]] * LEV * (1.5 if MB and c["mm"] >= 1.0 else 1.0), RISK_CAP)
+                risk_pct = min(RISK_T * mm * GRADE_MULT[c["g"]] * LEV * (1.5 if MB and c["mm"] >= 1.0 else 1.0), RISK_CAP) * ddm
                 ref = c["ent"]
                 if P:
                     avg = ref * (0.5 + 0.3 * 1.025 + 0.2 * 1.05)
@@ -632,6 +678,10 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
                     why = "150일선 이탈"
                 elif X == "XTMR" and c_ < p["peak"] * 0.80:
                     why = "고점 −20%"
+            if MX and not why:
+                cj = S["cap_day"][i] if capj is None else capj[j][i]
+                if cj <= 0:
+                    why = "시장 조정 청산"
             if why and i < n - 1:
                 pending_exit[j] = (why, 1.0)
         mv = sum(p["qty"] * C[i, jj] for jj, p in bk.pos.items() if C[i, jj] == C[i, jj])
@@ -644,6 +694,8 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
             break
         eq_curve[i] = eq
         eq_prev = eq
+        eq_peak = max(eq_peak, eq)
+        eq_hist.append(eq)
     for j in list(bk.pos):        # 마지막 날 종가로 정리(성과 계산용)
         sell(j, n - 1, C[n - 1, j], bk.pos[j]["qty"], "기간 끝")
     return {"eq": eq_curve, "trades": bk.trades, "exposure": exposure_days / max(1, n - i0)}
@@ -826,10 +878,35 @@ def key_of(c: dict) -> str:
         k += f"|{c['RANK']}"
     if c.get("MB"):
         k += "|MB"
+    if c.get("SEL"):
+        k += f"|S:{c['SEL']}"
+    if c.get("DD"):
+        k += f"|{c['DD']}"
+    if c.get("MX"):
+        k += "|MX"
     return k
 
 
 SIMS: dict = {}
+SEL_TOK = {
+    "S12": lambda c: c["s12"], "S6": lambda c: c["s6"],
+    "F40": lambda c: c["age"] <= 40, "F120": lambda c: c["age"] <= 120,
+    "X25": lambda c: c["ext"] <= 0.25, "X50": lambda c: c["ext"] <= 0.50,
+    "L100": lambda c: c["l52"] <= 1.0,
+    "RL": lambda c: c["rl"],
+    "T8": lambda c: c["lastc"] <= 0.08, "T12": lambda c: c["lastc"] <= 0.12,
+    "D30": lambda c: c["depth"] <= 0.30,
+    "RS85": lambda c: c["rs"] >= 85, "RS90": lambda c: c["rs"] >= 90,
+    "SB": lambda c: c["rng"] >= 0.75,
+}
+
+
+def sel_fn(spec: str):
+    toks = [x for x in spec.split("+") if x]
+    if not toks:
+        return None
+    fs = [SEL_TOK[x] for x in toks]
+    return lambda c: all(f(c) for f in fs)
 
 
 def prepare(S: dict, start_cash: float, market: str) -> None:
@@ -857,7 +934,9 @@ def prepare(S: dict, start_cash: float, market: str) -> None:
         for r in sub.itertuples(index=False):
             cw = capw["us"] if market == "us" else capw.get(mk[r.j] if mk is not None else "KOSDAQ", 12.5)
             d.setdefault(int(r.t), []).append({"j": int(r.j), "piv": float(r.pivot), "stop": float(r.stop), "ent": float(r.plan_entry),
-                                                "g": r.grade, "mm": float(r.mmult), "cap": CAP.get(r.mstate, 0.5), "capw": cw, "m2": float(r.m2), "rs": float(r.rs)})
+                                                "g": r.grade, "mm": float(r.mmult), "cap": CAP.get(r.mstate, 0.5), "capw": cw, "m2": float(r.m2), "rs": float(r.rs),
+                                                "s12": bool(r.s12), "s6": bool(r.s6), "age": int(r.age), "ext": float(r.ext), "l52": float(r.l52),
+                                                "rl": bool(r.rl), "lastc": float(r.lastc), "depth": float(r.seq0), "rng": float(r.rng)})
         cbd[e] = d
         say(f"  진입 {e}: 신호 {int(mask.sum()):,}건 / {len(d):,}일")
     S["cbd"] = cbd
@@ -925,6 +1004,7 @@ def main() -> int:
     ap.add_argument("--quick", action="store_true", help="변형을 줄여 빠르게(점검용)")
     ap.add_argument("--round2", action="store_true", help="2차: 시장 필터(앱/200일선/없음)·긴 청산·최대 종목 6/10")
     ap.add_argument("--keys", default="", help="이 변형들만 자세히(쉼표, 예: B:E1|ABC|M|XTM|P|V)")
+    ap.add_argument("--round4", action="store_true", help="4차: 선정 필터(Stage1→2·이격·RS선·VCP)×낙폭 관리×크기")
     ap.add_argument("--round3", action="store_true", help="3차: 수익 극대화 레버(레버리지·여유 자산·집중·추가 매수·순위·지수 추세)")
     a = ap.parse_args()
     cache = Path(a.cache)
@@ -950,6 +1030,25 @@ def main() -> int:
             if rest and rest[0].startswith("n"):
                 c["MP"] = int(rest[0][1:])
             grid.append(c)
+    elif a.round4:
+        def bc4(k):
+            e, g, mm, x, pp, ss, *rest = k.split("|")
+            c = {"fam": "B", "E": e, "G": g, "M": "2" if mm == "2" else (mm == "M"), "X": x, "P": pp == "P", "S": ss}
+            if rest:
+                c["MP"] = int(rest[0][1:])
+            return c
+        if a.market == "us":
+            bases = ["E4|AB|-|X150|1|F8|n10", "E2|A|-|XTR20|1|V", "E4|ABC|-|XTR20|1|F8|n10", "E1|ABC|M|XTM|1|V"]
+        else:
+            bases = ["E1|ABC|M|XTM|1|V", "E2|AB|M|XTM|1|V|n10", "E4|ABC|M|X150|1|F8|n10", "E1|ABC|-|XTR20|1|V"]
+        sels = ["", "S12", "S6", "F40", "F120", "X25", "X50", "L100", "RL", "T8", "T12", "D30", "RS85", "RS90", "SB",
+                "S12+RL", "S12+X50", "F120+RL", "RL+T12", "RL+RS90", "X50+RL", "S12+T12", "RS90+T12", "X25+RL",
+                "F120+X50+RL", "S12+RL+T12", "RL+SB", "RS85+X50", "L100+RL", "S6+RL"]
+        for b in bases:
+            for sel, lev, dd, mx in itertools.product(sels, [1.0, 2.0], ["", "DD1", "DD2"], [0, 1]):
+                c = bc4(b)
+                c.update(SEL=sel, LEV=lev, DD=dd, MX=mx)
+                grid.append(c)
     elif a.round3:
         def bc(k):
             e, g, mm, x, pp, ss, *rest = k.split("|")
@@ -1020,7 +1119,7 @@ def main() -> int:
                    | {r["key"] for r in top_is_r} | {r["key"] for r in top_is_b})
     if a.keys:
         detail_keys = {r["key"] for r in results}
-    if a.round3:
+    if a.round3 or a.round4:
         def cg(r, part):
             return r[part].get("cagr", -99) if r[part] else -99
         ok_dd = [r for r in results if r["is"] and r["is"].get("mdd", -100) > -40]
