@@ -496,6 +496,8 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
     DDM, MX = cfg.get("DD", ""), cfg.get("MX", 0)
     TD, TP, RG, CX = int(cfg.get("TD", 10)), float(cfg.get("TP", 0.05)), cfg.get("RG", ""), float(cfg.get("CX", 0.0))
     lastv = S["lastv"]
+    NOM = bool(cfg.get("NOM", 0))           # 신용 없이: 총 투자 비중 100% 이내, 빌리지 않음
+    BORROW = 0.0 if NOM else (LEV - 1)
     eq_peak, eq_hist = S["start_cash"], []
     if MX:
         if S.get("mkt_of") is not None:
@@ -661,13 +663,13 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
                     continue
                 nsh = math.floor(eq_prev * risk_pct / 100 / per)
                 nsh = min(nsh, math.floor(eq_prev * c["capw"] * CWM / 100 / avg))
-                room = eq_prev * capf * LEV - invested
+                room = eq_prev * capf * (1.0 if NOM else LEV) - invested
                 nsh = min(nsh, math.floor(max(room, 0) / avg))
                 new_heat = nsh * per / eq_prev * 100
                 if heat + new_heat > HEAT_CAP:
                     nsh = math.floor((HEAT_CAP - heat) / 100 * eq_prev / per)
                 first = int(round(nsh * 0.5)) if P else nsh
-                first = min(first, math.floor((bk.cash + (LEV - 1) * eq_prev) / (fill * (1 + bk.cb))))
+                first = min(first, math.floor((bk.cash + BORROW * eq_prev) / (fill * (1 + bk.cb))))
                 if first <= 0:
                     continue
                 bk.pos[j] = {"qty": 0, "avg": 0.0, "cost": 0.0, "realized": 0.0, "sold": 0, "bought": 0, "i_in": i,
@@ -695,7 +697,7 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
                 for q, lvl in p["adds"]:
                     if q > 0 and h >= lvl:
                         f = max(o, lvl)
-                        q = min(q, math.floor((bk.cash + (LEV - 1) * eq_prev) / (f * (1 + bk.cb))))
+                        q = min(q, math.floor((bk.cash + BORROW * eq_prev) / (f * (1 + bk.cb))))
                         if q > 0:
                             buy(j, i, f, q)
                     elif q > 0:
@@ -709,7 +711,7 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
                     if h >= lvl:
                         f = max(o, lvl)
                         lim = math.floor(eq_prev * p["wcap"] * LEV / 100 / f) - p["qty"]
-                        q = min(q, lim, math.floor((bk.cash + (LEV - 1) * eq_prev) / (f * (1 + bk.cb))))
+                        q = min(q, lim, math.floor((bk.cash + BORROW * eq_prev) / (f * (1 + bk.cb))))
                         if q > 0:
                             buy(j, i, f, q)
                             p["stop"] = max(p["stop"], p["fill0"])
@@ -1010,6 +1012,8 @@ def key_of(c: dict) -> str:
         k += f"|RG:{c['RG']}"
     if c.get("CX"):
         k += f"|CX{c['CX']:g}"
+    if c.get("NOM"):
+        k += "|NOM"
     return k
 
 
@@ -1048,6 +1052,8 @@ def parse_key(k: str) -> dict:
             c["RG"] = t[3:]
         elif t.startswith("CX"):
             c["CX"] = float(t[2:])
+        elif t == "NOM":
+            c["NOM"] = 1
     return c
 
 
