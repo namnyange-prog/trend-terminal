@@ -1,0 +1,745 @@
+"""백테스트: 앱의 종목 선정 규칙을 과거의 매 거래일에 그대로 다시 적용하고, 그 후보로 매매법(진입·청산·시장 필터·
+분할 매수·등급 제한) 변형을 포트폴리오 단위로 모의 매매해 비교합니다.
+
+미래 정보 없음: 날짜 t의 후보·피벗·손절·등급은 t 종가까지의 자료만으로 계산합니다(스캐너와 같은 함수·같은 320봉 창).
+체결: 돌파 확인형은 다음 날 시가, 매수 스톱형은 다음 날 피벗(갭이면 시가), 종가형은 돌파일 종가.
+손절: 장중 저가가 손절가에 닿으면 손절가(시가가 이미 아래면 시가). 같은 날 목표가·손절이 함께 닿으면 손절로 봅니다(보수적).
+규칙 매도(이평 이탈 등)는 종가로 판단해 다음 날 시가에 팝니다. 비용(수수료·세금·슬리피지)을 매수·매도마다 뺍니다.
+
+한계: 실적 등급은 과거 시점 자료가 없어 넣지 않았습니다(차트 등급만). 미국은 지금 상장된 종목만 있어
+상장폐지된 종목이 빠집니다(생존 편향 → 성과가 실제보다 좋게 나올 수 있음). 한국은 상장폐지 종목까지 들어간
+한국거래소 전 종목 일별 자료를 씁니다.
+
+사용: python tools/backtest.py --market us|kr [--start 2012-01-01] [--quick]
+결과: 실행 기록에 'BT_DUMP <조각>/<수> <base64(gzip(json))>' 줄과 사람이 읽는 요약을 찍습니다.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import gzip
+import itertools
+import json
+import math
+import os
+import sys
+import time
+from concurrent.futures import ProcessPoolExecutor
+import multiprocessing as mp
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+import trend_screener as ts  # noqa: E402
+
+LB, RB, WIN, RECOVER, KEEP, MAX_SPAN = 5, 3, 320, 0.5, 6, 400
+BUY_ZONE, NEAR_ZONE, MAX_STOP, MIN_STOP, STOP_BUF, DRY, BRK_VOL = 0.05, 0.05, 0.08, 0.03, 0.005, 0.8, 1.40
+RISK, MAX_POS, MAX_HEAT = 1.0, 6, 6.0
+MULT = {"상승 확인": 1.0, "상승 시도(FTD 후)": 0.5, "압력 받는 상승": 0.5, "조정": 0.0}
+CAP = {"상승 확인": 1.0, "상승 시도(FTD 후)": 0.5, "압력 받는 상승": 0.5, "조정": 0.0}
+GRADE_MULT = {"A": 1.0, "B": 0.75, "C": 0.5, "D": 0.0}
+IS_END = pd.Timestamp("2021-12-31")
+T0 = time.time()
+
+
+def say(msg: str) -> None:
+    print(f"[{time.time() - T0:6.0f}s] {msg}", flush=True)
+
+
+# ─────────────────────────────── 자료 ───────────────────────────────
+def load_us(start: str, cache: Path) -> dict:
+    uni = ts.load_universe("us", cache)
+    syms = list(dict.fromkeys(uni["yf"].astype(str)))
+    pp = cache / f"bt_us_{start}.pkl"
+    if pp.exists():
+        panel = pd.read_pickle(pp)
+        say(f"가격 캐시 사용: {panel['Close'].shape}")
+    else:
+        say(f"미국 {len(syms):,}개 종목 일봉 받는 중({start}~)")
+        panel, perm = ts.yf_download_ex(syms, start, label="가격")
+        pd.to_pickle(panel, pp)
+    ix, _ = ts.yf_download_ex(["^IXIC", "^GSPC", "SPY"], start, chunk=3, max_rounds=3)
+    idx = {k: pd.DataFrame({"Close": ix["Close"][s], "Volume": ix["Volume"][s]}).dropna(subset=["Close"])
+           for k, s in (("NASDAQ", "^IXIC"), ("SP500", "^GSPC"))}
+    bench = ix["Close"]["SPY"].dropna()
+    mk = pd.Series("us", index=panel["Close"].columns)
+    return {"panel": panel, "idx": idx, "bench": bench, "bench_name": "SPY(배당 포함)", "mkt": mk, "excl": None}
+
+
+def load_kr(start: str, cache: Path) -> dict:
+    y0 = pd.Timestamp(start).year
+    full = ts._krx_full(cache, y0)
+    if full is None:
+        raise RuntimeError("한국거래소 자료를 받지 못했습니다")
+    panel = {f: full[f].loc[full[f].index >= pd.Timestamp(start)] for f in ts.FIELDS}
+    # 종목 이름·시장(상장폐지 종목 포함): 연도 파일에서 마지막 값
+    names, mkts = {}, {}
+    for y in range(y0, pd.Timestamp.today().year + 1):
+        p = cache / f"krx_{y}.parquet"
+        if not p.exists():
+            continue
+        x = pd.read_parquet(p, columns=["Code", "Name", "Market"])
+        x = x.drop_duplicates("Code", keep="last")
+        for c, n, m in zip(x["Code"].astype(str).str.zfill(6), x["Name"], x["Market"]):
+            names[c], mkts[c] = str(n), str(m)
+    cols = panel["Close"].columns
+    mk = pd.Series({c: ("KOSPI" if mkts.get(c, "") == "KOSPI" else "KOSDAQ" if mkts.get(c, "").startswith("KOSDAQ") else "OTHER")
+                    for c in cols})
+    excl = pd.Series({c: (not str(c).endswith("0")) or ("스팩" in names.get(c, "")) or mk[c] == "OTHER" for c in cols})
+    say(f"한국 종목 {len(cols):,}개(상장폐지 포함), 제외(우선주·스팩·코넥스) {int(excl.sum()):,}개")
+    idx = {}
+    for key, nm in (("KOSPI", "ks11"), ("KOSDAQ", "kq11")):
+        d = ts.krx_index(nm, start, cache)
+        if d is None or d.empty:
+            p, _ = ts.yf_download_ex(["^KS11" if key == "KOSPI" else "^KQ11"], start, chunk=1)
+            s = p["Close"].columns[0]
+            d = pd.DataFrame({"Close": p["Close"][s], "Volume": p["Volume"][s]})
+        idx[key] = d.dropna(subset=["Close"])
+    bench = idx["KOSPI"]["Close"]
+    return {"panel": panel, "idx": idx, "bench": bench, "bench_name": "코스피 지수(배당 제외)", "mkt": mk, "excl": excl,
+            "names": names}
+
+
+# ─────────────────────────────── 시장 상태(날짜별) ───────────────────────────────
+def market_state_series(df: pd.DataFrame, ftd_pct: float = 1.25, year: int = 252) -> pd.Series:
+    """ts.market_state와 같은 규칙을 날짜마다 기록합니다(마지막 값 = ts.market_state(df)['state'])."""
+    df = df.dropna(subset=["Close"])
+    c = df["Close"].astype(float).values
+    n = len(c)
+    out = np.array(["알 수 없음"] * n, dtype=object)
+    if n < 70:
+        return pd.Series(out, index=df.index)
+    cs = pd.Series(c, index=df.index)
+    sma50 = cs.rolling(50).mean().values
+    vol = df["Volume"].astype(float).values if "Volume" in df.columns else None
+    has_vol = vol is not None and np.nan_to_num(vol).astype(bool).mean() > 0.8
+    if not has_vol:       # 거래량 없는 지수: 이동평균 기준(ts._ma_state)을 날짜마다
+        for t in range(200, n):
+            out[t] = ts._ma_state(cs.iloc[:t + 1])
+        return pd.Series(out, index=df.index)
+    scale = 1.0
+    chg = np.r_[np.nan, c[1:] / c[:-1] - 1]
+    is_dd = np.r_[False, (chg[1:] <= -0.002 * scale) & (vol[1:] > vol[:-1])]
+    roll_hi = cs.rolling(round(year / 4), min_periods=20).max().values
+    mode, rally_low, rally_day = "up", np.nan, 0
+    last_ftd = reset_t = None
+    dd_days: list = []
+    for t in range(60, n):
+        if is_dd[t]:
+            dd_days.append(t)
+        dd_days = [d for d in dd_days if t - d < 25]
+        active = [d for d in dd_days if c[d:t + 1].max() < c[d] * (1 + 0.05 * scale) and (reset_t is None or d > reset_t)]
+        cnt = len(active)
+        draw = c[t] / roll_hi[t] - 1
+        if mode == "up":
+            if c[t] < sma50[t] and (cnt >= 6 or draw <= -0.08 * scale):
+                mode, rally_low, rally_day = "corr", c[t], 0
+        else:
+            if np.isnan(rally_low) or c[t] < rally_low:
+                rally_low, rally_day = c[t], 0
+            elif rally_day == 0:
+                if c[t] > c[t - 1]:
+                    rally_day = 1
+            else:
+                rally_day += 1
+                if rally_day >= 4 and chg[t] >= ftd_pct * scale / 100 and vol[t] > vol[t - 1]:
+                    mode, last_ftd, reset_t = "up", t, t
+            if mode == "corr" and c[t] > sma50[t] and draw >= -0.03 * scale:
+                mode, reset_t = "up", t
+        if mode == "corr":
+            st = "조정"
+        elif c[t] >= sma50[t] and cnt <= 4:
+            st = "상승 확인"
+        elif last_ftd is not None and reset_t == last_ftd and t - last_ftd <= 25 and c[t] < sma50[t]:
+            st = "상승 시도(FTD 후)"
+        else:
+            st = "압력 받는 상승"
+        out[t] = st
+    return pd.Series(out, index=df.index)
+
+
+# ─────────────────────────────── 베이스(날짜별, 스캐너와 같은 320봉 창) ───────────────────────────────
+def _swing_highs(h: np.ndarray) -> np.ndarray:
+    s = pd.Series(h)
+    left_max = s.shift(1).rolling(LB, min_periods=LB).max().values
+    right_max = s[::-1].shift(1).rolling(RB, min_periods=RB).max()[::-1].values
+    with np.errstate(invalid="ignore"):
+        return np.flatnonzero((h > left_max) & (h >= right_max))
+
+
+def base_at(h, lo, ph, t):
+    """ts.analyze_base(h[t-319:t+1], lo[...])와 같은 결과(창 안의 스윙 고점만, t-3까지 확정된 것만)."""
+    w0 = max(0, t - (WIN - 1))
+    if t - w0 + 1 < LB + RB + 10:
+        return None
+    a = np.searchsorted(ph, w0 + LB)
+    b = np.searchsorted(ph, t - RB, side="right")
+    cur_h, cur_bar, base_start, base_high, depths = np.nan, -1, -1, np.nan, []
+    for k in ph[a:b]:
+        v = h[k]
+        if base_high != base_high or v > base_high:
+            cur_h, cur_bar, base_start, base_high, depths = v, k, k, v, []
+            continue
+        span = min(k - cur_bar - 1, MAX_SPAN)
+        if span <= 0:
+            continue
+        seg = lo[k - span:k]
+        trough = np.nanmin(seg) if seg.size else np.nan
+        if trough != trough:
+            continue
+        if v >= trough + RECOVER * (cur_h - trough):
+            depths.append((cur_h - trough) / cur_h)
+            depths = depths[-KEEP:]
+            cur_h, cur_bar = v, k
+    if cur_bar < 0:
+        return None
+    tail = lo[cur_bar + 1:t + 1]
+    low_since = np.nanmin(tail) if tail.size and not np.all(np.isnan(tail)) else np.nan
+    cur_depth = (cur_h - low_since) / cur_h if low_since == low_since else 0.0
+    return cur_h, low_since, depths + [cur_depth], t - base_start
+
+
+_G: dict = {}
+
+
+def _base_job(cols: list) -> list:
+    H, L, POOL = _G["H"], _G["L"], _G["POOL"]
+    out = []
+    for j in cols:
+        h_full, l_full = H[:, j], L[:, j]
+        valid = np.flatnonzero(~np.isnan(h_full))
+        if valid.size < 60:
+            continue
+        hc, lc = h_full[valid], l_full[valid]
+        ph = _swing_highs(hc)
+        days = np.flatnonzero(POOL[:, j])
+        if not days.size:
+            continue
+        pos = np.searchsorted(valid, days)
+        for t_full, tc in zip(days, pos):
+            if tc >= valid.size or valid[tc] != t_full:
+                continue
+            r = base_at(hc, lc, ph, tc)
+            if r is None:
+                continue
+            piv, low_since, contr, blen = r
+            out.append((int(t_full), int(j), float(piv), float(low_since), bool(ts.vcp_shape_ok(contr)), int(blen),
+                        float(ts.vcp_sequence(contr)[0]) if contr else np.nan))
+    return out
+
+
+# ─────────────────────────────── 후보(날짜×종목) ───────────────────────────────
+def build_candidates(D: dict, market: str, sim_start: pd.Timestamp, workers: int) -> dict:
+    P = D["panel"]
+    C = P["Close"].astype(float).ffill(limit=3)
+    H = P["High"].reindex_like(C).astype(float).fillna(C)
+    L = P["Low"].reindex_like(C).astype(float).fillna(C)
+    O = P["Open"].reindex_like(C).astype(float)
+    V = P["Volume"].reindex_like(C).astype(float).fillna(0)
+    O = O.where(O > 0).fillna(C)
+    say(f"자료: {C.shape[0]:,}일 × {C.shape[1]:,}종목 ({C.index[0].date()}~{C.index[-1].date()})")
+    fr = ts.tt_frames(C, H, L, 252)
+    rs = (fr["rs_raw"].rank(axis=1, pct=True) * 98 + 1).round()
+    if market == "us":
+        liquid = (C >= 10) & (V.rolling(50).mean() >= 300_000)
+    else:
+        liquid = (C * V).rolling(50).mean() >= 50e8
+    pool = fr["price_ok"] & (rs >= 70) & liquid & C.notna()
+    if D.get("excl") is not None:
+        pool = pool & ~D["excl"].reindex(C.columns).fillna(True).values[None, :]
+    pool.loc[pool.index < sim_start - pd.Timedelta(days=5)] = False
+    say(f"트렌드 템플릿+RS70+유동성 통과: 하루 평균 {pool.sum(axis=1)[pool.index >= sim_start].mean():.0f}종목, 총 {int(pool.values.sum()):,}건")
+    _G.update(H=H.values, L=L.values, POOL=pool.values)
+    cols = list(range(C.shape[1]))
+    chunks = [cols[i::workers * 8] for i in range(workers * 8)]
+    rows = []
+    t1 = time.time()
+    if workers > 1:
+        with ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("fork")) as ex:
+            for part in ex.map(_base_job, chunks):
+                rows += part
+    else:
+        for ch in chunks:
+            rows += _base_job(ch)
+    say(f"베이스 분석 {len(rows):,}건 ({time.time() - t1:.0f}초)")
+    cand = pd.DataFrame(rows, columns=["t", "j", "pivot", "low_since", "q2", "base_len", "seq0"])
+    t, j = cand["t"].values, cand["j"].values
+    Cv, Vv = C.values, V.values
+    avg50p = V.shift(1).rolling(50).mean().values
+    vol10 = V.shift(1).rolling(10).mean().values
+    min10 = V.shift(1).rolling(10).min().values
+    r10 = (H.rolling(10).max() / L.rolling(10).min() - 1).values
+    r20 = (H.rolling(20).max() / L.rolling(20).min() - 1).values
+    ret1m = (C / C.shift(21) - 1).values
+    hi52 = fr["hi52"].values
+    close = Cv[t, j]
+    prev = Cv[np.maximum(t - 1, 0), j]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        cand["close"] = close
+        cand["dist"] = close / cand["pivot"].values - 1
+        cand["rs"] = rs.values[t, j]
+        cand["vol_today"] = Vv[t, j] / avg50p[t, j]
+        cand["q3"] = (vol10[t, j] / avg50p[t, j] <= DRY) | (min10[t, j] / avg50p[t, j] <= 0.5)
+        cand["pinned"] = (r10[t, j] < 0.02) | (r20[t, j] < 0.025)
+        cand["surge"] = (ret1m[t, j] > 0.35) if market == "kr" else False
+        cand["prox"] = np.clip(100 * (1 - (1 - close / hi52[t, j]) / 0.25), 0, 100)
+        cand["crossed"] = (prev <= cand["pivot"].values) & (cand["pivot"].values < close)
+    d = cand["dist"].values
+    status = np.where(d > BUY_ZONE, "chase", np.where(d >= 0, "zone", np.where(d >= -NEAR_ZONE, "near", "wait")))
+    cand["status"] = status
+    entry = np.where(status == "zone", close, cand["pivot"].values)
+    stop_nat = cand["low_since"].values * (1 - STOP_BUF)
+    cap_stop, floor_stop = entry * (1 - MAX_STOP), entry * (1 - MIN_STOP)
+    cand["plan_entry"] = entry
+    cand["stop"] = np.minimum(np.maximum(stop_nat, cap_stop), floor_stop)
+    q1 = ~(stop_nat < cap_stop)
+    q4 = cand["rs"].values >= 80
+    k = q1.astype(int) + cand["q2"].values.astype(int) + cand["q3"].values.astype(int) + q4.astype(int)
+    grade = np.where(k == 4, "A", np.where(k == 3, "B", np.where(k == 2, "C", "D")))
+    grade = np.where(cand["pinned"].values, "D", grade)
+    cand["grade"] = grade
+    w = ts.SCORE_WEIGHTS[market]
+    setup = 100 * (q1.astype(int) + cand["q2"].values.astype(int) + cand["q3"].values.astype(int)) / 3
+    cand["score"] = (w["rs"] * cand["rs"].values + w["setup"] * setup + w["prox"] * cand["prox"].values + w["fund"] * 50) / sum(w.values())
+    cand["date"] = C.index[t]
+    # 시장 상태(신호일 종가 기준)
+    st = {k2: market_state_series(v).reindex(C.index).ffill() for k2, v in D["idx"].items()}
+    if market == "us":
+        keys = list(st)
+        sv = np.stack([st[k2].fillna("알 수 없음").values for k2 in keys], axis=1)
+        mv = np.vectorize(lambda x: MULT.get(x, 0.5))(sv)
+        worst = sv[np.arange(len(sv)), mv.argmin(axis=1)]
+        cand["mstate"] = worst[t]
+        cand["mmult"] = mv.min(axis=1)[t]
+    else:
+        mk = D["mkt"].reindex(C.columns).values
+        smap = {k2: s.values for k2, s in st.items()}
+        ms = [smap["KOSPI" if mk[jj] == "KOSPI" else "KOSDAQ"][tt] for tt, jj in zip(t, j)]
+        cand["mstate"] = ms
+        cand["mmult"] = [MULT.get(s, 0.5) for s in ms]
+    cand["sym"] = C.columns[j]
+    cand = cand[(cand["date"] >= sim_start)].reset_index(drop=True)
+    vc = cand["status"].value_counts().to_dict()
+    say(f"후보 {len(cand):,}건 · 상태 {vc} · 돌파 {int(cand['crossed'].sum()):,}건(거래량 확인 {int((cand['crossed'] & (cand['vol_today'] >= BRK_VOL)).sum()):,})")
+    ema21 = C.ewm(span=21, adjust=False).mean()
+    arrays = {"O": O.values, "H": H.values, "L": L.values, "C": C.values, "V": V.values, "sma50": fr["sma50"].values,
+              "ema21": ema21.values, "avg50p": avg50p}
+    states = {k2: s for k2, s in st.items()}
+    return {"cand": cand, "arr": arrays, "dates": C.index, "syms": C.columns, "states": states,
+            "pool_daily": pool.sum(axis=1)}
+
+
+# ─────────────────────────────── 모의 매매 ───────────────────────────────
+ENTRY = {"E1": "돌파+거래량 확인 → 다음 날 시가", "E2": "피벗 매수 스톱(장중 돌파 즉시)",
+         "E3": "돌파+거래량 확인 → 그날 종가", "E4": "돌파(거래량 무관) → 다음 날 시가"}
+EXIT = {"XA": "앱 규칙(2R 본전·+20% 절반·8주 규칙·50일선 대량 이탈)", "X50": "50일선 종가 이탈", "X21": "21일 지수이평 종가 이탈",
+        "XT20": "+20% 전량 익절(8주 규칙)", "XTR": "고점 대비 −10% 종가 추적", "XH2R": "2R에 절반 익절·본전·50일선",
+        "XTM": "10일 안에 +5% 못 가면 정리·50일선"}
+GRADES = {"A": {"A"}, "AB": {"A", "B"}, "ABC": {"A", "B", "C"}}
+
+
+class Book:
+    def __init__(self, start_cash: float, cb: float, cs: float):
+        self.cash, self.cb, self.cs = start_cash, cb, cs
+        self.pos: dict = {}
+        self.trades: list = []
+
+
+def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
+    A = S["arr"]
+    O, H, L, C, V = A["O"], A["H"], A["L"], A["C"], A["V"]
+    sma50, ema21, avg50p = A["sma50"], A["ema21"], A["avg50p"]
+    dates = S["dates"]
+    n = len(dates)
+    E, X, M, P, G = cfg["E"], cfg["X"], cfg["M"], cfg["P"], GRADES[cfg["G"]]
+    cand_by_day = S["cbd"][E]
+    i0 = S["i0"]
+    bk = Book(S["start_cash"], S["cb"], S["cs"])
+    eq_curve = np.full(n, np.nan)
+    eq_prev = bk.cash
+    pending_exit: dict = {}
+    exposure_days = 0
+
+    def px(a, i, j):
+        x = a[i, j]
+        return C[i, j] if x != x else x
+
+    def sell(j, i, price, qty, reason):
+        p = bk.pos[j]
+        qty = min(qty, p["qty"])
+        bk.cash += qty * price * (1 - bk.cs)
+        p["realized"] += qty * (price * (1 - bk.cs))
+        p["qty"] -= qty
+        p["sold"] += qty
+        if p["qty"] <= 0:
+            cost = p["cost"]
+            ret = p["realized"] / cost - 1 if cost > 0 else 0.0
+            R0 = p["R0"]
+            rmult = (p["realized"] - cost) / (p["bought"] * R0) if R0 > 0 and p["bought"] > 0 else np.nan
+            bk.trades.append({"sym": str(S["syms"][j]), "in": str(dates[p["i_in"]].date()), "out": str(dates[i].date()),
+                              "days": int(i - p["i_in"]), "ret": float(ret), "r": float(rmult), "why": reason, "g": p["g"],
+                              "e": round(float(p["avg"]), 4), "x": round(float(price), 4), "stop0": round(float(p["stop0"]), 4)}
+                             if log_trades else {"ret": float(ret), "r": float(rmult), "days": int(i - p["i_in"]), "why": reason})
+            del bk.pos[j]
+            pending_exit.pop(j, None)
+
+    def buy(j, i, price, qty):
+        p = bk.pos[j]
+        cost = qty * price * (1 + bk.cb)
+        bk.cash -= cost
+        p["cost"] += cost
+        p["avg"] = (p["avg"] * p["qty"] + price * qty) / (p["qty"] + qty)
+        p["qty"] += qty
+        p["bought"] += qty
+
+    for i in range(i0, n):
+        # 1) 시가: 어제 종가로 정한 규칙 매도
+        for j in list(pending_exit):
+            if j in bk.pos:
+                why, frac = pending_exit.pop(j)
+                q = bk.pos[j]["qty"] if frac >= 1 else max(1, int(bk.pos[j]["qty"] * frac))
+                sell(j, i, px(O, i, j), q, why)
+        # 2) 새 진입(어제 신호 → 오늘 시가/장중, 또는 오늘 신호 → 오늘 종가)
+        sig_i = i if E == "E3" else i - 1
+        cands = cand_by_day.get(sig_i, ())
+        if cands:
+            heat = sum(max(0.0, (p["avg"] - p["stop"])) * p["qty"] for p in bk.pos.values()) / eq_prev * 100
+            invested = sum(p["qty"] * (C[i - 1, jj] if C[i - 1, jj] == C[i - 1, jj] else p["avg"]) for jj, p in bk.pos.items())
+            for c in cands:
+                if len(bk.pos) >= MAX_POS:
+                    break
+                j = c["j"]
+                if j in bk.pos or c["g"] not in G:
+                    continue
+                mm = c["mm"] if M else 1.0
+                capf = c["cap"] if M else 1.0
+                if mm <= 0:
+                    continue
+                o = px(O, i, j)
+                if E in ("E1", "E4"):
+                    if not (o <= c["piv"] * (1 + BUY_ZONE)) or o <= c["stop"]:
+                        continue
+                    fill = o
+                elif E == "E2":
+                    if not (H[i, j] >= c["piv"]) or o > c["piv"] * (1 + BUY_ZONE):
+                        continue
+                    fill = max(o, c["piv"])
+                else:
+                    fill = C[i, j]
+                stop = c["stop"]
+                if fill <= stop:
+                    continue
+                risk_pct = min(RISK * mm * GRADE_MULT[c["g"]], 2.5)
+                ref = c["ent"]
+                if P:
+                    avg = ref * (0.5 + 0.3 * 1.025 + 0.2 * 1.05)
+                    avg = max(avg, fill)
+                else:
+                    avg = fill
+                per = avg - stop
+                if per <= 0:
+                    continue
+                nsh = math.floor(eq_prev * risk_pct / 100 / per)
+                nsh = min(nsh, math.floor(eq_prev * c["capw"] / 100 / avg))
+                room = eq_prev * capf - invested
+                nsh = min(nsh, math.floor(max(room, 0) / avg))
+                new_heat = nsh * per / eq_prev * 100
+                if heat + new_heat > MAX_HEAT:
+                    nsh = math.floor((MAX_HEAT - heat) / 100 * eq_prev / per)
+                first = int(round(nsh * 0.5)) if P else nsh
+                first = min(first, math.floor(bk.cash / (fill * (1 + bk.cb))))
+                if first <= 0:
+                    continue
+                bk.pos[j] = {"qty": 0, "avg": 0.0, "cost": 0.0, "realized": 0.0, "sold": 0, "bought": 0, "i_in": i,
+                             "stop": stop, "stop0": stop, "R0": fill - stop, "ref": ref, "plan": nsh, "g": c["g"],
+                             "adds": [(int(round(nsh * 0.3)), ref * 1.025), (nsh - int(round(nsh * 0.5)) - int(round(nsh * 0.3)), ref * 1.05)] if P else [],
+                             "peak": fill, "half": False, "eight": False, "be": False}
+                buy(j, i, fill, first)
+                heat += first * (fill - stop) / eq_prev * 100
+                invested += first * fill
+        # 3) 장중: 손절 → 분할 추가 매수 → 목표가
+        for j in list(bk.pos):
+            p = bk.pos[j]
+            if E == "E3" and p["i_in"] == i:
+                continue                      # 종가에 산 날은 그날 장중 움직임이 이미 지나감
+            o, h, lo_ = px(O, i, j), H[i, j], L[i, j]
+            if lo_ != lo_:
+                continue
+            if lo_ <= p["stop"]:
+                sell(j, i, min(o, p["stop"]) if p["i_in"] < i else p["stop"], p["qty"], "손절" if not p["be"] else "본전 손절")
+                continue
+            if p["adds"] and i - p["i_in"] <= 15:
+                keep = []
+                for q, lvl in p["adds"]:
+                    if q > 0 and h >= lvl:
+                        f = max(o, lvl)
+                        q = min(q, math.floor(bk.cash / (f * (1 + bk.cb))))
+                        if q > 0:
+                            buy(j, i, f, q)
+                    elif q > 0:
+                        keep.append((q, lvl))
+                p["adds"] = keep
+            elif p["adds"]:
+                p["adds"] = []
+            avg = p["avg"]
+            if X in ("XT20", "XA") and not p["half"]:
+                tgt = avg * 1.20
+                if h >= tgt:
+                    if i - p["i_in"] <= 15:
+                        p["eight"] = True            # 3주 안에 +20%: 8주 보유(목표가 무시)
+                    if not p["eight"] or i - p["i_in"] > 40:
+                        f = max(o, tgt) if p["i_in"] < i else tgt
+                        if X == "XT20":
+                            sell(j, i, f, p["qty"], "+20% 익절")
+                            continue
+                        sell(j, i, f, max(1, p["qty"] // 2), "+20% 절반 익절")
+                        if j not in bk.pos:
+                            continue
+                        p["half"] = True
+            if X == "XH2R" and not p["half"]:
+                tgt = avg + 2 * p["R0"]
+                if h >= tgt:
+                    f = max(o, tgt) if p["i_in"] < i else tgt
+                    sell(j, i, f, max(1, p["qty"] // 2), "2R 절반 익절")
+                    if j not in bk.pos:
+                        continue
+                    p["half"] = True
+                    p["stop"], p["be"] = max(p["stop"], avg), True
+        # 4) 종가: 규칙 매도 판단(다음 날 시가), 추적값 갱신
+        for j, p in bk.pos.items():
+            c_ = C[i, j]
+            if c_ != c_:
+                continue
+            p["peak"] = max(p["peak"], c_)
+            avg = p["avg"]
+            why = None
+            if X == "XA":
+                if not p["be"] and c_ >= avg + 2 * p["R0"]:
+                    p["stop"], p["be"] = max(p["stop"], avg), True
+                hold8 = p["eight"] and i - p["i_in"] <= 40
+                if not hold8 and c_ < sma50[i, j] and V[i, j] >= BRK_VOL * avg50p[i, j]:
+                    why = "50일선 대량 이탈"
+            elif X == "X50" or X == "XH2R":
+                if c_ < sma50[i, j]:
+                    why = "50일선 이탈"
+            elif X == "XT20":
+                if not (p["eight"] and i - p["i_in"] <= 40) and c_ < sma50[i, j]:
+                    why = "50일선 이탈"
+            elif X == "X21":
+                if c_ < ema21[i, j]:
+                    why = "21일선 이탈"
+            elif X == "XTR":
+                if c_ < p["peak"] * 0.90:
+                    why = "고점 −10%"
+            elif X == "XTM":
+                if i - p["i_in"] == 10 and c_ < avg * 1.05:
+                    why = "10일 시간 손절"
+                elif c_ < sma50[i, j]:
+                    why = "50일선 이탈"
+            if why and i < n - 1:
+                pending_exit[j] = (why, 1.0)
+        mv = sum(p["qty"] * C[i, jj] for jj, p in bk.pos.items() if C[i, jj] == C[i, jj])
+        eq = bk.cash + mv
+        if bk.pos:
+            exposure_days += mv / eq if eq > 0 else 0
+        eq_curve[i] = eq
+        eq_prev = eq
+    for j in list(bk.pos):        # 마지막 날 종가로 정리(성과 계산용)
+        sell(j, n - 1, C[n - 1, j], bk.pos[j]["qty"], "기간 끝")
+    return {"eq": eq_curve, "trades": bk.trades, "exposure": exposure_days / max(1, n - i0)}
+
+
+# ─────────────────────────────── 성과 지표 ───────────────────────────────
+def metrics(eq: pd.Series, trades: list | None = None) -> dict:
+    eq = eq.dropna()
+    if len(eq) < 20:
+        return {}
+    r = eq.pct_change().dropna()
+    yrs = (eq.index[-1] - eq.index[0]).days / 365.25
+    cagr = (eq.iloc[-1] / eq.iloc[0]) ** (1 / yrs) - 1 if yrs > 0 and eq.iloc[0] > 0 else np.nan
+    dd = (eq / eq.cummax() - 1).min()
+    sh = r.mean() / r.std() * math.sqrt(252) if r.std() > 0 else np.nan
+    out = {"cagr": round(float(cagr) * 100, 2), "mdd": round(float(dd) * 100, 2), "sharpe": round(float(sh), 2),
+           "mar": round(float(cagr / abs(dd)), 2) if dd < 0 else None, "total": round(float(eq.iloc[-1] / eq.iloc[0] - 1) * 100, 1)}
+    if trades is not None:
+        rets = np.array([t["ret"] for t in trades]) if trades else np.array([])
+        if rets.size:
+            win = rets[rets > 0]
+            loss = rets[rets <= 0]
+            rr = np.array([t["r"] for t in trades if t["r"] == t["r"]])
+            out.update(trades=int(rets.size), win=round(float((rets > 0).mean()) * 100, 1),
+                       avg_win=round(float(win.mean()) * 100, 2) if win.size else None,
+                       avg_loss=round(float(loss.mean()) * 100, 2) if loss.size else None,
+                       pf=round(float(win.sum() / -loss.sum()), 2) if loss.size and loss.sum() < 0 else None,
+                       exp_r=round(float(rr.mean()), 2) if rr.size else None,
+                       days=round(float(np.mean([t["days"] for t in trades])), 1))
+        else:
+            out.update(trades=0)
+    return out
+
+
+def _run_one(cfg: dict) -> dict:
+    S = _G["S"]
+    res = simulate(cfg, S, log_trades=True)
+    eq = pd.Series(res["eq"], index=S["dates"]).iloc[S["i0"]:]
+    tr = res["trades"]
+    cut = str(IS_END.date())
+    ins = eq[eq.index <= IS_END]
+    oos = eq[eq.index >= ins.index[-1]] if len(ins) else eq
+    return {"cfg": cfg, "full": metrics(eq, tr), "is": metrics(ins, [t for t in tr if t["in"] <= cut]),
+            "oos": metrics(oos, [t for t in tr if t["in"] > cut]), "exposure": round(res["exposure"] * 100, 1)}
+
+
+def key_of(c: dict) -> str:
+    return f"{c['E']}|{c['G']}|{'M' if c['M'] else '-'}|{c['X']}|{'P' if c['P'] else '1'}"
+
+
+def prepare(S: dict, start_cash: float, market: str) -> None:
+    cand = S["cand"]
+    dates = S["dates"]
+    if market == "us":
+        cb, cs = 0.0010, 0.0010
+    else:
+        cb, cs = 0.0012, 0.0032
+    S.update(start_cash=start_cash, cb=cb, cs=cs)
+    S["i0"] = int(np.searchsorted(dates, cand["date"].min())) if len(cand) else 0
+    capw = {"us": 25.0, "KOSPI": 20.0, "KOSDAQ": 12.5}
+    S["cap_w"] = capw
+    ok = (cand["grade"] != "D") & ~cand["pinned"] & ~cand["surge"]
+    vol_ok = cand["vol_today"] >= BRK_VOL
+    sel = {"E1": ok & cand["crossed"] & vol_ok & (cand["status"] == "zone"),
+           "E3": ok & cand["crossed"] & vol_ok & (cand["status"] == "zone"),
+           "E4": ok & cand["crossed"] & (cand["status"] == "zone"),
+           "E2": ok & (cand["status"] == "near")}
+    mk = S.get("mkt_of")
+    cbd = {}
+    for e, mask in sel.items():
+        sub = cand[mask].sort_values(["t", "score"], ascending=[True, False])
+        d: dict = {}
+        for r in sub.itertuples(index=False):
+            cw = capw["us"] if market == "us" else capw.get(mk[r.j] if mk is not None else "KOSDAQ", 12.5)
+            d.setdefault(int(r.t), []).append({"j": int(r.j), "piv": float(r.pivot), "stop": float(r.stop), "ent": float(r.plan_entry),
+                                                "g": r.grade, "mm": float(r.mmult), "cap": CAP.get(r.mstate, 0.5), "capw": cw})
+        cbd[e] = d
+        say(f"  진입 {e}: 신호 {int(mask.sum()):,}건 / {len(d):,}일")
+    S["cbd"] = cbd
+
+
+def bench_metrics(bench: pd.Series, i_dates) -> dict:
+    b = bench.reindex(i_dates).ffill().dropna()
+    return {"full": metrics(b), "is": metrics(b[b.index <= IS_END]),
+            "oos": metrics(pd.concat([b[b.index <= IS_END].iloc[-1:], b[b.index > IS_END]]))}
+
+
+def dump(obj: dict, tag: str) -> None:
+    blob = base64.b64encode(gzip.compress(json.dumps(obj, ensure_ascii=False, default=str).encode(), 9)).decode()
+    parts = [blob[i:i + 3000] for i in range(0, len(blob), 3000)]
+    for i, p in enumerate(parts, 1):
+        print(f"BT_DUMP {tag} {i}/{len(parts)} {p}", flush=True)
+
+
+def monthly(eq: pd.Series) -> list:
+    m = eq.dropna().resample("ME").last().dropna()
+    return [[d.strftime("%Y-%m"), round(float(v), 2)] for d, v in m.items()]
+
+
+def yearly(eq: pd.Series) -> dict:
+    e = eq.dropna()
+    y = e.resample("YE").last()
+    first = e.iloc[0]
+    out, prev = {}, first
+    for d, v in y.items():
+        out[str(d.year)] = round(float(v / prev - 1) * 100, 1)
+        prev = v
+    return out
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--market", default="us", choices=["us", "kr"])
+    ap.add_argument("--start", default="2012-01-01")
+    ap.add_argument("--sim-start", default="2014-01-01")
+    ap.add_argument("--cache", default=str(ROOT / "trend_data" / "cache"))
+    ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2)))
+    ap.add_argument("--quick", action="store_true", help="변형을 줄여 빠르게(점검용)")
+    a = ap.parse_args()
+    cache = Path(a.cache)
+    cache.mkdir(parents=True, exist_ok=True)
+    D = load_us(a.start, cache) if a.market == "us" else load_kr(a.start, cache)
+    S = build_candidates(D, a.market, pd.Timestamp(a.sim_start), a.workers)
+    S["mkt_of"] = D["mkt"].reindex(S["syms"]).values if a.market == "kr" else None
+    start_cash = 100_000.0 if a.market == "us" else 100_000_000.0
+    prepare(S, start_cash, a.market)
+    _G["S"] = S
+    grid = []
+    Es, Gs, Ms, Xs, Ps = (["E1", "E2", "E3", "E4"], ["A", "AB", "ABC"], [True, False], list(EXIT), [True, False])
+    if a.quick:
+        Es, Gs, Ms, Xs, Ps = ["E1", "E2"], ["AB"], [True, False], ["XA", "X50"], [True]
+    for E, G, M, X, P in itertools.product(Es, Gs, Ms, Xs, Ps):
+        grid.append({"E": E, "G": G, "M": M, "X": X, "P": P})
+    say(f"매매법 변형 {len(grid)}개 모의 매매 시작")
+    t1 = time.time()
+    results = []
+    if a.workers > 1:
+        with ProcessPoolExecutor(max_workers=a.workers, mp_context=mp.get_context("fork")) as ex:
+            for k, r in enumerate(ex.map(_run_one, grid, chunksize=2), 1):
+                results.append(r)
+                if k % 24 == 0:
+                    say(f"  {k}/{len(grid)}")
+    else:
+        results = [_run_one(c) for c in grid]
+    say(f"모의 매매 끝 ({time.time() - t1:.0f}초)")
+    for r in results:
+        r["key"] = key_of(r["cfg"])
+    dates = S["dates"]
+    bm = bench_metrics(D["bench"], dates[S["i0"]:])
+
+    def mar(r, part):
+        x = r[part].get("mar")
+        return x if x is not None and r[part].get("trades", 0) >= 30 else -9
+
+    top_is = sorted(results, key=lambda r: mar(r, "is"), reverse=True)[:8]
+    top_full = sorted(results, key=lambda r: mar(r, "full"), reverse=True)[:5]
+    base_cfg = {"E": "E1", "G": "ABC", "M": True, "X": "XA", "P": True}
+    detail_keys = {key_of(base_cfg)} | {r["key"] for r in top_is[:5]} | {r["key"] for r in top_full[:3]}
+    details = {}
+    for r in results:
+        if r["key"] in detail_keys:
+            res = simulate(r["cfg"], S, log_trades=True)
+            eq = pd.Series(res["eq"], index=dates).iloc[S["i0"]:]
+            why = {}
+            for t in res["trades"]:
+                why[t["why"]] = why.get(t["why"], 0) + 1
+            details[r["key"]] = {"monthly": monthly(eq), "yearly": yearly(eq), "exit_reasons": why,
+                                 "trades_first": res["trades"][:15], "trades_last": res["trades"][-15:],
+                                 "best": sorted(res["trades"], key=lambda t: -t["ret"])[:8],
+                                 "worst": sorted(res["trades"], key=lambda t: t["ret"])[:8]}
+    b = D["bench"].reindex(dates[S["i0"]:]).ffill()
+    out = {"market": a.market, "start": a.start, "sim_start": str(dates[S["i0"]].date()), "end": str(dates[-1].date()),
+           "is_end": str(IS_END.date()), "symbols": int(len(S["syms"])), "bench_name": D["bench_name"],
+           "bench": bm, "bench_monthly": monthly(b / b.dropna().iloc[0] * start_cash), "bench_yearly": yearly(b),
+           "pool_daily_avg": round(float(S["pool_daily"][S["pool_daily"].index >= dates[S["i0"]]].mean()), 1),
+           "signals": {e: int(sum(len(v) for v in S["cbd"][e].values())) for e in S["cbd"]},
+           "entry_names": ENTRY, "exit_names": EXIT, "base_key": key_of(base_cfg),
+           "results": [{"key": r["key"], "cfg": r["cfg"], "full": r["full"], "is": r["is"], "oos": r["oos"], "exposure": r["exposure"]}
+                       for r in results],
+           "details": details, "secs": round(time.time() - T0)}
+    states = {k: v.reindex(dates).ffill() for k, v in S["states"].items()}
+    out["state_share"] = {k: {s: round(float((v.iloc[S["i0"]:] == s).mean()) * 100, 1) for s in MULT} for k, v in states.items()}
+    # 사람이 읽는 요약
+    say(f"벤치마크 {D['bench_name']}: 전체 {bm['full']} / 표본 안 {bm['is']} / 표본 밖 {bm['oos']}")
+    say("── 표본 안(~2021) MAR 상위 ──")
+    for r in top_is:
+        say(f"  {r['key']:<24} IS {r['is']} | OOS {r['oos']} | FULL {r['full']}")
+    base = next(r for r in results if r["key"] == key_of(base_cfg))
+    say(f"앱 기본 규칙 {base['key']}: IS {base['is']} | OOS {base['oos']} | FULL {base['full']}")
+    dump(out, a.market)
+    say("완료")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

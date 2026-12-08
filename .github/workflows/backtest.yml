@@ -1,0 +1,65 @@
+name: backtest
+# 앱의 종목 선정 규칙을 과거 매 거래일에 다시 적용해 매매법 변형을 비교합니다(tools/backtest.py).
+# 결과는 실행 기록에 'BT_DUMP' 줄(압축)과 요약으로 찍힙니다. GitHub 화면 → Actions → backtest → Run workflow
+on:
+  workflow_dispatch:
+    inputs:
+      markets:
+        description: "시장(쉼표): us,kr"
+        type: string
+        default: "us,kr"
+      start:
+        description: "가격 자료 시작일(지표 준비 기간 포함)"
+        type: string
+        default: "2012-01-01"
+      sim_start:
+        description: "모의 매매 시작일"
+        type: string
+        default: "2014-01-01"
+      quick:
+        description: "변형을 줄여 빠르게(점검용)"
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  run:
+    strategy:
+      fail-fast: false
+      matrix:
+        market: [us, kr]
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      PYTHONUTF8: "1"
+      TZ: Asia/Seoul
+    steps:
+      - name: 이번 시장인지 확인
+        id: want
+        run: |
+          if echo ",${{ inputs.markets }}," | grep -q ",${{ matrix.market }},"; then echo "go=1" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/checkout@v4
+        if: steps.want.outputs.go == '1'
+      - uses: actions/setup-python@v5
+        if: steps.want.outputs.go == '1'
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+        if: steps.want.outputs.go == '1'
+      - name: 가격 캐시 복원
+        if: steps.want.outputs.go == '1'
+        uses: actions/cache/restore@v4
+        with:
+          path: trend_data/cache
+          key: bt-${{ matrix.market }}-${{ inputs.start }}-${{ github.run_id }}
+          restore-keys: bt-${{ matrix.market }}-${{ inputs.start }}-
+      - name: 백테스트
+        if: steps.want.outputs.go == '1'
+        run: python tools/backtest.py --market ${{ matrix.market }} --start ${{ inputs.start }} --sim-start ${{ inputs.sim_start }} --workers 4 ${{ inputs.quick && '--quick' || '' }}
+      - name: 가격 캐시 저장
+        if: always() && steps.want.outputs.go == '1'
+        uses: actions/cache/save@v4
+        with:
+          path: trend_data/cache
+          key: bt-${{ matrix.market }}-${{ inputs.start }}-${{ github.run_id }}
