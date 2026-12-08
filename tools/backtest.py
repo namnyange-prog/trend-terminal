@@ -546,6 +546,7 @@ def prepare_sectors(S: dict, cache: Path) -> None:
           ("보험", "금융"), ("부동산", "금융"), ("오락", "소비자 서비스"), ("출판", "소비자 서비스"), ("서비스", "기업 서비스")]
 
     def kw_map(txt):
+        txt = txt if isinstance(txt, str) else ""
         for k_, v_ in KW:
             if k_ in txt:
                 return v_
