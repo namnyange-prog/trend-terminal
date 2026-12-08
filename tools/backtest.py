@@ -531,6 +531,10 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
     NOM = bool(cfg.get("NOM", 0))           # 신용 없이: 총 투자 비중 100% 이내, 빌리지 않음
     BORROW = 0.0 if NOM else (LEV - 1)
     eq_peak, eq_hist = S["start_cash"], []
+    YB = cfg.get("YB", "")                  # 연간 손실 한도: 올해 수익이 −x% 밑이면 새 진입 크기 줄임(H 절반, Q 4분의 1, S 멈춤), 1월에 초기화
+    yb_thr = float(YB[:-1]) / 100 if YB else 0.0
+    yb_mult = {"H": 0.5, "Q": 0.25, "S": 0.0}.get(YB[-1:], 1.0) if YB else 1.0
+    yr_eq0 = S["start_cash"]
     if MX:
         if S.get("mkt_of") is not None:
             capj = [S["cap_by"]["KOSPI" if mk_ == "KOSPI" else "KOSDAQ"] for mk_ in S["mkt_of"]]
@@ -643,6 +647,10 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
                 ddm *= 0.5
         elif DDM == "DDT" and len(bk.trades) >= 5:
             ddm = 0.5 if sum(t_["ret"] for t_ in bk.trades[-10:]) < 0 else 1.0
+        if i > i0 and dates[i].year != dates[i - 1].year:
+            yr_eq0 = eq_prev
+        if YB and eq_prev / yr_eq0 - 1 < -yb_thr:
+            ddm *= yb_mult
         if RG and i > i0:
             if RG == "BR":
                 ddm *= S["br"][i - 1]
@@ -1196,6 +1204,8 @@ def key_of(c: dict) -> str:
         k += f"|RG:{c['RG']}"
     if c.get("CX"):
         k += f"|CX{c['CX']:g}"
+    if c.get("YB"):
+        k += f"|YB{c['YB']}"
     if c.get("NOM"):
         k += "|NOM"
     return k
@@ -1242,6 +1252,8 @@ def parse_key(k: str) -> dict:
             c["CX"] = float(t[2:])
         elif t == "NOM":
             c["NOM"] = 1
+        elif t.startswith("YB"):
+            c["YB"] = t[2:]
     return c
 
 
