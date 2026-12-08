@@ -1200,6 +1200,7 @@ def main() -> int:
     ap.add_argument("--quick", action="store_true", help="변형을 줄여 빠르게(점검용)")
     ap.add_argument("--round2", action="store_true", help="2차: 시장 필터(앱/200일선/없음)·긴 청산·최대 종목 6/10")
     ap.add_argument("--keys", default="", help="이 변형들만 자세히(쉼표, 예: B:E1|ABC|M|XTM|P|V)")
+    ap.add_argument("--round7", action="store_true", help="7차(한국): 채택 아이디어 조합 + 앙상블 구성원(일별)")
     ap.add_argument("--round6", action="store_true", help="6차(한국): 기준 4개에서 아이디어 하나씩(필터·청산·국면·순위·낙폭·파킹·종목 수·크기·비용·진입·등급)")
     ap.add_argument("--daily", action="store_true", help="자세히 보기에 일별 자산 포함")
     ap.add_argument("--kr-delisted", action="store_true", help="한국: 상장폐지 종목 시세까지 넣어 생존 편향 제거")
@@ -1223,9 +1224,33 @@ def main() -> int:
     if a.quick:
         Es, Gs, Ms, Xs, Ps, Ss = ["E1"], ["ABC"], [True], ["XA", "X50"], [True], ["V", "F8"]
         Ns, Fs, SLs, Bs = [10], ["W"], [0], [1, 2]
-    if a.keys and not a.round6:
+    if a.keys and not (a.round6 or a.round7):
         for k in [x.strip() for x in a.keys.split(",") if x.strip()]:
             grid.append(parse_key(k))
+    elif a.round7:
+        seen7 = set()
+
+        def add7(c):
+            k = key_of(c)
+            if k not in seen7:
+                seen7.add(k)
+                grid.append(c)
+        b0 = parse_key("B:E1|ABC|M|XTM|1|V")
+        for idle, rg, dd, lev, mpx, x in itertools.product([None, "KBOND"], ["", "BS2"], ["", "DDT", "DD2"], [1.0, 1.5, 2.0, 2.5, 3.0],
+                                                        [6, 8], ["XTM", "XTMP"]):
+            c = dict(b0, RG=rg, DD=dd, LEV=lev, MP=mpx, X=x)
+            if idle:
+                c["IDLE"] = idle
+            add7(c)
+        for ek in ["B:E1|ABC|M|XTM|1|V", "B:E2|AB|M|XTM|1|V|n10"]:
+            for td, tp in [(10, 0.05), (10, 0.08), (15, 0.07), (20, 0.10)]:
+                for lev in [1.0, 2.0]:
+                    add7(dict(parse_key(ek), TD=td, TP=tp, IDLE="KBOND", RG="BS2", LEV=lev))
+        for k in ["I:K200|L1|100|C", "I:K200|L1|BH|C", "I:K200|L2|100|C"]:
+            add7(parse_key(k))
+        if a.keys:
+            for k in [x.strip() for x in a.keys.split(",") if x.strip()]:
+                add7(parse_key(k))
     elif a.round6:
         anchors = ["B:E1|ABC|M|XTM|1|V|L2|DD1", "B:E2|AB|M|XTM|1|V|n10|L2.5|S:T12+D30|DD1", "B:E1|ABC|M|XTM|1|V",
                    "B:E2|AB|M|XTM|1|V|n10|S:T12|DD1"]
@@ -1382,14 +1407,16 @@ def main() -> int:
     detail_keys = ({key_of(base_cfg)} | {r["key"] for r in top_is[:5]} | {r["key"] for r in top_full[:3]}
                    | {r["key"] for r in top_is_r} | {r["key"] for r in top_is_b})
     if a.keys:
-        detail_keys = {parse_key(k.strip()) and key_of(parse_key(k.strip())) for k in a.keys.split(",") if k.strip()} if a.round6 else {r["key"] for r in results}
-    if a.round3 or a.round4 or a.round5 or a.round6:
+        detail_keys = {key_of(parse_key(k.strip())) for k in a.keys.split(",") if k.strip()} if (a.round6 or a.round7) else {r["key"] for r in results}
+    if a.round3 or a.round4 or a.round5 or a.round6 or a.round7:
         def cg(r, part):
             return r[part].get("cagr", -99) if r[part] else -99
         ok_dd = [r for r in results if r["is"] and r["is"].get("mdd", -100) > -40]
         detail_keys = ({r["key"] for r in sorted(ok_dd, key=lambda r: cg(r, "is"), reverse=True)[:12]}
                        | {r["key"] for r in sorted(results, key=lambda r: cg(r, "full"), reverse=True)[:8]}
                        | {r["key"] for r in sorted(results, key=lambda r: mar(r, "is"), reverse=True)[:6]})
+        if a.keys:
+            detail_keys |= {key_of(parse_key(k.strip())) for k in a.keys.split(",") if k.strip()}
     details = {}
     for r in results:
         if r["key"] in detail_keys:
