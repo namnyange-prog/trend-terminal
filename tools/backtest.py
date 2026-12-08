@@ -777,6 +777,7 @@ def main() -> int:
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2)))
     ap.add_argument("--quick", action="store_true", help="변형을 줄여 빠르게(점검용)")
     ap.add_argument("--round2", action="store_true", help="2차: 시장 필터(앱/200일선/없음)·긴 청산·최대 종목 6/10")
+    ap.add_argument("--keys", default="", help="이 변형들만 자세히(쉼표, 예: B:E1|ABC|M|XTM|P|V)")
     a = ap.parse_args()
     cache = Path(a.cache)
     cache.mkdir(parents=True, exist_ok=True)
@@ -793,7 +794,14 @@ def main() -> int:
     if a.quick:
         Es, Gs, Ms, Xs, Ps, Ss = ["E1"], ["ABC"], [True], ["XA", "X50"], [True], ["V", "F8"]
         Ns, Fs, SLs, Bs = [10], ["W"], [0], [1, 2]
-    if a.round2:
+    if a.keys:
+        for k in [x.strip() for x in a.keys.split(",") if x.strip()]:
+            e, g, mm, x, pp, ss, *rest = k[2:].split("|")
+            c = {"fam": "B", "E": e, "G": g, "M": "2" if mm == "2" else (mm == "M"), "X": x, "P": pp == "P", "S": ss}
+            if rest and rest[0].startswith("n"):
+                c["MP"] = int(rest[0][1:])
+            grid.append(c)
+    elif a.round2:
         for E, G, M, X, P, S_, MP in itertools.product(["E1", "E2", "E4"], ["A", "AB", "ABC"], [True, "2", False],
                                                          ["XA", "XTM", "XTR", "XT20", "X150", "XTR20"], [True, False], ["V", "F8"], [6, 10]):
             grid.append({"fam": "B", "E": E, "G": G, "M": M, "X": X, "P": P, "S": S_, "MP": MP})
@@ -830,6 +838,8 @@ def main() -> int:
     base_cfg = {"fam": "B", "E": "E1", "G": "ABC", "M": True, "X": "XA", "P": True, "S": "V"}
     detail_keys = ({key_of(base_cfg)} | {r["key"] for r in top_is[:5]} | {r["key"] for r in top_full[:3]}
                    | {r["key"] for r in top_is_r} | {r["key"] for r in top_is_b})
+    if a.keys:
+        detail_keys = {r["key"] for r in results}
     details = {}
     for r in results:
         if r["key"] in detail_keys:
@@ -838,7 +848,12 @@ def main() -> int:
             why = {}
             for t in res["trades"]:
                 why[t["why"]] = why.get(t["why"], 0) + 1
+            tr = res["trades"]
+            rets = np.array([t["ret"] for t in tr]) if tr else np.array([0.0])
             details[r["key"]] = {"monthly": monthly(eq), "yearly": yearly(eq), "exit_reasons": why,
+                                 "ret_pct": {q: round(float(np.percentile(rets, q)) * 100, 1) for q in (5, 25, 50, 75, 95)},
+                                 "big_winners": int((rets >= 0.5).sum()), "n": int(len(tr)),
+                                 "share_top10": round(float(np.sort(rets)[-10:].sum() / max(1e-9, rets[rets > 0].sum())) * 100, 1),
                                  "trades_first": res["trades"][:15], "trades_last": res["trades"][-15:],
                                  "best": sorted(res["trades"], key=lambda t: -t["ret"])[:8],
                                  "worst": sorted(res["trades"], key=lambda t: t["ret"])[:8]}
