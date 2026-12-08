@@ -6,9 +6,8 @@
 손절: 장중 저가가 손절가에 닿으면 손절가(시가가 이미 아래면 시가). 같은 날 목표가·손절이 함께 닿으면 손절로 봅니다(보수적).
 규칙 매도(이평 이탈 등)는 종가로 판단해 다음 날 시가에 팝니다. 비용(수수료·세금·슬리피지)을 매수·매도마다 뺍니다.
 
-한계: 실적 등급은 과거 시점 자료가 없어 넣지 않았습니다(차트 등급만). 미국은 지금 상장된 종목만 있어
-상장폐지된 종목이 빠집니다(생존 편향 → 성과가 실제보다 좋게 나올 수 있음). 한국은 상장폐지 종목까지 들어간
-한국거래소 전 종목 일별 자료를 씁니다.
+한계: 실적 등급은 과거 시점 자료가 없어 넣지 않았습니다(차트 등급만). 두 시장 모두 지금 상장된 종목만 있어
+상장폐지된 종목이 빠집니다(생존 편향 → 성과가 실제보다 좋게 나올 수 있음).
 
 사용: python tools/backtest.py --market us|kr [--start 2012-01-01] [--quick]
 결과: 실행 기록에 'BT_DUMP <조각>/<수> <base64(gzip(json))>' 줄과 사람이 읽는 요약을 찍습니다.
@@ -70,37 +69,34 @@ def load_us(start: str, cache: Path) -> dict:
 
 
 def load_kr(start: str, cache: Path) -> dict:
-    y0 = pd.Timestamp(start).year
-    full = ts._krx_full(cache, y0)
-    if full is None:
-        raise RuntimeError("한국거래소 자료를 받지 못했습니다")
-    panel = {f: full[f].loc[full[f].index >= pd.Timestamp(start)] for f in ts.FIELDS}
-    # 종목 이름·시장(상장폐지 종목 포함): 연도 파일에서 마지막 값
-    names, mkts = {}, {}
-    for y in range(y0, pd.Timestamp.today().year + 1):
-        p = cache / f"krx_{y}.parquet"
-        if not p.exists():
-            continue
-        x = pd.read_parquet(p, columns=["Code", "Name", "Market"])
-        x = x.drop_duplicates("Code", keep="last")
-        for c, n, m in zip(x["Code"].astype(str).str.zfill(6), x["Name"], x["Market"]):
-            names[c], mkts[c] = str(n), str(m)
-    cols = panel["Close"].columns
-    mk = pd.Series({c: ("KOSPI" if mkts.get(c, "") == "KOSPI" else "KOSDAQ" if mkts.get(c, "").startswith("KOSDAQ") else "OTHER")
-                    for c in cols})
-    excl = pd.Series({c: (not str(c).endswith("0")) or ("스팩" in names.get(c, "")) or mk[c] == "OTHER" for c in cols})
-    say(f"한국 종목 {len(cols):,}개(상장폐지 포함), 제외(우선주·스팩·코넥스) {int(excl.sum()):,}개")
+    """한국: 지금 상장된 종목(우선주·스팩·관리종목 등은 목록 단계에서 제외)을 야후에서 받습니다.
+    (상장폐지 종목까지 든 한국거래소 공개 연도 파일 저장소가 없어져, 미국과 같은 생존 편향이 있습니다)"""
+    uni = ts.load_universe("kr", cache)
+    syms = list(dict.fromkeys(uni["yf"].astype(str)))
+    pp = cache / f"bt_kr_{start}.pkl"
+    if pp.exists():
+        panel = pd.read_pickle(pp)
+        say(f"가격 캐시 사용: {panel['Close'].shape}")
+    else:
+        say(f"한국 {len(syms):,}개 종목 일봉 받는 중({start}~, 야후)")
+        panel, perm = ts.yf_download_ex(syms, start, label="가격")
+        pd.to_pickle(panel, pp)
+    m = uni.drop_duplicates("yf").set_index("yf")["mkt"].astype(str)
+    mk = pd.Series({c: ("KOSPI" if m.get(c, "") == "KOSPI" else "KOSDAQ") for c in panel["Close"].columns})
     idx = {}
-    for key, nm in (("KOSPI", "ks11"), ("KOSDAQ", "kq11")):
-        d = ts.krx_index(nm, start, cache)
-        if d is None or d.empty:
-            p, _ = ts.yf_download_ex(["^KS11" if key == "KOSPI" else "^KQ11"], start, chunk=1)
-            s = p["Close"].columns[0]
-            d = pd.DataFrame({"Close": p["Close"][s], "Volume": p["Volume"][s]})
+    for key, nm, ysym in (("KOSPI", "ks11", "^KS11"), ("KOSDAQ", "kq11", "^KQ11")):
+        d = None
+        try:
+            d = ts.krx_index(nm, start, cache)
+        except Exception as e:  # noqa: BLE001
+            say(f"지수 {key} 공개 자료 실패: {e!r}")
+        if d is None or d.empty or "Volume" not in d.columns:
+            p, _ = ts.yf_download_ex([ysym], start, chunk=1)
+            d = pd.DataFrame({"Close": p["Close"][ysym], "Volume": p["Volume"][ysym]})
         idx[key] = d.dropna(subset=["Close"])
+        say(f"지수 {key}: {len(idx[key])}일, 열 {list(idx[key].columns)}")
     bench = idx["KOSPI"]["Close"]
-    return {"panel": panel, "idx": idx, "bench": bench, "bench_name": "코스피 지수(배당 제외)", "mkt": mk, "excl": excl,
-            "names": names}
+    return {"panel": panel, "idx": idx, "bench": bench, "bench_name": "코스피 지수(배당 제외)", "mkt": mk, "excl": None}
 
 
 # ─────────────────────────────── 시장 상태(날짜별) ───────────────────────────────
