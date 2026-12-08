@@ -173,8 +173,14 @@ def load_kr(start: str, cache: Path, delisted: bool = False) -> dict:
     say(f"여유 자산: { {k: len(v) for k, v in ia.items()} }")
     long_ = {}
     try:
-        tl = ["SPY", "^GSPC", "KRW=X", "GC=F", "^KS11", "IEF", "BTC-USD", "ETH-USD", "BTC-KRW", "ETH-KRW"]
-        e3, _ = ts.yf_download_ex(tl, "1990-01-01", chunk=len(tl))
+        tl = ["SPY", "^GSPC", "KRW=X", "GC=F", "^KS11", "IEF", "BTC-USD", "ETH-USD", "BTC-KRW", "ETH-KRW",
+              # 알트코인: 망하거나 크게 밀린 코인(LUNA·FTT·EOS·WAVES 등)도 넣어 생존 편향을 줄임
+              "XRP-USD", "LTC-USD", "BCH-USD", "ADA-USD", "XLM-USD", "EOS-USD", "TRX-USD", "XMR-USD", "DASH-USD", "ETC-USD",
+              "NEO-USD", "MIOTA-USD", "BNB-USD", "LINK-USD", "DOGE-USD", "SOL-USD", "AVAX-USD", "DOT-USD", "MATIC-USD",
+              "UNI7083-USD", "LUNA1-USD", "FTT-USD", "ATOM-USD", "ALGO-USD", "XTZ-USD", "VET-USD", "FIL-USD", "ICP-USD",
+              "SHIB-USD", "NEAR-USD", "HBAR-USD", "ZEC-USD", "WAVES-USD", "BSV-USD", "XEM-USD", "OMG-USD", "QTUM-USD",
+              "ICX-USD", "ZIL-USD", "BAT-USD", "LSK-USD", "STEEM-USD", "BTG-USD", "XVG-USD", "SC-USD", "DGB-USD"]
+        e3, _ = ts.yf_download_ex(tl, "1990-01-01", chunk=20)
         for t_ in tl:
             if t_ in e3["Close"].columns and e3["Close"][t_].notna().sum() > 200:
                 long_[t_] = e3["Close"][t_].dropna()
