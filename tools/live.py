@@ -298,6 +298,9 @@ def main() -> int:
     last = D["panel"]["Close"].index[-1].date()
     if last != today and not a.force:
         log(f"마지막 시세 {last} ≠ 오늘 {today}(휴장이거나 아직 시세 없음) → 주문표를 만들지 않습니다")
+        if today.weekday() < 5 and today not in kr_holidays({today.year}) and not a.dry:
+            send_telegram(f"⚠ {today:%m-%d} 장 마감 시세가 아직 들어오지 않아 내일 주문표를 만들지 못했습니다(마지막 시세 {last}).\n"
+                          "내일 신규 매수는 쉬고, 보유 종목은 기존 손절가를 그대로 지키세요.")
         return 0
     nd = next_trading_day(last)
     plan = run_sleeve(D, pd.Timestamp(a.start), nd, a.workers)
