@@ -1638,6 +1638,8 @@ def prepare_idle(S: dict, D: dict, market: str) -> None:
                 rg = (1 + r_of(A_["GC=F"])) * (1 + rk) - 1
                 alt["GLD"] = (rg, 0.0, 0.003)
                 alt["UG"] = ((ru + rg) / 2, 0.077, 0.002)
+            if "SPY" in A_:                # S&P500(원화 환산) ≈ 국내 상장 미국S&P500 ETF: 매도 차익 15.4%
+                alt["SPX"] = ((1 + r_of(A_["SPY"])) * (1 + rk) - 1, 0.154, 0.001)
         if "114800.KS" in A_:              # 절반 인버스 + 절반 단기채
             alt["IV"] = (r_of(A_["114800.KS"]) * 0.5 + kbr * 0.5, 0.077, 0.0005)
         ones = np.ones(n_, dtype=bool)
@@ -1648,7 +1650,7 @@ def prepare_idle(S: dict, D: dict, market: str) -> None:
         for nn in (100, 200):
             ma_ = b_.rolling(nn, min_periods=nn).mean()
             dn0 = (b_ < ma_).fillna(False).values
-            for an, (ra, tx, sw) in list(alt.items()) + [(a2 + "T", alt[a2]) for a2 in ("USD", "GLD") if a2 in alt]:
+            for an, (ra, tx, sw) in list(alt.items()) + [(a2 + "T", alt[a2]) for a2 in ("USD", "GLD", "SPX") if a2 in alt]:
                 dn = dn0 & own_up[an[:-1]] if an.endswith("T") and an[:-1] in own_up and an not in alt else dn0
                 out = np.zeros(n_)
                 acc, inside = 1.0, False
