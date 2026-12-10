@@ -282,27 +282,59 @@ def send_telegram(text: str) -> bool:
     return ok
 
 
+def is_trading_day(d: dt.date) -> bool:
+    return d.weekday() < 5 and d not in kr_holidays({d.year})
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--start", default=os.environ.get("LIVE_START") or "2026-12-10", help="모델 장부 시작일(첫 주문일)")
     ap.add_argument("--cache", default=str(ROOT / "trend_data" / "cache"))
+    ap.add_argument("--state", default=str(ROOT / "trend_data" / "live_state"), help="보낸 기록(같은 주문표를 두 번 보내지 않게)")
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2)))
     ap.add_argument("--out", default="", help="계획을 JSON으로 저장(실행기용, 공개 저장소에 올리지 말 것)")
     ap.add_argument("--dry", action="store_true", help="텔레그램으로 보내지 않고 화면에 출력")
-    ap.add_argument("--force", action="store_true", help="오늘 시세가 없어도(휴장 등) 만들기")
+    ap.add_argument("--force", action="store_true", help="보낸 기록·시각과 상관없이 마지막 시세로 만들어 보내기(시험용, 기록 안 남김)")
     a = ap.parse_args()
     cache = Path(a.cache)
     cache.mkdir(parents=True, exist_ok=True)
-    today = dt.datetime.now(KST).date()
+    state = Path(a.state)
+    state.mkdir(parents=True, exist_ok=True)
+    now = dt.datetime.now(KST)
+    today = now.date()
+    hm = now.hour * 60 + now.minute
+
+    def mark(name: str) -> None:
+        if not a.force and not a.dry:
+            (state / name).write_text(now.isoformat(), encoding="utf-8")
+
     D = load_kr_live(cache)
     last = D["panel"]["Close"].index[-1].date()
-    if last != today and not a.force:
-        log(f"마지막 시세 {last} ≠ 오늘 {today}(휴장이거나 아직 시세 없음) → 주문표를 만들지 않습니다")
-        if today.weekday() < 5 and today not in kr_holidays({today.year}) and not a.dry:
-            send_telegram(f"⚠ {today:%m-%d} 장 마감 시세가 아직 들어오지 않아 내일 주문표를 만들지 못했습니다(마지막 시세 {last}).\n"
-                          "내일 신규 매수는 쉬고, 보유 종목은 기존 손절가를 그대로 지키세요.")
+    # 예약 실행은 늦거나 여러 번 올 수 있음(스캔 직후 + 18:20·19:20·21:20·다음 날 07:40 예비).
+    # 같은 날 시세로는 한 번만 보내고, 장 마감 뒤 오늘 시세가 늦으면 다음 실행을 기다림.
+    if not a.force and is_trading_day(today) and last < today and hm >= 15 * 60 + 30:
+        if hm >= 20 * 60 + 30 and not (state / f"warn_{today}").exists():
+            log(f"오늘({today}) 시세가 20:30까지 없음 → 경고 보냄")
+            if not a.dry:
+                send_telegram(f"⚠ {today:%m-%d} 장 마감 시세가 아직 들어오지 않아 내일 주문표를 만들지 못했습니다(마지막 시세 {last}).\n"
+                              "내일 07:40에 한 번 더 시도합니다. 그때도 안 오면 내일 신규 매수는 쉬고, 보유 종목은 기존 손절가를 지키세요.")
+            mark(f"warn_{today}")
+        else:
+            log(f"오늘({today}) 시세가 아직 없음 → 다음 실행에서 다시 시도")
         return 0
     nd = next_trading_day(last)
+    if (state / f"sent_{last}").exists() and not a.force:
+        log(f"{last} 시세 주문표는 이미 보냄 → 건너뜀")
+        return 0
+    open_ = dt.datetime.combine(nd, dt.time(8, 25), KST)
+    close_ = dt.datetime.combine(nd, dt.time(15, 20), KST)
+    late = now > open_
+    if late and now > close_ and not a.force:
+        log(f"{nd} 장이 이미 끝남 → 보내지 않음")
+        if not (state / f"late_{last}").exists() and not a.dry:
+            send_telegram(f"⚠ {nd:%m-%d} 주문표가 실행 지연으로 제때 만들어지지 못했습니다. 놓친 신호가 있었는지는 다음 주문표의 보유 목록에서 확인하세요.")
+        mark(f"late_{last}")
+        return 0
     plan = run_sleeve(D, pd.Timestamp(a.start), nd, a.workers)
     try:
         btc = btc_signal()
@@ -315,16 +347,20 @@ def main() -> int:
     plan["weights"] = WEIGHTS
     plan["names"] = {s: D["names"].get(s, s) for s in [o["sym"] for o in plan["orders"] + plan["backups"]] + [p["sym"] for p in plan["positions"]]}
     msg = build_message(plan, btc, D["names"], nd, rebalance)
+    if late:
+        msg = (f"⚠ 늦게 도착한 주문표({now:%H:%M}): 장전 동시호가가 지나서 매수는 건너뛰세요. "
+               "시가 매도 항목이 있으면 지금 시장가로 정리하세요.\n\n") + msg
     # 공개 실행 기록에는 수만 남김(종목·비중은 텔레그램으로만)
     log(f"주문표 {plan['asof']} → {nd}: 매수 {len(plan['orders'])} · 매도 {sum(1 for p in plan['positions'] if p['exit'])}"
         f" · 보유 {len(plan['positions'])} · 크기 ×{plan['ddm']:g} · BTC {'on' if btc and btc['on'] else 'off' if btc else '?'}"
-        f" · 리밸런싱 {'예' if rebalance else '아니오'}")
+        f" · 리밸런싱 {'예' if rebalance else '아니오'}{' · 늦음' if late else ''}")
     if a.out:
         Path(a.out).write_text(json.dumps(plan, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
     if a.dry:
         print(msg)
         return 0
-    send_telegram(msg)
+    if send_telegram(msg):
+        mark(f"sent_{last}")
     return 0
 
 

@@ -5,12 +5,19 @@ name: live-signals
 #   Variables LIVE_START(모델 장부 시작일 = 첫 주문일, 예: 2026-12-10)
 # 실행 기록은 공개라서 종목·비중은 남기지 않고 수만 찍습니다. 금액·증권사 키는 이 저장소에 두지 않습니다.
 on:
+  # GitHub 예약 실행은 수십 분~수 시간 늦거나 빠질 수 있어 여러 번 시도하고, 같은 시세로는 한 번만 보냄
+  workflow_run:
+    workflows: [scan]           # 오후 스캔이 끝나면 바로(시세 캐시도 그때 준비됨)
+    types: [completed]
   schedule:
-    - cron: "20 9 * * 1-5"    # 한국 시간 평일 18:20 (스캔 16:40 뒤)
+    - cron: "20 9 * * 1-5"      # 한국 시간 평일 18:20
+    - cron: "20 10 * * 1-5"     # 19:20
+    - cron: "20 12 * * 1-5"     # 21:20 (이때도 오늘 시세가 없으면 경고)
+    - cron: "40 22 * * 0-4"     # 다음 날 07:40 (마지막 기회)
   workflow_dispatch:
     inputs:
       force:
-        description: "오늘 시세가 없어도(휴장 등) 만들기"
+        description: "보낸 기록·시각과 상관없이 마지막 시세로 시험 전송"
         type: boolean
         default: false
       start:
@@ -44,5 +51,17 @@ jobs:
           path: trend_data/cache
           key: data-${{ github.run_id }}
           restore-keys: data-
+      - name: 보낸 기록 복원
+        uses: actions/cache/restore@v4
+        with:
+          path: trend_data/live_state
+          key: live-state-${{ github.run_id }}
+          restore-keys: live-state-
       - name: 주문표 만들고 보내기
         run: python tools/live.py ${{ inputs.force && '--force' || '' }}
+      - name: 보낸 기록 저장
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: trend_data/live_state
+          key: live-state-${{ github.run_id }}
