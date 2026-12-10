@@ -1515,7 +1515,7 @@ def _load_prices(uni: pd.DataFrame, cfg, cache_dir: Path) -> dict:
     syms = uni["yf"].astype(str).tolist()
     src = getattr(cfg, "source", "auto")
     # 약 2년(≈520봉): 차트의 VIDYA(ATR 200·가변 평균)가 트레이딩뷰와 거의 같아지려면 이만큼 필요
-    HIST_DAYS = 760
+    HIST_DAYS = int(getattr(cfg, "hist_days", 760) or 760)     # 자동매매 주문표는 장부 기간만큼 더 길게 받음
     key = hashlib.md5((",".join(syms) + src + str(HIST_DAYS) + "fill3").encode()).hexdigest()[:8]
     cache = cache_dir / f"{cfg.market}_{dt.date.today():%Y%m%d}_{key}.pkl"
     start = (dt.date.today() - dt.timedelta(days=HIST_DAYS)).isoformat()

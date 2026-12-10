@@ -54,6 +54,7 @@ def kr_holidays(years) -> set:
         pass
     for y in years:
         out.add(dt.date(y, 12, 31))          # 한국거래소 연말 휴장
+        out.add(dt.date(y, 5, 1))            # 근로자의 날(한국거래소 휴장)
     return out
 
 
@@ -98,10 +99,14 @@ def series_of(sym_yf: str, sym_fdr: str, start: str) -> pd.Series | None:
     return None
 
 
-def load_kr_live(cache: Path) -> dict:
-    """스캐너와 같은 시세(한국거래소 공개 자료 + 최근일 보충, 약 2년). 스캔 작업이 저장한 오늘 캐시가 있으면 그대로 씁니다."""
+def load_kr_live(cache: Path, live_start: dt.date | None = None) -> dict:
+    """스캐너와 같은 시세(한국거래소 공개 자료 + 최근일 보충). 기본 약 2년이라 스캔이 받아 둔 오늘 캐시를 그대로 씁니다.
+    장부가 길어지면(시작 후 약 11개월~) 52주·200일선 준비 구간(약 420일)을 더해 더 길게 받습니다."""
     uni = ts.load_universe("kr", cache)
-    cfg = types.SimpleNamespace(market="kr", refresh=False, source="auto")
+    need = 760
+    if live_start is not None:
+        need = max(760, (dt.date.today() - live_start).days + 480)
+    cfg = types.SimpleNamespace(market="kr", refresh=False, source="auto", hist_days=need)
     panel = ts.load_prices(uni, cfg, cache)
     C = panel["Close"]
     start = str(C.index[0].date())
@@ -114,13 +119,26 @@ def load_kr_live(cache: Path) -> dict:
         if d is None or d.empty or "Volume" not in d.columns:
             p, _ = ts.yf_download_ex([ysym], start, chunk=1)
             d = pd.DataFrame({"Close": p["Close"][ysym], "Volume": p["Volume"][ysym]})
-        idx[key] = d.dropna(subset=["Close"])
+        d = d.dropna(subset=["Close"])
+        if len(d) and d.index[-1] < C.index[-1]:       # 지수가 종목 시세보다 늦으면 야후로 빈 날을 채움(시장 상태가 하루 밀리지 않게)
+            try:
+                p, _ = ts.yf_download_ex([ysym], str((d.index[-1] - pd.Timedelta(days=10)).date()), chunk=1)
+                y_ = pd.DataFrame({"Close": p["Close"][ysym], "Volume": p["Volume"][ysym]}).dropna(subset=["Close"])
+                y_.index = pd.to_datetime(y_.index).tz_localize(None).normalize()
+                add = y_[(y_.index > d.index[-1]) & (y_.index <= C.index[-1])]
+                d = pd.concat([d, add[d.columns.intersection(add.columns)]])
+            except Exception as e:  # noqa: BLE001
+                log(f"  ! {key} 지수 보충 실패: {e!r}")
+        idx[key] = d
+    lag = {k: str(v.index[-1].date()) for k, v in idx.items() if v.index[-1] < C.index[-1]}
+    if lag:
+        log(f"  ! 지수 시세가 늦음: {lag} → 시장 상태는 그 날짜 기준")
     ia = {}
     kb = series_of("153130.KS", "153130", start)
     if kb is not None:
         ia["KBOND"] = kb
     return {"panel": panel, "idx": idx, "bench": idx["KOSPI"]["Close"], "mkt": mk, "excl": None, "ia": ia, "rf": None,
-            "assets": {}, "names": names}
+            "assets": {}, "names": names, "idx_lag": lag}
 
 
 def btc_signal() -> dict:
@@ -170,7 +188,8 @@ def fmt_px(x: float) -> str:
     return f"{x:,.0f}"
 
 
-def build_message(plan: dict, btc: dict | None, names: dict, next_day: dt.date, rebalance: bool) -> str:
+def build_message(plan: dict, btc: dict | None, names: dict, next_day: dt.date, rebalance: bool, btc_prev: bool | None = None,
+                  idx_lag: dict | None = None) -> str:
     wk = WEIGHTS["KR"]
     L = []
     L.append(f"📋 {next_day:%m-%d}({WD[next_day.weekday()]}) 주문표 · {plan['asof']} 종가 기준")
@@ -186,7 +205,8 @@ def build_message(plan: dict, btc: dict | None, names: dict, next_day: dt.date, 
     if parts.get("BS2", 1.0) < 1:
         why.append(f"최근 돌파 성공률 {plan['bs']:.0%} < 50% → 절반")
     L.append(f"■ 한국 돌파 몫(계좌의 {wk * 100:.1f}%)")
-    L.append(f"시장: 코스피 {mk.get('KOSPI', '?')} · 코스닥 {mk.get('KOSDAQ', '?')}")
+    L.append(f"시장: 코스피 {mk.get('KOSPI', '?')} · 코스닥 {mk.get('KOSDAQ', '?')}" +
+             (f" (지수 시세가 늦어 {', '.join(f'{k} {v}' for k, v in idx_lag.items())} 기준)" if idx_lag else ""))
     L.append(f"새 진입 크기 ×{plan['ddm']:g}" + (f" ({'; '.join(why)})" if why else " (줄이는 조건 없음)") +
              f" · 빈 자리 {plan['slots']}/6")
     od = plan["orders"]
@@ -240,12 +260,13 @@ def build_message(plan: dict, btc: dict | None, names: dict, next_day: dt.date, 
         L.append("  비트코인 시세를 받지 못했습니다 → 지금 상태 유지")
     else:
         state = "200일선 위" if btc["on"] else "200일선 아래"
-        if btc["on"] and not btc["prev"]:
-            act = "새로 켜짐 → 오늘 밤 미국장에서 MSTR 매수(단기채 매도)"
-        elif not btc["on"] and btc["prev"]:
-            act = "꺼짐 → 오늘 밤 미국장에서 MSTR 전량 매도(원화는 단기채)"
+        was = btc_prev if btc_prev is not None else btc["prev"]      # 지난 주문표 때 상태(없으면 전날)
+        if btc["on"] and not was:
+            act = "켜짐으로 바뀜 → 오늘 밤 미국장에서 MSTR 매수(그만큼 단기채 매도)"
+        elif not btc["on"] and was:
+            act = "꺼짐으로 바뀜 → 오늘 밤 미국장에서 MSTR 전량 매도(원화는 단기채)"
         else:
-            act = "보유 유지" if btc["on"] else "보유 안 함(단기채)"
+            act = "MSTR 보유 유지" if btc["on"] else "MSTR 보유 안 함(그 몫은 단기채)"
         L.append(f"  비트코인 {btc['date']} 종가가 {state}({btc['gap'] * 100:+.1f}%) · {act}")
     L.append("")
     if rebalance:
@@ -286,6 +307,16 @@ def is_trading_day(d: dt.date) -> bool:
     return d.weekday() < 5 and d not in kr_holidays({d.year})
 
 
+def expected_last(now: dt.datetime) -> dt.date:
+    """지금 시각에 이미 나와 있어야 할 마지막 종가 날짜(장 마감 15:45 기준)."""
+    d = now.date()
+    if not (is_trading_day(d) and (now.hour, now.minute) >= (15, 45)):
+        d -= dt.timedelta(days=1)
+        while not is_trading_day(d):
+            d -= dt.timedelta(days=1)
+    return d
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--start", default=os.environ.get("LIVE_START") or "2026-12-10", help="모델 장부 시작일(첫 주문일)")
@@ -295,32 +326,47 @@ def main() -> int:
     ap.add_argument("--out", default="", help="계획을 JSON으로 저장(실행기용, 공개 저장소에 올리지 말 것)")
     ap.add_argument("--dry", action="store_true", help="텔레그램으로 보내지 않고 화면에 출력")
     ap.add_argument("--force", action="store_true", help="보낸 기록·시각과 상관없이 마지막 시세로 만들어 보내기(시험용, 기록 안 남김)")
+    ap.add_argument("--now", default="", help="시각 흉내(시험용, 예: 2026-12-10T18:20)")
     a = ap.parse_args()
     cache = Path(a.cache)
     cache.mkdir(parents=True, exist_ok=True)
     state = Path(a.state)
     state.mkdir(parents=True, exist_ok=True)
-    now = dt.datetime.now(KST)
-    today = now.date()
-    hm = now.hour * 60 + now.minute
+    now = dt.datetime.fromisoformat(a.now).replace(tzinfo=KST) if a.now else dt.datetime.now(KST)
+    live_start = pd.Timestamp(a.start)
 
-    def mark(name: str) -> None:
+    def mark(name: str, text: str = "") -> None:
         if not a.force and not a.dry:
-            (state / name).write_text(now.isoformat(), encoding="utf-8")
+            (state / name).write_text(text or now.isoformat(), encoding="utf-8")
 
-    D = load_kr_live(cache)
+    def tell(text: str) -> bool:
+        if a.dry:
+            print(text)
+            return True
+        return send_telegram(text)
+
+    D = load_kr_live(cache, live_start.date())
     last = D["panel"]["Close"].index[-1].date()
-    # 예약 실행은 늦거나 여러 번 올 수 있음(스캔 직후 + 18:20·19:20·21:20·다음 날 07:40 예비).
-    # 같은 날 시세로는 한 번만 보내고, 장 마감 뒤 오늘 시세가 늦으면 다음 실행을 기다림.
-    if not a.force and is_trading_day(today) and last < today and hm >= 15 * 60 + 30:
-        if hm >= 20 * 60 + 30 and not (state / f"warn_{today}").exists():
-            log(f"오늘({today}) 시세가 20:30까지 없음 → 경고 보냄")
-            if not a.dry:
-                send_telegram(f"⚠ {today:%m-%d} 장 마감 시세가 아직 들어오지 않아 내일 주문표를 만들지 못했습니다(마지막 시세 {last}).\n"
-                              "내일 07:40에 한 번 더 시도합니다. 그때도 안 오면 내일 신규 매수는 쉬고, 보유 종목은 기존 손절가를 지키세요.")
-            mark(f"warn_{today}")
+    if a.now:                                   # 시험: 그 시각에 있었을 시세까지만
+        cut = pd.Timestamp(min(last, expected_last(now)))
+        D["panel"] = {f: v.loc[:cut] for f, v in D["panel"].items()}
+        D["idx"] = {k: v.loc[:cut] for k, v in D["idx"].items()}
+        D["bench"] = D["idx"]["KOSPI"]["Close"]
+        last = D["panel"]["Close"].index[-1].date()
+    exp = expected_last(now)
+    log(f"지금 {now:%m-%d %H:%M} · 마지막 시세 {last} · 나와 있어야 할 시세 {exp}")
+    # 예약 실행은 늦거나 여러 번 옴(스캔 직후 + 18:20·19:20·21:20·다음 날 07:40). 같은 시세로는 한 번만 보냄.
+    if last < exp and not a.force:
+        evening = is_trading_day(now.date()) and exp == now.date() and (now.hour, now.minute) < (20, 30)
+        if evening:
+            log("오늘 시세가 아직 없음 → 다음 실행에서 다시 시도")
+        elif not (state / f"warn_{exp}").exists():
+            log(f"{exp} 시세가 없음 → 경고 보냄")
+            if tell(f"⚠ {exp:%m-%d} 장 마감 시세가 아직 들어오지 않아 다음 거래일 주문표를 만들지 못했습니다(마지막 시세 {last}).\n"
+                    "다음 예약 시각에 다시 시도합니다. 장 시작 전까지 주문표가 안 오면 신규 매수는 쉬고, 보유 종목은 기존 손절가를 지키세요."):
+                mark(f"warn_{exp}")
         else:
-            log(f"오늘({today}) 시세가 아직 없음 → 다음 실행에서 다시 시도")
+            log(f"{exp} 시세 없음 경고는 이미 보냄")
         return 0
     nd = next_trading_day(last)
     if (state / f"sent_{last}").exists() and not a.force:
@@ -330,23 +376,27 @@ def main() -> int:
     close_ = dt.datetime.combine(nd, dt.time(15, 20), KST)
     late = now > open_
     if late and now > close_ and not a.force:
-        log(f"{nd} 장이 이미 끝남 → 보내지 않음")
-        if not (state / f"late_{last}").exists() and not a.dry:
-            send_telegram(f"⚠ {nd:%m-%d} 주문표가 실행 지연으로 제때 만들어지지 못했습니다. 놓친 신호가 있었는지는 다음 주문표의 보유 목록에서 확인하세요.")
-        mark(f"late_{last}")
+        log(f"{nd} 장이 이미 끝남 → 주문표 대신 지연 알림")
+        if not (state / f"late_{last}").exists():
+            if tell(f"⚠ {nd:%m-%d} 주문표가 실행 지연으로 제때 만들어지지 못했습니다. 놓친 신호는 다음 주문표의 보유 목록에 반영됩니다."):
+                mark(f"late_{last}")
         return 0
-    plan = run_sleeve(D, pd.Timestamp(a.start), nd, a.workers)
+    plan = run_sleeve(D, live_start, nd, a.workers)
     try:
         btc = btc_signal()
     except Exception as e:  # noqa: BLE001
         log(f"  ! 비트코인 신호 실패: {e!r}")
         btc = None
+    btc_prev = None
+    bf = state / "btc_on.txt"
+    if bf.exists():
+        btc_prev = bf.read_text().strip() == "1"
     rebalance = nd.month != last.month
     plan["btc"] = btc
     plan["rebalance"] = rebalance
     plan["weights"] = WEIGHTS
     plan["names"] = {s: D["names"].get(s, s) for s in [o["sym"] for o in plan["orders"] + plan["backups"]] + [p["sym"] for p in plan["positions"]]}
-    msg = build_message(plan, btc, D["names"], nd, rebalance)
+    msg = build_message(plan, btc, D["names"], nd, rebalance, btc_prev, D.get("idx_lag"))
     if late:
         msg = (f"⚠ 늦게 도착한 주문표({now:%H:%M}): 장전 동시호가가 지나서 매수는 건너뛰세요. "
                "시가 매도 항목이 있으면 지금 시장가로 정리하세요.\n\n") + msg
@@ -356,11 +406,12 @@ def main() -> int:
         f" · 리밸런싱 {'예' if rebalance else '아니오'}{' · 늦음' if late else ''}")
     if a.out:
         Path(a.out).write_text(json.dumps(plan, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
-    if a.dry:
-        print(msg)
-        return 0
-    if send_telegram(msg):
-        mark(f"sent_{last}")
+    if not tell(msg):
+        log("주문표 전송 실패 → 다음 예약 시각에 다시 시도(이번 실행은 실패로 표시해 GitHub 알림이 가게 함)")
+        return 1
+    mark(f"sent_{last}")
+    if btc is not None:
+        mark("btc_on.txt", "1" if btc["on"] else "0")
     return 0
 
 
