@@ -661,6 +661,7 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
     n = len(dates)
     E, X, M, P, G = cfg["E"], cfg["X"], cfg["M"], cfg["P"], GRADES[cfg["G"]]
     cand_by_day = S["cbd"][E]
+    E1LIKE = E in ("E1", "E4") or E.startswith("W") or E.startswith("E1W")
     i0 = S["i0"]
     bk = Book(S["start_cash"], S["cb"] + (0.0005 if IDLE else 0.0) + CX, S["cs"] + (0.0005 if IDLE else 0.0) + CX)
     w_prev = 0.0
@@ -791,7 +792,7 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
                 o = px(O, i, j)
                 if MS_ and _u01(i, j, MS_SEED) < MS_:
                     continue                          # 주문이 체결되지 않았다고 가정(무작위, 재현 가능)
-                if E in ("E1", "E4") and LM_ is not None:
+                if E1LIKE and LM_ is not None:
                     lim = C[i - 1, j] if LM_ == "C" else c["piv"] * (1 + LM_)
                     if lim != lim:
                         continue
@@ -803,7 +804,7 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
                         continue                      # 미체결
                     if fill <= c["stop"]:
                         continue
-                elif E in ("E1", "E4"):
+                elif E1LIKE:
                     if not (o <= c["piv"] * (1 + BUY_ZONE)) or o <= c["stop"]:
                         continue
                     fill = o
@@ -1596,6 +1597,135 @@ BOK_RATE = [("2013-05-09", 2.50), ("2014-08-14", 2.25), ("2014-10-15", 2.00), ("
             ("2025-05-29", 2.50), ("2026-07-16", 2.75), ("2026-08-27", 3.00), ("2026-11-26", 3.25)]
 
 
+# ── 와인스타인 Stage 1→2 전환 돌파 ──
+# Stage 1 = 150일선(30주선)이 평평해지고 가격이 그 주변에서 횡보(아래에 머문 날도 있음).
+# 전환 신호 = 그 횡보 구간 고점을 거래량을 실어 처음 종가로 넘는 날(150일선 상승 전환·맨스필드 RS>0 선택).
+# 파라미터: W 횡보 길이(일), R 횡보 폭 상한(고/저-1), FL 150일선 평평함(W일 변화 절댓값 상한, None=무관),
+#          BL 횡보 중 150일선 아래 마감 비율 하한(이미 Stage 2인 종목 제외), VK 거래량 배수, UP 150일선 상승, RSM 맨스필드 RS>0,
+#          MS 손절 최대 폭, PD 앞선 하락(Stage 4) 요구: 횡보 시작 전 1년 고점이 횡보 고점보다 PD배 이상
+STAGE = {
+    "W1": dict(W=120, R=0.50, FL=0.10, BL=0.20, VK=1.5, UP=True, RSM=True, MS=0.08),
+    "W2": dict(W=60, R=0.35, FL=0.08, BL=0.20, VK=1.5, UP=True, RSM=True, MS=0.08),
+    "W3": dict(W=200, R=0.60, FL=0.15, BL=0.20, VK=1.5, UP=True, RSM=True, MS=0.08),
+    "W4": dict(W=120, R=0.50, FL=0.10, BL=0.20, VK=2.0, UP=True, RSM=True, MS=0.08),
+    "W5": dict(W=120, R=0.50, FL=0.10, BL=0.0, VK=1.5, UP=True, RSM=True, MS=0.08),
+    "W6": dict(W=120, R=0.50, FL=0.10, BL=0.20, VK=1.5, UP=False, RSM=False, MS=0.08),
+    "W7": dict(W=120, R=0.50, FL=0.10, BL=0.20, VK=1.5, UP=True, RSM=True, MS=0.12),
+    "W8": dict(W=120, R=0.50, FL=None, BL=0.20, VK=1.5, UP=True, RSM=True, MS=0.08),
+    "W9": dict(W=120, R=0.50, FL=0.10, BL=0.40, VK=1.5, UP=False, RSM=True, MS=0.08),
+    "W10": dict(W=90, R=0.40, FL=0.10, BL=0.20, VK=1.5, UP=True, RSM=True, MS=0.08, PD=1.3),
+    "W11": dict(W=250, R=0.80, FL=0.20, BL=0.30, VK=1.5, UP=True, RSM=True, MS=0.10),
+    "W12": dict(W=120, R=0.50, FL=0.10, BL=0.20, VK=1.2, UP=True, RSM=True, MS=0.08),
+}
+
+
+def build_stage(S: dict, D: dict, market: str, names: list | None = None) -> None:
+    """Stage 1→2 전환 신호를 S["cbd"][이름]에 넣습니다(E1과 같은 꼴: 다음 날 시가가 피벗×1.05 이하일 때 매수).
+    'E1W?' = 기존 E1 신호 다음에 W? 신호를 이어 붙인 합본(같은 날 같은 종목은 한 번만)."""
+    A = S["arr"]
+    dates, syms = S["dates"], S["syms"]
+    C = pd.DataFrame(A["C"], index=dates)
+    H = pd.DataFrame(A["H"], index=dates)
+    L = pd.DataFrame(A["L"], index=dates)
+    V = pd.DataFrame(A["V"], index=dates)
+    sma150 = pd.DataFrame(A["sma150"], index=dates)
+    avg50 = V.rolling(50, min_periods=30).mean().shift(1)
+    if market == "us":
+        liquid = ((C >= 10) & (V.rolling(50).mean() >= 300_000)).values
+        ic = D["idx"]["SP500"]["Close"].reindex(dates).ffill().values[:, None]
+        rsl = pd.DataFrame(A["C"] / ic, index=dates)
+    else:
+        liquid = ((C * V).rolling(50).mean() >= 50e8).values
+        mkc = D["mkt"].reindex(syms).values
+        ik = D["idx"]["KOSPI"]["Close"].reindex(dates).ffill().values
+        iq = D["idx"]["KOSDAQ"]["Close"].reindex(dates).ffill().values
+        rsl = pd.DataFrame(A["C"] / np.where((mkc == "KOSPI")[None, :], ik[:, None], iq[:, None]), index=dates)
+    mans = (rsl / rsl.rolling(252, min_periods=200).mean() - 1).values          # 맨스필드 RS(0 위 = 지수보다 강함)
+    rsp = (pd.DataFrame(S["rsraw_m"], index=dates).rank(axis=1, pct=True) * 98 + 1).values
+    up150 = (sma150 > sma150.shift(10)).values
+    above150 = (C > sma150).values
+    below = (C < sma150).astype(float).where(sma150.notna())
+    vr = (V / avg50).values
+    i0 = max(1, S["i0"] - 1)
+    st = {k2: s.reindex(dates).ffill() for k2, s in S["states"].items()}
+    if market == "us":
+        keys = list(st)
+        sv = np.stack([st[k2].fillna("알 수 없음").values for k2 in keys], axis=1)
+        mv = np.vectorize(lambda x: MULT.get(x, 0.5))(sv)
+        worst = sv[np.arange(len(sv)), mv.argmin(axis=1)]
+        mstate_day = {"us": worst}
+    else:
+        mstate_day = {k2: v.values for k2, v in st.items()}
+    up200i = {k2: (v["Close"] > v["Close"].rolling(200).mean()).reindex(dates).ffill().fillna(False).values for k2, v in D["idx"].items()}
+    capw = S["cap_w"]
+    mk = S.get("mkt_of")
+    cache_w: dict = {}
+    names = names or list(STAGE)
+    for nm in names:
+        P_ = STAGE[nm]
+        W = P_["W"]
+        if W not in cache_w:
+            hiW = H.rolling(W, min_periods=W).max().shift(1)
+            loW = L.rolling(W, min_periods=W).min().shift(1)
+            cache_w[W] = (hiW.values, loW.values, (hiW / loW - 1).values,
+                          (sma150.shift(1) / sma150.shift(1 + W) - 1).abs().values,
+                          below.rolling(W, min_periods=W).mean().shift(1).values,
+                          H.rolling(252, min_periods=200).max().shift(W + 1).values)
+        hiW, loW, rngW, flW, blW, prehi = cache_w[W]
+        with np.errstate(invalid="ignore"):
+            sig = (A["C"] > hiW) & (rngW <= P_["R"]) & (vr >= P_["VK"]) & above150 & liquid & (blW >= P_["BL"])
+            if P_.get("FL") is not None:
+                sig &= flW <= P_["FL"]
+            if P_.get("UP"):
+                sig &= up150
+            if P_.get("RSM"):
+                sig &= mans > 0
+            if P_.get("PD"):
+                sig &= prehi >= hiW * P_["PD"]
+        sig[:i0] = False
+        tt, jj = np.nonzero(sig)
+        d: dict = {}
+        low10 = L.rolling(10, min_periods=5).min().values
+        for t, j in zip(tt, jj):
+            piv = float(hiW[t, j])
+            close = float(A["C"][t, j])
+            entry = close if close <= piv * (1 + BUY_ZONE) else piv
+            stop_nat = float(low10[t, j]) * (1 - STOP_BUF)
+            stop = min(max(stop_nat, entry * (1 - P_["MS"])), entry * (1 - MIN_STOP))
+            q = int(rsp[t, j] >= 80) + int(vr[t, j] >= 2.0) + int(rngW[t, j] <= 0.30) + int(stop_nat >= entry * (1 - P_["MS"]))
+            g = "A" if q >= 3 else ("B" if q == 2 else "C")
+            if market == "us":
+                ms_ = mstate_day["us"][t]
+                m2 = float(up200i["SP500"][t])
+                cw = capw["us"]
+                mkn = "us"
+            else:
+                mkn = "KOSPI" if (mk is not None and mk[j] == "KOSPI") else "KOSDAQ"
+                ms_ = mstate_day[mkn][t]
+                m2 = float(up200i[mkn][t])
+                cw = capw.get(mkn, 12.5)
+            ms_ = ms_ if ms_ == ms_ else ""
+            d.setdefault(int(t), []).append({"j": int(j), "piv": piv, "stop": float(stop), "ent": float(entry), "g": g,
+                                             "mm": float(MULT.get(ms_, 0.5)), "cap": CAP.get(ms_, 0.5), "capw": cw, "m2": m2,
+                                             "rs": float(rsp[t, j]), "mk": mkn, "vol": float(vr[t, j]), "s12": True, "s6": True,
+                                             "age": 0, "ext": 0.0, "l52": 0.0, "rl": False, "lastc": 0.0, "depth": 0.0, "rng": 0.5,
+                                             "ud": 1.0, "liq": 0.0, "tc": 0.0, "rsd": 0.0, "prox": 0.0})
+        for t in d:
+            d[t].sort(key=lambda c: -c["rs"])
+        S["cbd"][nm] = d
+        e1 = S["cbd"]["E1"]
+        mg: dict = {}
+        for t in set(e1) | set(d):
+            seen, out = set(), []
+            for c in list(e1.get(t, ())) + list(d.get(t, ())):
+                if c["j"] not in seen:
+                    seen.add(c["j"])
+                    out.append(c)
+            mg[t] = out
+        S["cbd"]["E1" + nm] = mg
+        say(f"  Stage 1→2 {nm} {P_}: 신호 {len(tt):,}건 / {len(d):,}일 · 등급 A {sum(c['g'] == 'A' for v in d.values() for c in v)}")
+
+
 def prepare_idle(S: dict, D: dict, market: str) -> None:
     dates = S["dates"]
     S["ia_ret"], S["ia_up"], S["ia_up_n"] = {}, {}, {}
@@ -1761,6 +1891,9 @@ def main() -> int:
     prepare_idle(S, D, a.market)
     if a.keys and "|SC" in a.keys:
         prepare_sectors(S, cache, a.market)
+    if a.keys and ("B:W" in a.keys or "B:E1W" in a.keys):
+        wn = sorted({k.split("|")[0][2:].replace("E1W", "W") for k in a.keys.split(",") if k.strip().startswith(("B:W", "B:E1W"))})
+        build_stage(S, D, a.market, wn)
     _G["S"] = S
     grid = []
     Es, Gs, Ms, Xs, Ps, Ss = (["E1", "E2", "E3", "E4"], ["A", "AB", "ABC"], [True, False], ["XA", "X50", "X21", "XT20", "XTR", "XH2R", "XTM"],
