@@ -1616,6 +1616,10 @@ STAGE = {
     "W10": dict(W=90, R=0.40, FL=0.10, BL=0.20, VK=1.5, UP=True, RSM=True, MS=0.08, PD=1.3),
     "W11": dict(W=250, R=0.80, FL=0.20, BL=0.30, VK=1.5, UP=True, RSM=True, MS=0.10),
     "W12": dict(W=120, R=0.50, FL=0.10, BL=0.20, VK=1.2, UP=True, RSM=True, MS=0.08),
+    "W13": dict(W=120, R=0.50, FL=0.10, BL=0.20, VK=3.0, UP=False, RSM=False, MS=0.08),
+    "W14": dict(W=120, R=0.30, FL=0.10, BL=0.20, VK=1.5, UP=False, RSM=False, MS=0.08),
+    "W15": dict(W=60, R=0.35, FL=None, BL=0.20, VK=1.5, UP=False, RSM=False, MS=0.08),
+    "W16": dict(W=120, R=9.99, FL=None, BL=0.0, VK=1.5, UP=False, RSM=False, MS=0.08),   # 대조군: 6개월 신고가 돌파(150일선 위)
 }
 
 
