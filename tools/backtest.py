@@ -1512,7 +1512,8 @@ def parse_key(k: str) -> dict:
 
 SIMS: dict = {}
 SEL_TOK = {
-    "S12": lambda c: c["s12"], "S6": lambda c: c["s6"],
+    "S12": lambda c: c["s12"], "S6": lambda c: c["s6"], "NS12": lambda c: not c["s12"], "NS6": lambda c: not c["s6"],
+    "A60": lambda c: c["age"] >= 60, "A120": lambda c: c["age"] >= 120,
     "F40": lambda c: c["age"] <= 40, "F120": lambda c: c["age"] <= 120,
     "X25": lambda c: c["ext"] <= 0.25, "X50": lambda c: c["ext"] <= 0.50,
     "L100": lambda c: c["l52"] <= 1.0,
