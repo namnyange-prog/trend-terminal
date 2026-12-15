@@ -328,6 +328,33 @@ pre.logview{grid-column:1/-1;margin:0;max-height:260px;overflow:auto;background:
 .sbr .v{text-align:right;color:var(--muted);white-space:nowrap}
 .sbr .v b{color:var(--white);font-weight:600}
 .sbr .x{display:inline-block;min-width:44px;text-align:right}
+.thm{display:grid;gap:2px;margin-top:2px}
+.thr{display:grid;grid-template-columns:150px 1fr 74px;align-items:center;gap:10px;font-size:12.5px;padding:4px 6px;border-radius:8px;cursor:pointer}
+.thr:hover,.thr.on{background:var(--hover)}
+.thr .k{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text)}
+.thr .k small{color:var(--dim);font-size:11px;margin-left:5px}
+.thr .bar{position:relative;height:10px;border-radius:99px;background:rgba(214,236,232,.05)}
+.thr .bar::after{content:"";position:absolute;left:50%;top:-3px;bottom:-3px;width:1px;background:var(--line3)}
+.thr .bar i{position:absolute;top:0;bottom:0;min-width:2px}
+.thr .bar i.p{left:50%;background:var(--up);border-radius:0 4px 4px 0}
+.thr .bar i.n{right:50%;background:var(--down);border-radius:4px 0 0 4px}
+.thr .v{text-align:right;font-weight:700;white-space:nowrap}
+.thx{margin:2px 0 8px 10px;padding:8px 10px;border-left:2px solid var(--line3);font-size:12px}
+.thx .meta{color:var(--muted);line-height:1.6;margin-bottom:6px}
+.thx .meta b{color:var(--white);font-weight:600}
+.thx .meta button{margin-left:6px;padding:1px 9px;border-radius:12px;border:1px solid var(--mint);color:var(--mint);font-size:11.5px}
+.ths{display:grid;grid-template-columns:minmax(0,1fr) auto 64px;gap:8px;align-items:center;padding:3px 4px;border-radius:6px;cursor:pointer}
+.ths:hover{background:var(--hover)}
+.ths .nm{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ths .nm small{color:var(--dim);margin-left:5px}
+.ths .bd{display:flex;gap:4px}
+.ths .bd span{font-size:10.5px;padding:0 5px;border-radius:5px;background:var(--mintS);color:var(--mint)}
+.ths .bd span.c{background:var(--upS);color:var(--up)}
+.ths .v{text-align:right;font-weight:600}
+.thx .more,.thm-mid{display:block;width:100%;text-align:center;color:var(--mint);font-size:12px;padding:5px;border-radius:6px}
+.thm-mid{border:1px dashed var(--line2);margin:4px 0}
+.thx .more:hover,.thm-mid:hover{background:var(--hover)}
+.thm-foot{margin-top:8px;color:var(--dim);font-size:11.5px;line-height:1.5}
 .hm-tip{position:fixed;z-index:150;pointer-events:none;background:var(--elev);border:1px solid var(--line2);border-radius:8px;padding:9px 11px;font-size:12px;line-height:1.6;max-width:280px;box-shadow:0 10px 30px rgba(0,0,0,.5)}
 .hm-tip b{color:var(--white)}
 .hm-empty{padding:40px 10px;text-align:center;color:var(--dim)}
@@ -564,6 +591,10 @@ select option{background:#0f2127}
   .hm-card{padding:12px}
   .hm-map{height:300px}
   .sbr{grid-template-columns:96px 1fr 118px;gap:8px;font-size:12px}
+  .thr{grid-template-columns:104px 1fr 62px;gap:8px;font-size:12px;padding:4px 2px}
+  .thr .k small{display:none}
+  .thx{margin-left:4px;padding:6px 6px}
+  #thmPer button{padding:3px 6px}
   .hm-leg .g{width:90px}
   .tm{padding:5px 6px}
   .tm b{font-size:12px}
@@ -785,9 +816,15 @@ select option{background:#0f2127}
       </div>
       <div class="hm-col hm-colR">
         <div class="hm-tiles" id="hmTiles"></div>
+        <div class="hm-card" id="thmCard">
+          <div class="hm-ct"><h3>테마 트래커<em id="thmSub"></em></h3>
+            <div class="seg small" id="thmPer"></div></div>
+          <p class="hm-note" id="thmNote">테마별 구성 종목 수익률입니다. 누르면 그 테마 종목을 펼쳐 봅니다.</p>
+          <div class="thm" id="thmList"><div class="hm-empty">불러오는 중…</div></div>
+        </div>
         <div class="hm-card" id="secCard">
           <div class="hm-ct"><h3><span id="hmTitle">섹터 점유율</span><em id="hmSub"></em></h3>
-            <div class="seg small" id="hmLevel"><button data-l="sec" class="on">섹터</button><button data-l="ind">세부 업종</button></div>
+            <div class="seg small" id="hmLevel"><button data-l="sec" class="on">섹터</button><button data-l="ind">세부 업종</button><button data-l="thm">테마</button></div>
             <div class="seg small" id="hmScope"><button data-s="all" class="on">후보 전체</button><button data-s="near">피벗 근처</button><button data-s="s12">1→2 전환</button></div></div>
           <p class="hm-note" id="hmNote">타일 크기 = 그 섹터의 후보 수. 색이 진할수록 거래 가능한 전 종목 비중보다 후보가 많이 몰린 섹터(우위)입니다. 누르면 그 섹터 종목만 목록에 보여 줍니다.</p>
           <div id="hmMap" class="hm-map"></div>
@@ -1084,6 +1121,7 @@ async function staticApi(path, body) {
     allocate(rows, cap, s);
     return Object.assign({}, r, {rows, source: "GitHub 자동 스캔 " + (SC.state.built || "")});
   }
+  if (ep === "themes") return sget((m === "kr" ? "kr" : "us") + "/themes.json");
   if (ep === "quotes") return staticQuotes(m, (q.syms || "").split(",").filter(Boolean), (q.tv || "").split(","));
   if (ep === "search") { const u2 = String(q.q || "").toUpperCase(); return (await sIndex(m)).filter((x) => String(x.sym).toUpperCase().startsWith(u2) || String(x.name || "").toUpperCase().includes(u2)).slice(0, 12); }
   if (ep === "chart") {
@@ -1432,7 +1470,7 @@ function filteredRows() {
   if (S.filter === "near") r = r.filter((x) => x["상태"] === "매수 범위" || x["상태"] === "피벗 임박");
   if (S.filter === "ab") r = r.filter((x) => x["등급"] === "A" || x["등급"] === "B");
   if (S.filter === "s12") r = r.filter((x) => x["스테이지"] === "1→2 전환" && (x["상태"] === "매수 범위" || x["상태"] === "피벗 임박"));
-  if (S.sector) r = r.filter((x) => grpKey(x, S.secLv) === S.sector);
+  if (S.sector) r = r.filter((x) => inGroup(x, S.secLv, S.sector));
   const by = {score: (a, b) => (b["종합점수"] || 0) - (a["종합점수"] || 0), rs: (a, b) => (b["RS등급"] || 0) - (a["RS등급"] || 0),
     dist: (a, b) => Math.abs(a["피벗대비%"] ?? 99) - Math.abs(b["피벗대비%"] ?? 99), grade: (a, b) => (gradeRank[a["등급"]] ?? 9) - (gradeRank[b["등급"]] ?? 9) || (b["종합점수"] || 0) - (a["종합점수"] || 0)};
   return r.sort(by[S.sort] || by.score);
@@ -1559,7 +1597,7 @@ function renderList() {
     const rows = filteredRows();
     $("#listInfo").textContent = `${rows.length}개 / 전체 ${S.rows.length}개`;
     $("#secBar").classList.toggle("hidden", !S.sector);
-    if (S.sector) $("#secBar").innerHTML = `${S.secLv === "ind" ? "업종" : "섹터"} <b style="color:var(--white)">${esc(S.sector)}</b>만 보는 중 <button id="secClear">✕ 해제</button>`;
+    if (S.sector) $("#secBar").innerHTML = `${LV_NAME[S.secLv] || "섹터"} <b style="color:var(--white)">${esc(S.sector)}</b>만 보는 중 <button id="secClear">✕ 해제</button>`;
     setTimeout(() => { paintQuotes(); quoteTick(false); }, 0);
     if (!S.rows.length) html = `<div class="emptylist">아직 스캔 결과가 없습니다.<br>위의 <b class="mint">스캔 실행</b>을 누르면 트렌드 템플릿을 통과한 종목이 여기에 나옵니다.</div>`;
     else if (!rows.length && S.filter === "buy") {
@@ -1575,7 +1613,7 @@ function renderList() {
     for (const x of rows) {
       const sym = String(x["종목"]);
       html += `<div class="row${S.sel === sym ? " sel" : ""}" data-sym="${esc(sym)}">
-        <div class="r1"><span class="grade ${gradeClass(x["등급"])}">${esc(x["등급"])}</span><span class="sym">${esc(isUS() ? sym : x["종목명"])}</span><span class="nm">${esc(isUS() ? shortName(x["종목명"]) : sym)}</span>${x["업종"] ? `<span class="secx" data-sec="${esc(x["업종"])}" data-lv="ind" title="섹터 ${esc(x["섹터"] || "미분류")} · 업종 ${esc(x["업종"])} — 누르면 이 업종만">${esc(x["업종"])}</span>` : x["섹터"] && x["섹터"] !== "미분류" ? `<span class="secx" data-sec="${esc(x["섹터"])}" data-lv="sec" title="${esc(x["섹터"])}${x["산업"] ? " · " + esc(x["산업"]) : ""} — 누르면 이 섹터만">${esc(x["섹터"])}</span>` : ""}<span class="lp num"></span></div>
+        <div class="r1"><span class="grade ${gradeClass(x["등급"])}">${esc(x["등급"])}</span><span class="sym">${esc(isUS() ? sym : x["종목명"])}</span><span class="nm">${esc(isUS() ? shortName(x["종목명"]) : sym)}</span>${x["테마"] ? `<span class="secx" data-sec="${esc(x["테마"])}" data-lv="thm" title="테마 ${esc(x["테마들"] || x["테마"])} · 섹터 ${esc(x["섹터"] || "미분류")}${x["업종"] ? " · 업종 " + esc(x["업종"]) : ""} — 누르면 이 테마만">${esc(x["테마"])}</span>` : x["업종"] ? `<span class="secx" data-sec="${esc(x["업종"])}" data-lv="ind" title="섹터 ${esc(x["섹터"] || "미분류")} · 업종 ${esc(x["업종"])} — 누르면 이 업종만">${esc(x["업종"])}</span>` : x["섹터"] && x["섹터"] !== "미분류" ? `<span class="secx" data-sec="${esc(x["섹터"])}" data-lv="sec" title="${esc(x["섹터"])}${x["산업"] ? " · " + esc(x["산업"]) : ""} — 누르면 이 섹터만">${esc(x["섹터"])}</span>` : ""}<span class="lp num"></span></div>
         <div class="r2"><span class="st ${stClass(x["상태"])}">${esc(stLabel(x["상태"]))}</span><span class="num pv">${W().pivot} ${fmtPct(x["피벗대비%"])}</span><span class="num">RS ${x["RS등급"] ?? "—"}</span>${x["스테이지"] === "1→2 전환" ? `<span class="st st-s12" title="1단계 바닥에서 2단계로 전환 초기(200일선 상승 전환 ${x["200일선상승일"] ?? "—"}일째)">1→2</span>` : ""}${x["실적등급"] && x["실적등급"] !== "-" ? `<span class="eg">실적<b class="lt-${esc(x["실적등급"])}">${esc(x["실적등급"])}</b></span>` : ""}${holdReason(x) ? `<span class="st st-wait" title="피벗 근처지만 지금은 수량 0">보류·${esc(holdReason(x))}</span>` : ""}<span class="sc num">${x["종합점수"] != null ? Number(x["종합점수"]).toFixed(0) : "—"}</span></div></div>`;
     }
   } else if (S.tab === "pos") {
@@ -1720,7 +1758,7 @@ function renderPanel(d) {
       <div class="t1">${isBear() ? "약세 등급" : "최종 등급"} ${p ? `<span class="st ${stClass(p["상태"])}">${esc(stLabel(p["상태"]))}</span>` : ""}</div>
       <div class="t2">종합점수 <b class="num" style="color:var(--white)">${p ? Number(p["종합점수"]).toFixed(0) : "—"}</b> · 템플릿 ${d.tt_count}/8 · RS ${d.rs.rating != null ? d.rs.rating : "근사"}</div>
       <div class="t2"><span class="dot" style="background:${stateColor(st.state)}"></span> 시장 ${esc(st.label || "—")}</div>
-      ${p && (p["섹터"] || p["업종"]) ? `<div class="t2">섹터 <b style="color:var(--white)">${esc(p["섹터"] || "미분류")}</b>${p["업종"] ? ` · 업종 <b style="color:var(--white)">${esc(p["업종"])}</b>` : p["산업"] ? ` · ${esc(p["산업"])}` : ""}</div>` : ""}</div></div>
+      ${p && (p["섹터"] || p["업종"]) ? `<div class="t2">섹터 <b style="color:var(--white)">${esc(p["섹터"] || "미분류")}</b>${p["업종"] ? ` · 업종 <b style="color:var(--white)">${esc(p["업종"])}</b>` : p["산업"] ? ` · ${esc(p["산업"])}` : ""}${p["테마들"] ? ` · 테마 <b style="color:var(--white)">${esc(p["테마들"])}</b>` : ""}</div>` : ""}</div></div>
     <div class="qrow">${qn.map((n, i) => `<span class="q ${q[i] ? "ok" : "ng"}">${q[i] ? "✓" : "✗"} ${n}</span>`).join("")}</div>
     ${p ? `<div class="gparts">${gpChip("차트", p["차트등급"])}${gpChip(isBear() ? "실적 악화" : "실적", p["실적등급"])}</div>
     <div class="gwhy">최종 ${esc(grade)} = 차트 ${esc(p["차트등급"] || grade)}${p["등급근거"] ? " · " + esc(p["등급근거"]) : ""}</div>` : ""}</div>`;
@@ -2125,8 +2163,9 @@ const BOARD = [
   {k: "btc", n: "비트코인", tv: "BITSTAMP:BTCUSD", fmt: (v) => "$" + hmNum(v, 0)},
 ];
 const HM = {q: {}, at: 0, timer: null, clock: null, states: {}, dates: {}, other: {}, scope: store.get("hm_scope", "all"), level: store.get("hm_level", "sec"), busy: false, err: ""};
-function grpKey(x, lv) { return lv === "ind" ? (x["업종"] || x["섹터"] || "미분류") : (x["섹터"] || "미분류"); }
-const LV_NAME = {sec: "섹터", ind: "업종"};
+function grpKey(x, lv) { return lv === "thm" ? (x["테마"] || "미분류") : lv === "ind" ? (x["업종"] || x["섹터"] || "미분류") : (x["섹터"] || "미분류"); }
+function inGroup(x, lv, k) { return lv === "thm" ? String(x["테마들"] || x["테마"] || "").split(" · ").includes(k) : grpKey(x, lv) === k; }
+const LV_NAME = {sec: "섹터", ind: "업종", thm: "테마"};
 function homeVisible() { return isMobile() ? document.body.dataset.mv === "home" : document.body.classList.contains("home"); }
 function setHome(on) {
   if (isMobile()) { setView(on ? "home" : "list"); return; }
@@ -2211,8 +2250,8 @@ function hmRows() {
 }
 function sectorItems() {
   const rows = hmRows(), N = rows.length, sec = S.sectors || {}, by = {};
-  const lv = HM.level === "ind" && rows.some((x) => x["업종"]) ? "ind" : "sec";
-  const base = (lv === "ind" ? sec.base_ind : sec.base) || null, bn = (lv === "ind" ? sec.base_ind_n : sec.base_n) || 0;
+  const lv = HM.level === "thm" && rows.some((x) => x["테마"]) ? "thm" : HM.level === "ind" && rows.some((x) => x["업종"]) ? "ind" : "sec";
+  const base = (lv === "thm" ? sec.base_thm : lv === "ind" ? sec.base_ind : sec.base) || null, bn = (lv === "thm" ? sec.base_thm_n : lv === "ind" ? sec.base_ind_n : sec.base_n) || 0;
   rows.forEach((x) => { const k = grpKey(x, lv); (by[k] = by[k] || []).push(x); });
   const items = Object.entries(by).map(([k, xs]) => {
     const share = xs.length / N, bs = base && bn ? (base[k] || 0) / bn : null;
@@ -2229,10 +2268,10 @@ function renderSectors() {
   const {rows, N, items: all, hasBase, lv} = sectorItems(), el = $("#hmMap"), nm = LV_NAME[lv];
   $$("#hmScope button").forEach((b) => b.classList.toggle("on", b.dataset.s === HM.scope));
   $$("#hmLevel button").forEach((b) => b.classList.toggle("on", b.dataset.l === lv));
-  $("#hmTitle").textContent = lv === "ind" ? "세부 업종 점유율" : "섹터 점유율";
+  $("#hmTitle").textContent = lv === "thm" ? "테마 점유율" : lv === "ind" ? "세부 업종 점유율" : "섹터 점유율";
   $("#hmNote").textContent = `타일 크기 = 그 ${nm}의 후보 수. 색이 진할수록 거래 가능한 전 종목 비중보다 후보가 많이 몰린 ${nm}(우위)입니다. 누르면 그 ${nm} 종목만 목록에 보여 줍니다.` +
-    (lv === "ind" ? ` ${isUS() ? "트레이딩뷰 산업 분류" : "한국거래소 업종(주요 제품으로 세분)"} 기준.` : "");
-  const items = lv === "ind" && all.length > 24 ? all.slice(0, 24) : all;      // 세부 업종은 상위 24개만 타일로
+    (lv === "ind" ? ` ${isUS() ? "트레이딩뷰 산업 분류" : "한국거래소 업종(주요 제품으로 세분)"} 기준.` : lv === "thm" ? " 테마 트래커와 같은 분류이며, 여러 테마에 걸친 종목은 대표 테마 하나로 셉니다." : "");
+  const items = lv !== "sec" && all.length > 24 ? all.slice(0, 24) : all;      // 세부 업종·테마는 상위 24개만 타일로
   $("#hmSub").textContent = `${MK_NAME[S.market] || ""} 스캔 후보 ${N}개${S.scanDate ? " · 기준일 " + S.scanDate : ""}`;
   if (!N) { el.innerHTML = `<div class="hm-empty">${S.rows.length ? "이 조건에 맞는 후보가 없습니다" : "스캔 결과가 없습니다"}</div>`; $("#hmBars").innerHTML = ""; $("#hmLeg").innerHTML = ""; return; }
   if (!rows.some((x) => grpKey(x, lv) !== "미분류")) { el.innerHTML = `<div class="hm-empty">${rows.some((x) => x["섹터"]) ? "이번 스캔 때 섹터 분류를 받지 못했습니다(트레이딩뷰 연결 확인).<br>다음 스캔 때 다시 받습니다." : "이 스캔 결과에는 섹터 정보가 없습니다.<br>다음 스캔부터 표시됩니다."}</div>`; $("#hmBars").innerHTML = ""; $("#hmLeg").innerHTML = ""; return; }
@@ -2500,7 +2539,77 @@ function fire(title, body, sym) {     // 시스템 알림(허용된 경우) + �
   }
   return title;
 }
-function renderHome() { renderBoard(); renderSectors(); otherStates(); clockTick(true); renderTodos(); calRender(); alertsUI(); }
+// ── 테마 트래커: 테마별 기간 수익률(구성 종목 가중 평균), 누르면 구성 종목 ──
+const TH = {data: {}, at: {}, per: store.get("thm_per", "1m"), open: null, all: false, more: false, busy: {}};
+const thMk = () => S.market === "kr" ? "kr" : "us";
+async function loadThemes(force) {
+  const m = thMk();
+  if (!force && TH.data[m] && Date.now() - (TH.at[m] || 0) < 10 * 60e3) { renderThemes(); return; }
+  if (TH.busy[m]) return;
+  TH.busy[m] = true;
+  try { TH.data[m] = await api(`/api/themes?market=${m}`); TH.at[m] = Date.now(); }
+  catch (e) { TH.data[m] = {themes: [], stocks: {}, periods: [], error: /자료가 없습니다/.test(e.message) ? "다음 자동 스캔부터 표시됩니다" : e.message}; TH.at[m] = Date.now() - 9 * 60e3; }
+  finally { TH.busy[m] = false; }
+  renderThemes();
+}
+function thPct(v, d = 2) { return v == null || !isFinite(v) ? "—" : (v > 0 ? "+" : "") + v.toFixed(d) + "%"; }
+function renderThemes() {
+  const m = thMk(), D = TH.data[m], el = $("#thmList"); if (!el) return;
+  const per = (D && D.periods && D.periods.length ? D.periods : [["1d", "오늘"], ["1w", "1주"], ["1m", "1달"], ["3m", "3달"], ["6m", "6달"], ["ytd", "연초 이후"]]);
+  if (!per.some((p) => p[0] === TH.per)) TH.per = "1m";
+  const pi = per.findIndex((p) => p[0] === TH.per);
+  $("#thmPer").innerHTML = per.map(([k, lab]) => `<button data-p="${k}" class="${k === TH.per ? "on" : ""}">${k === "ytd" ? "연초" : esc(lab)}</button>`).join("");
+  $("#thmSub").textContent = D && D.date ? `${m === "kr" ? "한국" : "미국"} · ${D.date} 종가 기준` : "";
+  if (!D) { el.innerHTML = `<div class="hm-empty">불러오는 중…</div>`; return; }
+  if (!D.themes || !D.themes.length) { el.innerHTML = `<div class="hm-empty">${esc(D.error || "테마 자료가 없습니다")}</div>`; $("#thmNote").textContent = ""; return; }
+  const ths = D.themes.slice().sort((a, b) => (b.r[pi] ?? -1e9) - (a.r[pi] ?? -1e9));
+  const mx = Math.max(1e-9, ...ths.map((t) => Math.abs(t.r[pi] ?? 0)));
+  const plab = per[pi][1];
+  $("#thmNote").textContent = `${plab} 수익률 순 · 테마 ${ths.length}개. 누르면 구성 종목을 펼쳐 봅니다.`;
+  const row = (t) => {
+    const v = t.r[pi], w = v == null ? 0 : Math.abs(v) / mx * 50;
+    const open = TH.open === t.k;
+    return `<div class="thr${open ? " on" : ""}" data-k="${esc(t.k)}" title="${esc(t.k)} · 구성 ${t.n}개 · ${plab} ${thPct(v)}"><span class="k">${esc(t.k)}<small>${t.n}</small></span><div class="bar">${v == null ? "" : `<i class="${v >= 0 ? "p" : "n"}" style="width:${w.toFixed(2)}%"></i>`}</div><span class="v num ${v == null ? "muted" : v >= 0 ? "up" : "down"}">${thPct(v)}</span></div>${open ? themeDetail(t, D, pi, plab) : ""}`;
+  };
+  let html;
+  const LIM = 12;
+  if (!TH.all && ths.length > LIM * 2 + 2) {
+    const midOpen = ths.slice(LIM, ths.length - LIM).some((t) => t.k === TH.open);
+    html = midOpen ? ths.map(row).join("")
+      : ths.slice(0, LIM).map(row).join("") + `<button class="thm-mid" type="button" data-all="1">가운데 ${ths.length - LIM * 2}개 테마 펼치기</button>` + ths.slice(-LIM).map(row).join("");
+  } else html = ths.map(row).join("") + (ths.length > LIM * 2 + 2 ? `<button class="thm-mid" type="button" data-all="0">가운데 접기</button>` : "");
+  el.innerHTML = html + `<div class="thm-foot">${esc(D.weight || "")}. 대상: ${esc(D.liquid || "")}. 한 종목이 여러 테마에 들어갈 수 있습니다. ${m === "kr" ? "분류: 한국거래소 업종·주요 제품 + 직접 고른 종목." : "분류: 트레이딩뷰 산업 + 직접 고른 종목."}</div>`;
+}
+function themeDetail(t, D, pi, plab) {
+  const cand = new Set((S.market === "ub" ? [] : S.rows).map((x) => String(x["종목"])));
+  const us = thMk() !== "kr";
+  const mem = t.m.map((sym) => ({sym, s: D.stocks[sym] || []})).filter((x) => x.s.length)
+    .sort((a, b) => (b.s[1 + pi] ?? -1e9) - (a.s[1 + pi] ?? -1e9));
+  const LIM = 15, list = TH.more ? mem : mem.slice(0, LIM);
+  const np = D.periods.length;
+  const it = (x) => { const v = x.s[1 + pi], tt = x.s[1 + np] === 1, tv = x.s[2 + np] || "";
+    return `<div class="ths" data-sym="${esc(x.sym)}" data-tv="${esc(tv)}"><span class="nm">${us ? `<b>${esc(x.sym)}</b><small>${esc(shortName(x.s[0] || ""))}</small>` : `<b>${esc(x.s[0] || x.sym)}</b><small>${esc(x.sym)}</small>`}</span><span class="bd">${cand.has(x.sym) ? `<span class="c" title="오늘 스캔 후보">후보</span>` : ""}${tt ? `<span title="트렌드 템플릿 통과">TT</span>` : ""}</span><span class="v num ${v == null ? "muted" : v >= 0 ? "up" : "down"}">${thPct(v, 1)}</span></div>`; };
+  const nc = t.m.filter((s) => cand.has(s)).length;
+  return `<div class="thx"><div class="meta">구성 <b>${t.n}개</b> · 50일선 위 <b>${t.up50 ?? "—"}%</b>${t.tt != null ? ` · 트렌드 템플릿 통과 <b>${t.tt}개</b>` : ""} · 스캔 후보 <b>${nc}개</b>${nc ? `<button type="button" data-go="${esc(t.k)}">후보만 목록에서 보기</button>` : ""}<br>${esc(plab)} 수익률 순 · 누르면 차트(후보·관심 종목이 아니면 트레이딩뷰)</div>${list.map(it).join("")}${mem.length > LIM ? `<button class="more" type="button" data-more="1">${TH.more ? "접기" : `전체 ${mem.length}개 보기`}</button>` : ""}</div>`;
+}
+async function themeOpen(sym, tv) {
+  const m = thMk();
+  let ok = !ST;
+  if (ST) { try { ok = (await sIndex(m)).some((x) => String(x.sym) === String(sym)); } catch (e) { ok = false; } }
+  if (ok) { openFrom(sym, S.market === "ub" ? "us" : null); return; }
+  if (tv) window.open("https://www.tradingview.com/chart/?symbol=" + encodeURIComponent(tv), "_blank", "noopener");
+  else toast("이 종목은 오늘 차트 자료가 없습니다");
+}
+function themeGo(k) {
+  S.sector = k; S.secLv = "thm"; S.filter = "all"; store.set("filter", "all");
+  $$("#filters button").forEach((b) => b.classList.toggle("on", b.dataset.f === "all"));
+  if (S.tab !== "scan") { S.tab = "scan"; $$("#tabs button").forEach((x) => x.classList.toggle("on", x.dataset.t === "scan")); }
+  renderList(); $("#list").scrollTop = 0;
+  if (isMobile()) setView("list"); else setHome(false);
+  toast(`${k} 테마 종목만 목록에 표시합니다`, 1500);
+}
+
+function renderHome() { renderBoard(); loadThemes(false); renderSectors(); otherStates(); clockTick(true); renderTodos(); calRender(); alertsUI(); }
 function startHome() {
   clearInterval(HM.timer); clearInterval(HM.clock);
   HM.timer = setInterval(() => boardTick(false), ST ? 30000 : 15000);
@@ -2591,6 +2700,14 @@ function bind() {
   $("#calGrid").addEventListener("click", (e) => { const d = e.target.closest(".dy"); if (!d) return; CAL.sel = CAL.sel === d.dataset.d ? null : d.dataset.d; calRender(); });
   $("#calList").addEventListener("click", (e) => { const c = e.target.closest(".cl"); if (c) openFrom(c.dataset.sym); });
   if (navigator.serviceWorker) navigator.serviceWorker.addEventListener("message", (e) => { const d = e.data || {}; if (d.open) openFrom(String(d.open), d.m); });
+  $("#thmPer").addEventListener("click", (e) => { const b = e.target.closest("button[data-p]"); if (!b) return; TH.per = b.dataset.p; store.set("thm_per", TH.per); renderThemes(); });
+  $("#thmList").addEventListener("click", (e) => {
+    const go = e.target.closest("[data-go]"); if (go) { themeGo(go.dataset.go); return; }
+    const mo = e.target.closest("[data-more]"); if (mo) { TH.more = !TH.more; renderThemes(); return; }
+    const al = e.target.closest("[data-all]"); if (al) { TH.all = al.dataset.all === "1"; renderThemes(); return; }
+    const s = e.target.closest(".ths"); if (s) { themeOpen(s.dataset.sym, s.dataset.tv); return; }
+    const r = e.target.closest(".thr"); if (r) { TH.open = TH.open === r.dataset.k ? null : r.dataset.k; TH.more = false; renderThemes(); }
+  });
   $$("#hmScope button").forEach((b) => b.onclick = () => { HM.scope = b.dataset.s; store.set("hm_scope", HM.scope); renderSectors(); });
   $$("#hmLevel button").forEach((b) => b.onclick = () => { HM.level = b.dataset.l; store.set("hm_level", HM.level); renderSectors(); });
   $("#hmMap").addEventListener("click", (e) => { const t = e.target.closest(".tm"); if (t) { $("#hmTip")?.remove(); secGo(t.dataset.k); } });

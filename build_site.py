@@ -152,7 +152,14 @@ def build(markets: list) -> int:
                 summary[m] = {"date": old.get("date"), "count": len(old.get("rows") or []), "charts": None, "chart_mb": None,
                               "coverage": old.get("coverage"), "error": S.get("error"), "stale": old["stale"], "chart_fail": []}
                 break
+            res.pop("themes", None)
             jdump(SITE / "data" / m / "results.json", res)
+            thm_data = (S.get("result") or {}).get("themes")
+            if thm_data:
+                jdump(SITE / "data" / m / "themes.json", thm_data)
+                ts.console(f"  테마: {len(thm_data['themes'])}개(구성 종목 {len(thm_data['stocks'])}개)")
+            else:
+                ts.console("  테마: 계산 못 함(섹터·업종 자료 확인)")
             if S.get("error"):
                 ts.console(f"  ! {name} 스캔 실패: {S['error']}")
             # 차트: 스캔 후보 전부 + 관심 종목

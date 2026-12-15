@@ -77,6 +77,7 @@ _ascii_ca_bundle()
 
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
+import themes as thm  # noqa: E402
 
 warnings.filterwarnings("ignore", category=RuntimeWarning)       # 빈 구간 평균 등 numpy 계산 경고(정상)
 warnings.filterwarnings("ignore", message=".*Pyarrow will become a required.*")
@@ -2735,7 +2736,7 @@ _KSIC_SPLIT = [   # 분류가 넓은 업종은 주요 제품으로 한 번 더 �
     ("기타 화학제품 제조업", r"양극|음극|전해|분리막|2차\s*전지|이차\s*전지|배터리", "2차전지 소재"),
     ("기타 화학제품 제조업", r"화장품", "화장품"), ("기타 화학제품 제조업", r"반도체", "반도체 소재"),
     ("자연과학 및 공학 연구개발업", r"바이오|신약|항체|치료제|의약|백신|세포|유전자", "바이오 신약"),
-    ("통신 및 방송 장비 제조업", r"반도체", "반도체"),
+    ("통신 및 방송 장비 제조업", r"반도체", "반도체"), ("소프트웨어 개발 및 공급업", r"게임", "게임"),
     ("기타 금융업", r"지주", "지주회사"), ("회사 본부 및 경영 컨설팅 서비스업", r"지주", "지주회사"),
 ]
 
@@ -2836,16 +2837,16 @@ def ksic_label(ind, products="") -> str:
     return ind
 
 
-def load_kr_industry(cache_dir) -> dict:
-    """한국 전 종목 세부 업종 {종목코드: 짧은 업종명}. FinanceData 공개 캐시(한국거래소 상장법인 업종·주요제품)를
+def load_kr_desc(cache_dir) -> dict:
+    """한국 전 종목 {종목코드: [짧은 업종명, 주요 제품]}. FinanceData 공개 캐시(한국거래소 상장법인 업종·주요제품)를
     하루 한 번 받고, 실패하면 30일 안의 지난 파일을 씁니다. 없으면 빈 dict."""
     today = dt.date.today()
-    hit = _KIND.get("kr")
+    hit = _KIND.get("kr_desc")
     if hit and hit[0] == today:
         return hit[1]
     d = Path(cache_dir) / "sectors"
     d.mkdir(parents=True, exist_ok=True)
-    fn = d / f"kr_ind_{today:%Y%m%d}.json"
+    fn = d / f"kr_desc_{today:%Y%m%d}.json"
     out = None
     if fn.exists():
         try:
@@ -2869,24 +2870,30 @@ def load_kr_industry(cache_dir) -> dict:
             pc = raw["Products"] if "Products" in raw.columns else pd.Series([""] * len(raw), index=raw.index)
             out = {}
             for code, ind, prod in zip(raw["Code"].astype(str).str.zfill(6), raw[ic], pc):
+                prod = "" if prod is None or (isinstance(prod, float) and np.isnan(prod)) else str(prod).strip()
                 lab = ksic_label(ind, prod)
-                if lab:
-                    out[code] = lab
+                if lab or prod:
+                    out[code] = [lab, prod[:200]]
             if len(out) >= 500:
                 _write_text_safe(fn, json.dumps(out, ensure_ascii=False))
-                for old in sorted(d.glob("kr_ind_*.json"))[:-3]:
+                for old in sorted(d.glob("kr_desc_*.json"))[:-3]:
                     old.unlink(missing_ok=True)
                 break
             out = None
         if out is None:
             detail("한국 세부 업종 받기 실패: %r", err, level=logging.WARNING)
-            olds = [f for f in sorted(d.glob("kr_ind_*.json")) if f.name[7:15] >= f"{today - dt.timedelta(days=30):%Y%m%d}"]
+            olds = [f for f in sorted(d.glob("kr_desc_*.json")) if f.name[8:16] >= f"{today - dt.timedelta(days=30):%Y%m%d}"]
             try:
                 out = json.loads(olds[-1].read_text(encoding="utf-8")) if olds else {}
             except (OSError, ValueError):
                 out = {}
-    _KIND["kr"] = (today, out)
+    _KIND["kr_desc"] = (today, out)
     return out
+
+
+def load_kr_industry(cache_dir) -> dict:
+    """한국 전 종목 세부 업종 {종목코드: 짧은 업종명}(load_kr_desc에서)."""
+    return {c: v[0] for c, v in load_kr_desc(cache_dir).items() if v and v[0]}
 
 
 def industry_of(secmap: dict, indmap: dict, sym, market: str, code=None) -> str:
@@ -2899,6 +2906,16 @@ def industry_of(secmap: dict, indmap: dict, sym, market: str, code=None) -> str:
     if v and len(v) > 1 and v[1]:
         return INDUSTRY_KO.get(v[1], v[1])
     return ""
+
+
+def theme_list(market: str, sym, secmap: dict, kdesc: dict, name: str = "") -> list:
+    """종목의 테마 목록(대표 테마 먼저). 미국은 트레이딩뷰 산업 + 고른 종목, 한국은 업종·주요 제품·고른 종목."""
+    if market == "kr":
+        c = str(sym).split(".")[0].zfill(6)
+        lab, prod = (kdesc.get(c) or ["", ""])[:2]
+        return thm.themes_of("kr", c, label=lab, products=prod, name=name)
+    v = secmap.get(_sector_key(sym)) if secmap else None
+    return thm.themes_of("us", sym, industry_en=(v[1] if v and len(v) > 1 else ""))
 
 
 def sector_of(secmap: dict, sym) -> tuple:
@@ -3016,8 +3033,33 @@ def run_screen(uni: pd.DataFrame, panel: dict, idx: dict, fx: float, cfg,
     table["섹터"] = [x[0] for x in sec]
     table["산업"] = [x[1] for x in sec]
     table["업종"] = [industry_of(secmap, indmap, x, market) for x in table["종목"]]
-    base_out["sectors"] = sector_summary(secmap, [meta.at[y, "sym"] if y in meta.index else y for y in last.index[liquid.fillna(False).astype(bool)]],
-                                         indmap, market)
+    kdesc = {}
+    if market == "kr":
+        try:
+            kdesc = load_kr_desc(Path(getattr(cfg, "cache", "screener_cache")))
+        except Exception as e:  # noqa: BLE001
+            detail("한국 주요 제품 실패: %r", e)
+    disp = {y: str(meta.at[y, "sym"]) if y in meta.index else str(y) for y in C.columns}
+    nm = {y: str(meta.at[y, "name"]) if y in meta.index and "name" in meta.columns else disp[y] for y in C.columns}
+    member = {y: theme_list(market, disp[y], secmap, kdesc, nm[y]) for y in C.columns}
+    by_disp = {disp[y]: member[y] for y in C.columns}
+    ths = [by_disp.get(str(x)) or theme_list(market, str(x), secmap, kdesc, "") for x in table["종목"]]
+    table["테마"] = [x[0] if x else "" for x in ths]
+    table["테마들"] = [" · ".join(x[:4]) for x in ths]
+    base_syms = [meta.at[y, "sym"] if y in meta.index else y for y in last.index[liquid.fillna(False).astype(bool)]]
+    base_out["sectors"] = sector_summary(secmap, base_syms, indmap, market)
+    if base_out["sectors"] is not None or member:
+        base_out["sectors"] = base_out["sectors"] or {}
+        base_out["sectors"].update({"base_thm": thm.summary_counts([(by_disp.get(str(x)) or [""])[0] for x in base_syms]),
+                                    "base_thm_n": len(base_syms)})
+    try:
+        tvmap = {y: str(meta.at[y, "tv"]) for y in C.columns if y in meta.index and "tv" in meta.columns}
+        base_out["themes"] = thm.board(market, C, V, {y: (disp[y], nm[y]) for y in C.columns}, member,
+                                       tt=last["tt"], cand={str(x) for x in table["종목"]}, tv=tvmap)
+        detail("테마: %d개(구성 종목 %d개)", len(base_out["themes"]["themes"]), len(base_out["themes"]["stocks"]))
+    except Exception as e:  # noqa: BLE001
+        detail("테마 계산 실패: %r", e, level=logging.WARNING)
+        base_out["themes"] = None
     allocate_portfolio(table, exposure_cap, cfg)
     return {"table": table, "funds": funds, **base_out}
 

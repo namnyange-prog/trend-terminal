@@ -607,6 +607,8 @@ class App:
             plan["섹터"], plan["산업"] = ts.sector_of(secmap, meta.get("sym", ""))
             try:
                 plan["업종"] = ts.industry_of(secmap, ts.load_kr_industry(CACHE) if market == "kr" else {}, meta.get("sym", ""), market)
+                th = ts.theme_list(market, meta.get("sym", ""), secmap, ts.load_kr_desc(CACHE) if market == "kr" else {}, meta.get("name", ""))
+                plan["테마"], plan["테마들"] = (th[0] if th else ""), " · ".join(th[:4])
             except Exception as e:  # noqa: BLE001
                 ts.detail("세부 업종 조회 실패: %r", e)
         else:
@@ -874,6 +876,11 @@ class App:
                 "sectors": (res.get("sectors") if res else None) or S.get("sectors"),
                 "states": [{"label": v.get("label"), "state": v.get("state"), "dd": v.get("dd"), "ftd": v.get("ftd")}
                            for v in states.values()] if states else []}
+
+    def themes(self, market: str) -> dict:
+        """테마 트래커(마지막 스캔에서 계산). 저장된 결과만 있을 때는 비어 있음."""
+        res = self.scan[market].get("result") or {}
+        return res.get("themes") or {"themes": [], "stocks": {}, "periods": [], "error": "이번 실행에서 스캔한 뒤에 표시됩니다"}
 
     # ── 설정·보유 ──
     def save_settings(self, body: dict) -> dict:
@@ -1224,6 +1231,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(APP.scan_status(mk, int(q.get("since", 0) or 0)))
             if path == "/api/results":
                 return self._json(APP.results(mk))
+            if path == "/api/themes":
+                return self._json(APP.themes(mk))
             if path == "/api/search":
                 return self._json(APP.search(mk, q.get("q", "")))
             if path == "/api/market":
