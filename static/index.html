@@ -299,9 +299,11 @@ pre.logview{grid-column:1/-1;margin:0;max-height:260px;overflow:auto;background:
 .hm-h h2{margin:0;font-size:15px;color:var(--white)}
 .hm-h small{color:var(--dim);font-size:12px}
 .hm-tiles{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;margin-bottom:18px}
-.qt{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;min-width:0}
-.qt .n{font-size:12px;color:var(--muted);display:flex;justify-content:space-between;gap:6px;white-space:nowrap}
-.qt .n em{font-style:normal;font-size:11px;font-weight:700}
+.qt{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;min-width:0;overflow:hidden}
+.qt .n{font-size:12px;color:var(--muted);display:flex;justify-content:space-between;gap:6px;white-space:nowrap;min-width:0}
+.qt .n span{flex-shrink:0}
+.qt .n em{font-style:normal;font-size:11px;font-weight:700;min-width:0;overflow:hidden;text-overflow:ellipsis}
+#home{overflow-x:clip}
 .qt .p{font-size:18px;font-weight:700;color:var(--white);margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .qt .c{font-size:12.5px;margin-top:2px;white-space:nowrap}
 .qt .s{font-size:11px;color:var(--dim);margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -2167,6 +2169,7 @@ async function otherStates() {     // 지금 보는 시장이 아닌 쪽의 시�
   try { const r = await api(`/api/results?market=${m}`); (r.states || []).forEach((x) => { HM.states[x.label] = x; }); HM.dates[m] = r.date || null; renderBoard(); clockTick(true); }
   catch (e) { HM.other[m] = false; }
 }
+const STATE_SHORT = {"상승 시도(FTD 후)": "상승 시도", "압력 받는 상승": "상승 압력"};   // 시세 타일은 좁아서 짧게
 function renderBoard() {
   const h = BOARD.map((b) => {
     const q = HM.q[b.k], st = b.st && HM.states[b.st];
@@ -2174,7 +2177,7 @@ function renderBoard() {
     let sub = q ? qLabel(q) : "";
     if (b.k === "btc") { const k = HM.q.btckrw; sub = k ? `₩${hmNum(k.price, 0)} 업비트` : sub; }
     if (b.k === "usdkrw" && q) sub = `${qLabel(q)} · 1달러당 원`;
-    return `<div class="qt" title="${esc(b.n)}${q ? " · " + esc(q.src || "") + " " + qLabel(q) : ""}"><div class="n"><span>${esc(b.n)}</span>${st ? `<em style="color:${stateColor(st.state)}" title="이 프로그램의 시장 상태 판정(분산일·팔로스루 데이)">${esc(st.state || "")}</em>` : ""}</div>
+    return `<div class="qt" title="${esc(b.n)}${q ? " · " + esc(q.src || "") + " " + qLabel(q) : ""}"><div class="n"><span>${esc(b.n)}</span>${st ? `<em style="color:${stateColor(st.state)}" title="${esc(st.state || "")} — 이 프로그램의 시장 상태 판정(분산일·팔로스루 데이)">${esc(STATE_SHORT[st.state] || st.state || "")}</em>` : ""}</div>
       <div class="p num">${q ? b.fmt(q.price) : "—"}</div><div class="c num">${chg}</div><div class="s">${esc(sub)}</div></div>`;
   }).join("");
   $("#hmTiles").innerHTML = h;
