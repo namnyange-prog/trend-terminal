@@ -605,6 +605,10 @@ class App:
             r["tt_count"] = sum(int(r[k]) for k in fr["cond"]) + int(r["rs_ok"])
             plan = ts.make_plan_row(r, meta, f, None, st, st_label, cfg, equity, fx, c.index[-1].date())
             plan["섹터"], plan["산업"] = ts.sector_of(secmap, meta.get("sym", ""))
+            try:
+                plan["업종"] = ts.industry_of(secmap, ts.load_kr_industry(CACHE) if market == "kr" else {}, meta.get("sym", ""), market)
+            except Exception as e:  # noqa: BLE001
+                ts.detail("세부 업종 조회 실패: %r", e)
         else:
             r["rs_ok"] = False
             r["tt_count"] = sum(int(r[k]) for k in fr["cond"])

@@ -124,6 +124,8 @@ US_EXCLUDE_NAME = r"\b(?:warrants?|rights?|units?|preferred|notes?|debentures?)\
 # 공개 데이터(깃허브). 한국: FinanceData(FinanceDataReader 제작자)가 매일 올리는 한국거래소 전 종목 일별 시세.
 # 미국 대체: yfinance로 매일 받아 올리는 S&P 500·나스닥 100 수정주가(약 550종목, 지수 포함).
 KRX_MARCAP = "https://raw.githubusercontent.com/FinanceData/marcap/master/data/marcap-{y}.parquet"
+KRX_DESC = ("https://raw.githubusercontent.com/FinanceData/fdr_krx_data_cache/"
+            "refs/heads/master/data/listing/desc/{d}.csv")         # 상장법인 업종·주요제품(세부 업종용)
 KRX_INDEX = ("https://raw.githubusercontent.com/FinanceData/fdr_krx_data_cache/"
              "refs/heads/master/data/index/year_{s}/{y}.csv")
 US_MIRROR = "https://raw.githubusercontent.com/sungholee0221-ops/us-market-data/data/prices.parquet"
@@ -2645,6 +2647,97 @@ SECTOR_KO = {
 }
 NO_SECTOR = "미분류"
 _SECT: dict = {}
+_KIND: dict = {}
+
+# 세부 업종(트레이딩뷰 산업 분류 → 한글). 섹터 21개보다 잘게 나눠 쏠림을 봅니다.
+INDUSTRY_KO = {
+    "Aerospace & Defense": "항공·방산", "Computer Communications": "네트워크 장비", "Computer Peripherals": "컴퓨터 주변기기",
+    "Computer Processing Hardware": "컴퓨터·서버", "Electronic Components": "전자부품", "Electronic Equipment/Instruments": "전자장비·계측",
+    "Electronic Production Equipment": "반도체·전자 장비", "Semiconductors": "반도체", "Telecommunications Equipment": "통신장비",
+    "Data Processing Services": "데이터 처리", "Information Technology Services": "IT 서비스", "Internet Software/Services": "인터넷 서비스",
+    "Packaged Software": "소프트웨어", "Biotechnology": "바이오", "Medical Specialties": "의료기기", "Pharmaceuticals: Generic": "제네릭 제약",
+    "Pharmaceuticals: Major": "대형 제약", "Pharmaceuticals: Other": "기타 제약", "Health Industry Services": "헬스케어 서비스",
+    "Hospital/Nursing Management": "병원·요양", "Managed Health Care": "건강보험", "Medical/Nursing Services": "의료 서비스",
+    "Medical Distributors": "의약품 유통", "Finance/Rental/Leasing": "여신·리스", "Financial Conglomerates": "금융 지주",
+    "Investment Banks/Brokers": "증권·투자은행", "Investment Managers": "자산운용", "Investment Trusts/Mutual Funds": "투자신탁·펀드",
+    "Life/Health Insurance": "생명보험", "Major Banks": "대형 은행", "Multi-Line Insurance": "종합 보험", "Property/Casualty Insurance": "손해보험",
+    "Real Estate Development": "부동산 개발", "Real Estate Investment Trusts": "리츠", "Regional Banks": "지역 은행", "Savings Banks": "저축은행",
+    "Specialty Insurance": "특수 보험", "Insurance Brokers/Services": "보험 중개", "Auto Parts: OEM": "자동차 부품", "Building Products": "건축 자재",
+    "Electrical Products": "전기장비·배터리", "Industrial Conglomerates": "산업 복합기업", "Industrial Machinery": "산업 기계",
+    "Metal Fabrication": "금속 가공", "Miscellaneous Manufacturing": "기타 제조", "Office Equipment/Supplies": "사무용품",
+    "Trucks/Construction/Farm Machinery": "트럭·건설·농기계", "Agricultural Commodities/Milling": "곡물·농산물", "Chemicals: Agricultural": "농화학",
+    "Chemicals: Major Diversified": "종합 화학", "Chemicals: Specialty": "특수 화학", "Containers/Packaging": "포장재", "Industrial Specialties": "산업 소재",
+    "Pulp & Paper": "제지", "Textiles": "섬유", "Aluminum": "알루미늄", "Construction Materials": "건설 자재", "Forest Products": "목재",
+    "Other Metals/Minerals": "기타 금속·광물", "Precious Metals": "귀금속", "Steel": "철강", "Coal": "석탄", "Integrated Oil": "종합 석유",
+    "Oil & Gas Production": "석유·가스 생산", "Oil Refining/Marketing": "정유", "Automotive Aftermarket": "자동차 애프터마켓",
+    "Electronics/Appliances": "가전", "Home Furnishings": "가구·인테리어", "Homebuilding": "주택 건설", "Motor Vehicles": "완성차",
+    "Other Consumer Specialties": "기타 소비재", "Recreational Products": "레저용품", "Tools & Hardware": "공구", "Apparel/Footwear": "의류·신발",
+    "Beverages: Alcoholic": "주류", "Beverages: Non-Alcoholic": "음료", "Consumer Sundries": "생활 잡화", "Food: Major Diversified": "종합 식품",
+    "Food: Meat/Fish/Dairy": "육류·수산·유제품", "Food: Specialty/Candy": "가공식품·제과", "Household/Personal Care": "생활용품·화장품",
+    "Tobacco": "담배", "Broadcasting": "방송", "Cable/Satellite TV": "케이블·위성 TV", "Casinos/Gaming": "카지노·게임",
+    "Hotels/Resorts/Cruise lines": "호텔·리조트·크루즈", "Hotels/Resorts/Cruiselines": "호텔·리조트·크루즈", "Media Conglomerates": "미디어 복합기업",
+    "Movies/Entertainment": "영화·엔터테인먼트", "Other Consumer Services": "기타 소비자 서비스", "Publishing: Books/Magazines": "출판",
+    "Publishing: Newspapers": "신문", "Restaurants": "외식", "Apparel/Footwear Retail": "의류 소매", "Catalog/Specialty Distribution": "전문 유통",
+    "Department Stores": "백화점", "Discount Stores": "할인점", "Drugstore Chains": "드럭스토어", "Electronics/Appliance Stores": "가전 매장",
+    "Food Retail": "식품 소매", "Home Improvement Chains": "주택 용품점", "Internet Retail": "온라인 쇼핑", "Specialty Stores": "전문 매장",
+    "Electronics Distributors": "전자 유통", "Food Distributors": "식품 유통", "Wholesale Distributors": "도매 유통",
+    "Advertising/Marketing Services": "광고·마케팅", "Commercial Printing/Forms": "상업 인쇄", "Financial Publishing/Services": "금융 정보 서비스",
+    "Miscellaneous Commercial Services": "기타 기업 서비스", "Personnel Services": "인력 서비스", "Contract Drilling": "시추",
+    "Engineering & Construction": "건설·엔지니어링", "Environmental Services": "환경 서비스", "Oil & Gas Pipelines": "송유관·가스관",
+    "Oilfield Services/Equipment": "유전 서비스·장비", "Major Telecommunications": "대형 통신사", "Specialty Telecommunications": "특수 통신",
+    "Wireless Telecommunications": "무선 통신", "Alternative Power Generation": "신재생 발전", "Electric Utilities": "전력",
+    "Gas Distributors": "가스", "Water Utilities": "수도", "Air Freight/Couriers": "항공 화물·택배", "Airlines": "항공사",
+    "Marine Shipping": "해운", "Other Transportation": "기타 운송", "Railroads": "철도", "Trucking": "트럭 운송", "Miscellaneous": "기타",
+}
+
+# 한국거래소 업종(표준산업분류) → 짧은 이름. 없는 것은 끝의 '제조업'·'업'을 떼어 씁니다.
+KSIC_SHORT = {
+    "소프트웨어 개발 및 공급업": "소프트웨어", "특수 목적용 기계 제조업": "특수 기계", "전자부품 제조업": "전자부품",
+    "의약품 제조업": "제약", "기타 금융업": "지주·기타 금융", "기타 화학제품 제조업": "정밀화학", "자동차 신품 부품 제조업": "자동차 부품",
+    "금융 지원 서비스업": "증권·금융 서비스", "자연과학 및 공학 연구개발업": "연구개발", "의료용 기기 제조업": "의료기기",
+    "반도체 제조업": "반도체", "통신 및 방송 장비 제조업": "통신장비", "1차 철강 제조업": "철강", "일반 목적용 기계 제조업": "일반 기계",
+    "기초 화학물질 제조업": "기초화학", "기초 의약물질 제조업": "바이오의약품", "플라스틱제품 제조업": "플라스틱 제품",
+    "전동기, 발전기 및 전기 변환 · 공급 · 제어 장치 제조업": "전력기기", "컴퓨터 프로그래밍, 시스템 통합 및 관리업": "IT 서비스",
+    "기타 식품 제조업": "식품", "기타 전문 도매업": "전문 도매", "의료용품 및 기타 의약 관련제품 제조업": "의료용품",
+    "영화, 비디오물, 방송프로그램 제작 및 배급업": "영상 콘텐츠", "측정, 시험, 항해, 제어 및 기타 정밀기기 제조업; 광학기기 제외": "정밀기기",
+    "기타 금속 가공제품 제조업": "금속 가공", "봉제의복 제조업": "의류", "부동산 임대 및 공급업": "부동산", "건물 건설업": "건설(건축)",
+    "1차 비철금속 제조업": "비철금속", "기계장비 및 관련 물품 도매업": "기계 도매", "구조용 금속제품, 탱크 및 증기발생기 제조업": "금속 구조물·탱크",
+    "일차전지 및 이차전지 제조업": "2차전지", "상품 종합 도매업": "종합상사·도매", "기타 정보 서비스업": "정보 서비스", "생활용품 도매업": "생활용품 도매",
+    "광고업": "광고", "영상 및 음향기기 제조업": "영상·음향기기", "건축기술, 엔지니어링 및 관련 기술 서비스업": "엔지니어링",
+    "토목 건설업": "건설(토목)", "시멘트, 석회, 플라스터 및 그 제품 제조업": "시멘트", "그외 기타 전문, 과학 및 기술 서비스업": "전문 서비스",
+    "기타 전기장비 제조업": "전기장비", "종합 소매업": "유통(종합 소매)", "자료처리, 호스팅, 포털 및 기타 인터넷 정보매개 서비스업": "인터넷 플랫폼",
+    "신탁업 및 집합투자업": "자산운용", "전기 통신업": "통신 서비스", "항공기,우주선 및 부품 제조업": "항공·우주", "선박 및 보트 건조업": "조선",
+    "사진장비 및 광학기기 제조업": "광학기기", "섬유, 의복, 신발 및 가죽제품 소매업": "의류 소매", "그외 기타 제품 제조업": "기타 제품",
+    "회사 본부 및 경영 컨설팅 서비스업": "지주·경영 컨설팅", "컴퓨터 및 주변장치 제조업": "컴퓨터·주변기기", "보험업": "보험",
+    "서적, 잡지 및 기타 인쇄물 출판업": "출판", "펄프, 종이 및 판지 제조업": "제지", "동물용 사료 및 조제식품 제조업": "사료",
+    "화학섬유 제조업": "화학섬유", "알코올음료 제조업": "주류", "연료용 가스 제조 및 배관공급업": "도시가스", "음·식료품 및 담배 도매업": "식품 도매",
+    "텔레비전 방송업": "방송", "가정용 기기 제조업": "가전", "골판지, 종이 상자 및 종이용기 제조업": "골판지·포장", "전기 및 통신 공사업": "전기·통신 공사",
+    "기타 비금속 광물제품 제조업": "비금속 광물", "가구 제조업": "가구", "합성고무 및 플라스틱 물질 제조업": "합성수지·고무",
+    "곡물가공품, 전분 및 전분제품 제조업": "곡물가공", "상품 중개업": "상품 중개", "기타 사업지원 서비스업": "사업지원 서비스",
+    "절연선 및 케이블 제조업": "전선·케이블", "비료, 농약 및 살균, 살충제 제조업": "비료·농약", "고무제품 제조업": "고무·타이어",
+    "기타 운송관련 서비스업": "운송 서비스", "도축, 육류 가공 및 저장 처리업": "육가공", "도로 화물 운송업": "육상 화물",
+    "창작 및 예술관련 서비스업": "공연·예술", "오디오물 출판 및 원판 녹음업": "음악·엔터", "일반 교습 학원": "교육(학원)", "해상 운송업": "해운",
+    "수산물 가공 및 저장 처리업": "수산 가공", "항공 여객 운송업": "항공사", "여행사 및 기타 여행보조 서비스업": "여행",
+    "직물직조 및 직물제품 제조업": "직물", "내화, 비내화 요업제품 제조업": "요업", "은행 및 저축기관": "은행", "석유 정제품 제조업": "정유",
+    "가죽, 가방 및 유사제품 제조업": "가방·가죽", "전구 및 조명장치 제조업": "조명", "실내건축 및 건축마무리 공사업": "인테리어 공사",
+    "기타 과학기술 서비스업": "과학기술 서비스", "유리 및 유리제품 제조업": "유리", "무점포 소매업": "온라인·무점포 소매",
+    "그외 기타 운송장비 제조업": "기타 운송장비", "자동차 부품 및 내장품 판매업": "자동차 부품 판매", "자동차용 엔진 및 자동차 제조업": "완성차",
+    "기반조성 및 시설물 축조관련 전문공사업": "전문 공사", "무기 및 총포탄 제조업": "방산(무기)", "영상·오디오물 제공 서비스업": "OTT·영상 제공",
+    "전기업": "발전·전력", "일반 및 생활 숙박시설 운영업": "호텔·숙박", "유원지 및 기타 오락관련 서비스업": "레저·오락", "연료 소매업": "연료 판매",
+    "비알코올음료 및 얼음 제조업": "음료", "담배 제조업": "담배", "폐기물 처리업": "폐기물 처리", "해체, 선별 및 원료 재생업": "재활용",
+    "보험 및 연금관련 서비스업": "보험 서비스", "재 보험업": "재보험", "떡, 빵 및 과자류 제조업": "제과", "자동차 판매업": "자동차 판매",
+}
+_KSIC_SPLIT = [   # 분류가 넓은 업종은 주요 제품으로 한 번 더 나눔(위에서부터 먼저 맞는 것)
+    ("특수 목적용 기계 제조업", r"반도체|웨이퍼", "반도체 장비"), ("특수 목적용 기계 제조업", r"디스플레이|OLED|LCD", "디스플레이 장비"),
+    ("특수 목적용 기계 제조업", r"2차\s*전지|이차\s*전지|배터리", "2차전지 장비"),
+    ("전자부품 제조업", r"반도체", "반도체 부품"), ("전자부품 제조업", r"디스플레이|OLED|LCD", "디스플레이 부품"),
+    ("전자부품 제조업", r"PCB|인쇄회로|기판", "PCB·기판"), ("전자부품 제조업", r"카메라", "카메라 모듈"),
+    ("기타 화학제품 제조업", r"양극|음극|전해|분리막|2차\s*전지|이차\s*전지|배터리", "2차전지 소재"),
+    ("기타 화학제품 제조업", r"화장품", "화장품"), ("기타 화학제품 제조업", r"반도체", "반도체 소재"),
+    ("자연과학 및 공학 연구개발업", r"바이오|신약|항체|치료제|의약|백신|세포|유전자", "바이오 신약"),
+    ("통신 및 방송 장비 제조업", r"반도체", "반도체"),
+    ("기타 금융업", r"지주", "지주회사"), ("회사 본부 및 경영 컨설팅 서비스업", r"지주", "지주회사"),
+]
 
 
 def _sector_key(sym) -> str:
@@ -2726,17 +2819,106 @@ def with_next_earn(f: dict, secmap: dict, sym, market: str) -> dict:
     return {**(f or {}), "next_earn": ne, "next_earn_src": "트레이딩뷰"} if ne else (f or {})
 
 
+def ksic_label(ind, products="") -> str:
+    """한국거래소 업종(표준산업분류) → 짧은 이름(넓은 업종은 주요 제품으로 세분)."""
+    ind = str(ind or "").strip()
+    if not ind or ind.lower() == "nan":
+        return ""
+    prod = str(products or "")
+    for k, pat, lab in _KSIC_SPLIT:
+        if ind == k and re.search(pat, prod):
+            return lab
+    if ind in KSIC_SHORT:
+        return KSIC_SHORT[ind]
+    for suf in (" 제조업", "제조업", "업"):
+        if ind.endswith(suf) and len(ind) > len(suf) + 1:
+            return ind[: -len(suf)].strip()
+    return ind
+
+
+def load_kr_industry(cache_dir) -> dict:
+    """한국 전 종목 세부 업종 {종목코드: 짧은 업종명}. FinanceData 공개 캐시(한국거래소 상장법인 업종·주요제품)를
+    하루 한 번 받고, 실패하면 30일 안의 지난 파일을 씁니다. 없으면 빈 dict."""
+    today = dt.date.today()
+    hit = _KIND.get("kr")
+    if hit and hit[0] == today:
+        return hit[1]
+    d = Path(cache_dir) / "sectors"
+    d.mkdir(parents=True, exist_ok=True)
+    fn = d / f"kr_ind_{today:%Y%m%d}.json"
+    out = None
+    if fn.exists():
+        try:
+            out = json.loads(fn.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            out = None
+    if out is None:
+        err = None
+        for i in range(0, 10):
+            day = today - dt.timedelta(days=i)
+            try:
+                raw = read_csv_url(KRX_DESC.format(d=day.isoformat()), dtype={"Code": str})
+            except Exception as e:  # noqa: BLE001
+                err = e
+                continue
+            if raw is None or len(raw) < 500 or "Code" not in raw.columns:
+                continue
+            ic = "Industry" if "Industry" in raw.columns else ("Sector" if "Sector" in raw.columns else None)
+            if ic is None:
+                continue
+            pc = raw["Products"] if "Products" in raw.columns else pd.Series([""] * len(raw), index=raw.index)
+            out = {}
+            for code, ind, prod in zip(raw["Code"].astype(str).str.zfill(6), raw[ic], pc):
+                lab = ksic_label(ind, prod)
+                if lab:
+                    out[code] = lab
+            if len(out) >= 500:
+                _write_text_safe(fn, json.dumps(out, ensure_ascii=False))
+                for old in sorted(d.glob("kr_ind_*.json"))[:-3]:
+                    old.unlink(missing_ok=True)
+                break
+            out = None
+        if out is None:
+            detail("한국 세부 업종 받기 실패: %r", err, level=logging.WARNING)
+            olds = [f for f in sorted(d.glob("kr_ind_*.json")) if f.name[7:15] >= f"{today - dt.timedelta(days=30):%Y%m%d}"]
+            try:
+                out = json.loads(olds[-1].read_text(encoding="utf-8")) if olds else {}
+            except (OSError, ValueError):
+                out = {}
+    _KIND["kr"] = (today, out)
+    return out
+
+
+def industry_of(secmap: dict, indmap: dict, sym, market: str, code=None) -> str:
+    """세부 업종(한글). 한국은 한국거래소 업종, 없으면 트레이딩뷰 산업을 한글로."""
+    if market == "kr" and indmap:
+        c = str(code if code is not None else sym).split(".")[0].zfill(6)
+        if c in indmap:
+            return indmap[c]
+    v = secmap.get(_sector_key(sym)) if secmap else None
+    if v and len(v) > 1 and v[1]:
+        return INDUSTRY_KO.get(v[1], v[1])
+    return ""
+
+
 def sector_of(secmap: dict, sym) -> tuple:
     v = secmap.get(_sector_key(sym)) if secmap else None
     return (v[0], v[1]) if v else (NO_SECTOR, "")
 
 
-def sector_summary(secmap: dict, syms) -> dict | None:
-    """기준 집합(유동성 통과 전 종목)의 섹터별 종목 수. 후보 쏠림(우위) 계산의 분모."""
-    if not secmap:
+def sector_summary(secmap: dict, syms, indmap: dict | None = None, market: str = "us") -> dict | None:
+    """기준 집합(유동성 통과 전 종목)의 섹터별·세부 업종별 종목 수. 후보 쏠림(우위) 계산의 분모."""
+    if not secmap and not indmap:
         return None
-    cnt = collections.Counter(sector_of(secmap, s)[0] for s in syms)
-    return {"base": dict(cnt.most_common()), "base_n": int(sum(cnt.values())), "src": "트레이딩뷰 섹터 분류"}
+    syms = list(syms)
+    out = {}
+    if secmap:
+        cnt = collections.Counter(sector_of(secmap, s)[0] for s in syms)
+        out.update({"base": dict(cnt.most_common()), "base_n": int(sum(cnt.values())), "src": "트레이딩뷰 섹터 분류"})
+    ci = collections.Counter((industry_of(secmap, indmap or {}, s, market) or NO_SECTOR) for s in syms)
+    out.update({"base_ind": dict(ci.most_common()), "base_ind_n": int(sum(ci.values())),
+                "src_ind": "한국거래소 업종(주요 제품으로 세분)" if market == "kr" and indmap else "트레이딩뷰 산업 분류"})
+    return out
 
 
 def run_screen(uni: pd.DataFrame, panel: dict, idx: dict, fx: float, cfg,
@@ -2824,10 +3006,18 @@ def run_screen(uni: pd.DataFrame, panel: dict, idx: dict, fx: float, cfg,
     table.insert(0, "순위", range(1, len(table) + 1))
     ne_n = int((table["다음실적발표"].astype(str).str.len() >= 10).sum()) if "다음실적발표" in table else 0
     detail("다음 실적 발표일 확보: %d/%d개", ne_n, len(table))
+    indmap = {}
+    if market == "kr":
+        try:
+            indmap = load_kr_industry(Path(getattr(cfg, "cache", "screener_cache")))
+        except Exception as e:  # noqa: BLE001
+            detail("한국 세부 업종 실패: %r", e)
     sec = [sector_of(secmap, x) for x in table["종목"]]
     table["섹터"] = [x[0] for x in sec]
     table["산업"] = [x[1] for x in sec]
-    base_out["sectors"] = sector_summary(secmap, [meta.at[y, "sym"] if y in meta.index else y for y in last.index[liquid.fillna(False).astype(bool)]])
+    table["업종"] = [industry_of(secmap, indmap, x, market) for x in table["종목"]]
+    base_out["sectors"] = sector_summary(secmap, [meta.at[y, "sym"] if y in meta.index else y for y in last.index[liquid.fillna(False).astype(bool)]],
+                                         indmap, market)
     allocate_portfolio(table, exposure_cap, cfg)
     return {"table": table, "funds": funds, **base_out}
 

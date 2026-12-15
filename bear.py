@@ -441,6 +441,7 @@ def scan(app, cfg, max_rows: int = MAX_ROWS) -> dict:
         sec = [ts.sector_of(secmap, x) for x in table["종목"]]
         table["섹터"] = [x[0] for x in sec]
         table["산업"] = [x[1] for x in sec]
+        table["업종"] = [ts.industry_of(secmap, {}, x, "us") for x in table["종목"]]
         exp = bear_rules(st)[1]
         ts.allocate_portfolio(table, exp, cfg)
     exp = bear_rules(st)[1]
@@ -505,6 +506,7 @@ def build_chart(app, sym: str, rs_all=None) -> dict:
         derive_bear(r, cfg)
         plan = make_bear_row(r, meta, f, st, st_label, cfg, equity, fx)
         plan["섹터"], plan["산업"] = ts.sector_of(secmap, meta.get("sym", ""))
+        plan["업종"] = ts.industry_of(secmap, {}, meta.get("sym", ""), "us")
     # ── 차트 시리즈(하방 피벗·위쪽 손절선) ──
     times = [x["time"] for x in d["series"]["candles"] if not x.get("partial")]
     n = len(c)
