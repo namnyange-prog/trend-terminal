@@ -34,6 +34,20 @@ jobs:
           path: trend_data/cache
           key: data-${{ github.run_id }}
           restore-keys: data-
+      # 한국 연도별 시세 원천(FinanceData/marcap)이 없어졌다 돌아왔다 해서(2026-12-08, 12-14 404) 받아 둔 파일이 사실상 유일한 사본.
+      # 위 캐시 복원이 한 번 실패하면 그 파일이 빠진 캐시가 새로 저장돼 영영 잃으므로, 따로 예비본을 두고 없을 때만 되살림.
+      - name: 한국 연도별 시세가 있는지 확인
+        id: krx
+        run: echo "n=$(find trend_data/cache -maxdepth 1 -name 'krx_*.parquet' 2>/dev/null | wc -l)" >> "$GITHUB_OUTPUT"
+      - name: 한국 연도별 시세 예비본 복원(없을 때만)
+        if: steps.krx.outputs.n == '0'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            trend_data/cache/krx_*.parquet
+            trend_data/cache/krx_days
+          key: krx-base-${{ github.run_id }}
+          restore-keys: krx-base-
       - name: 스캔하고 웹앱 만들기
         id: build
         run: python build_site.py
@@ -55,6 +69,21 @@ jobs:
         with:
           path: trend_data/cache
           key: data-${{ github.run_id }}
+      - name: 한국 연도별 시세가 온전한지 확인(2년치 = 3개 연도 이상)
+        id: krx2
+        if: always()
+        run: |
+          n=$(find trend_data/cache -maxdepth 1 -name 'krx_*.parquet' -size +100k 2>/dev/null | wc -l)
+          echo "한국 연도별 시세 파일 ${n}개"
+          if [ "$n" -ge 3 ]; then echo "ok=1" >> "$GITHUB_OUTPUT"; fi
+      - name: 한국 연도별 시세 예비본 저장
+        if: always() && steps.krx2.outputs.ok == '1'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            trend_data/cache/krx_*.parquet
+            trend_data/cache/krx_days
+          key: krx-base-${{ github.run_id }}
       - name: 스캔 기록 보관
         if: always()
         uses: actions/upload-artifact@v4
