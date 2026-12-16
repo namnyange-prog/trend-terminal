@@ -887,7 +887,8 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
                         q = min(q, lim, math.floor((bk.cash + BORROW * eq_prev) / (f * (1 + bk.cb))))
                         if q > 0:
                             buy(j, i, f, q)
-                            p["stop"] = max(p["stop"], p["fill0"])
+                            if WP != 2:
+                                p["stop"] = max(p["stop"], p["fill0"])   # W2: 손절선을 올리지 않고 추가만
                     else:
                         keep.append((q, lvl))
                 p["wadds"] = keep
@@ -1435,7 +1436,7 @@ def key_of(c: dict) -> str:
     if c.get("IDLE"):
         k += f"|I:{c['IDLE']}"
     if c.get("WP"):
-        k += "|W"
+        k += "|W2" if c["WP"] == 2 else "|W"
     if c.get("RANK", "S") != "S":
         k += f"|{c['RANK']}"
     if c.get("MB"):
@@ -1493,6 +1494,8 @@ def parse_key(k: str) -> dict:
             c["SEL"] = t[2:]
         elif t in ("W",):
             c["WP"] = True
+        elif t == "W2":
+            c["WP"] = 2
         elif t in ("RS", "T", "UD"):
             c["RANK"] = t
         elif t == "MB":
