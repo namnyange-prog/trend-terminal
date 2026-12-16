@@ -38,23 +38,35 @@ def _pick(rows, names):
     return None
 
 
+STATS: dict = {}
+BATCH = 100
+
+
+def _call(chunk, year, rc):
+    t = time.time()
+    try:
+        d = pdx._dart_json("fnlttMultiAcnt.json", {"corp_code": ",".join(chunk), "bsns_year": year, "reprt_code": rc})
+    except Exception as e:  # noqa: BLE001
+        d = {"status": "ERR", "message": type(e).__name__}
+    STATS.setdefault("sec", []).append(time.time() - t)
+    return d
+
+
 def _fetch_report(corps: list, year: int, rc: str) -> dict:
     """{corp: {'d': 공시일, 'rev': (당기 값, 당기 누적, 전년 동기 값), ...}}"""
     out = {}
-    for k in range(0, len(corps), 100):
-        chunk = corps[k:k + 100]
-        for att in range(5):
-            try:
-                d = pdx._dart_json("fnlttMultiAcnt.json", {"corp_code": ",".join(chunk), "bsns_year": year, "reprt_code": rc})
-            except Exception as e:  # noqa: BLE001
-                d = {"status": "ERR", "message": type(e).__name__}
+    for k in range(0, len(corps), BATCH):
+        chunk = corps[k:k + BATCH]
+        for att in range(3):
+            d = _call(chunk, year, rc)
             st = d.get("status")
+            STATS[st] = STATS.get(st, 0) + 1
             if st in ("000", "013"):
                 break
-            if st == "020":                       # 요청 한도 초과 → 잠시 쉼
-                time.sleep(30)
-            else:
-                time.sleep(2 + att * 3)
+            if st not in ("020", "ERR"):           # 요청 형식 오류 등은 다시 해도 같음
+                STATS.setdefault("msg", {})[st] = str(d.get("message", ""))[:80]
+                break
+            time.sleep(20 if st == "020" else 3)
         if d.get("status") != "000":
             continue
         by = {}
@@ -96,9 +108,15 @@ def load(cache: Path, codes: list, first_year: int = 2015) -> dict:
                 if set(corps) - set(rep.get("_asked", [])):
                     fresh = False
             if not fresh:
+                t1 = time.time()
                 got = _fetch_report(corps, y, rc)
                 rep = {"_asked": corps, "data": got}
-                fn.write_text(json.dumps(rep, ensure_ascii=False), encoding="utf-8")
+                if got:
+                    fn.write_text(json.dumps(rep, ensure_ascii=False), encoding="utf-8")
+                _say(f"  {y} {rc}: {len(got):,}개 회사 · {time.time() - t1:.0f}초 · 상태 {({k: v for k, v in STATS.items() if k not in ('sec', 'msg')})} {STATS.get('msg', '')}")
+                if time.time() - t0 > 3600:
+                    _say("실적 이력: 1시간 넘어 중단(받은 만큼만 씀)")
+                    break
             raw[(y, q)] = rep["data"]
     _say(f"실적 이력 받기 끝 ({time.time() - t0:.0f}초)")
     out = {}
@@ -149,3 +167,24 @@ def load(cache: Path, codes: list, first_year: int = 2015) -> dict:
     if s:
         _say("확인 삼성전자 분기 영업이익(조원): " + ", ".join(f"{r[1]}Q{r[2]} {r[4] / 1e12:.2f}" for r in s if r[1] >= 2023 and r[4] is not None))
     return out
+
+
+def probe() -> None:
+    """호출 점검: 회사 수별 응답 상태·시간(키는 찍지 않음)."""
+    cmap = pdx.dart_corp_map(ROOT / "trend_data" / "cache")
+    corps = [cmap[c] for c in ("005930", "000660", "035420", "005380", "051910") if c in cmap]
+    allc = sorted(cmap.values())
+    for n, cs in (("1", corps[:1]), ("5", corps), ("20", allc[:20]), ("100", allc[:100])):
+        for y, rc in ((2024, "11014"), (2016, "11013")):
+            t = time.time()
+            d = _call(cs, y, rc)
+            rows = d.get("list") or []
+            _say(f"probe {n}개 {y} {rc}: 상태 {d.get('status')} {str(d.get('message', ''))[:60]} · 행 {len(rows)} · {time.time() - t:.1f}초")
+            if rows and n == "1":
+                for r in rows[:16]:
+                    _say("   " + " | ".join(str(r.get(k, "")) for k in ("fs_div", "sj_div", "account_nm", "thstrm_nm", "thstrm_amount", "thstrm_add_amount", "frmtrm_amount", "rcept_no")))
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["probe"]:
+        probe()
