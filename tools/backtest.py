@@ -528,14 +528,21 @@ def _gr(cur, base):
     return cur / base - 1
 
 
-def prepare_fund(S: dict, cache: Path) -> None:
+def prepare_fund(S: dict, cache: Path, market: str = "kr", es: set | None = None) -> None:
     """후보마다 신호일 이전에 공시된 최신 분기 실적의 전년 동기 대비 증가율을 붙입니다(공시일 다음 날부터 사용)."""
     sys.path.insert(0, str(ROOT / "tools"))
-    import dart_hist
     syms = [str(x) for x in S["syms"]]
-    code = [x[2:] if x.startswith("D:") else x.split(".")[0] for x in syms]
-    used = sorted({c["j"] for lst in S["cbd"].get("E1", {}).values() for c in lst})   # 매수 신호가 난 종목만(호출 수 줄임)
-    hist = dart_hist.load(cache, [code[j] for j in used])
+    if market == "us":
+        code = syms
+    else:
+        code = [x[2:] if x.startswith("D:") else x.split(".")[0] for x in syms]
+    used = sorted({c["j"] for e in (es or {"E1"}) for lst in S["cbd"].get(e, {}).values() for c in lst})   # 매수 신호가 난 종목만
+    if market == "us":
+        import sec_hist
+        hist = sec_hist.load(cache, [code[j] for j in used])
+    else:
+        import dart_hist
+        hist = dart_hist.load(cache, [code[j] for j in used])
     per = {}
     for j, c in enumerate(code):
         recs = hist.get(c)
@@ -1988,11 +1995,12 @@ def main() -> int:
     prepare_idle(S, D, a.market)
     if a.keys and "|SC" in a.keys:
         prepare_sectors(S, cache, a.market)
-    if a.keys and a.market == "kr" and any(t in a.keys for t in ("FD", "EN0", "EG", "NG25")):
-        prepare_fund(S, cache)
     if a.keys and ("B:W" in a.keys or "B:E1W" in a.keys):
         wn = sorted({k.split("|")[0][2:].replace("E1W", "W") for k in a.keys.split(",") if k.strip().startswith(("B:W", "B:E1W"))})
         build_stage(S, D, a.market, wn)
+    if a.keys and any(t in a.keys for t in ("FD", "EN0", "EG", "EA", "NG25")):
+        es = {k.strip().split("|")[0].split(":")[1] for k in a.keys.split(",") if k.strip().startswith("B:")}
+        prepare_fund(S, cache, a.market, es)
     _G["S"] = S
     grid = []
     Es, Gs, Ms, Xs, Ps, Ss = (["E1", "E2", "E3", "E4"], ["A", "AB", "ABC"], [True, False], ["XA", "X50", "X21", "XT20", "XTR", "XH2R", "XTM"],

@@ -70,6 +70,7 @@ jobs:
         if: steps.want.outputs.go == '1'
         env:
           DART_API_KEY: ${{ secrets.DART_API_KEY }}
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
         run: |
           R="${{ inputs.round }}"; O=",${{ inputs.opts }},"; X=""
           case "$O" in *,dartprobe,*) python tools/dart_hist.py probe; exit 0;; esac
