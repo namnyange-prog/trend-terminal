@@ -1149,6 +1149,33 @@ def krx_index(key: str, start: str, cache_dir: Path):
     return df.loc[start_ts:, [c for c in FIELDS if c in df.columns]]
 
 
+def fill_index_tail(df: pd.DataFrame, ysym: str, until) -> pd.DataFrame:
+    """한국 지수 파일이 저녁에 하루 늦게 올라올 때, 마지막 날 뒤(until 까지)를 야후 지수로 채웁니다.
+    야후 지수 거래량은 단위가 달라(천 주) 그대로 붙이면 '전일보다 거래량 증가'가 늘 거짓이 되어 분산일·팔로스루 데이를
+    놓칩니다 → 두 자료가 겹치는 날들의 비율(중앙값)로 맞춰서 붙이고, 비율을 못 구하면 거래량을 비워 둡니다."""
+    if df is None or df.empty or until is None or df.index[-1] >= pd.Timestamp(until):
+        return df
+    last = df.index[-1]
+    p, _ = yf_download_ex([ysym], str((last - pd.Timedelta(days=40)).date()), chunk=1)
+    y = pd.DataFrame({f: p[f][ysym] for f in FIELDS if f in p and ysym in p[f].columns})
+    if "Close" not in y.columns:
+        return df
+    y.index = pd.to_datetime(y.index).tz_localize(None).normalize()
+    y = y[y["Close"].notna() & ~y.index.duplicated(keep="last")].sort_index()
+    add = y[(y.index > last) & (y.index <= pd.Timestamp(until))].copy()
+    if add.empty:
+        return df
+    if "Volume" in df.columns:
+        k = np.nan
+        if "Volume" in add.columns:
+            a, b = df["Volume"].astype(float), y["Volume"].astype(float)
+            r = (a[a > 0] / b[b > 0]).dropna()
+            k = float(r.median()) if len(r) >= 5 else np.nan
+            add["Volume"] = add["Volume"].astype(float).where(lambda v: v > 0) * k
+        log(f"  · {ysym} 지수 {', '.join(f'{d:%m-%d}' for d in add.index)} 보충(야후, 거래량 배율 {k:,.4g})")
+    return pd.concat([df, add[[c for c in df.columns if c in add.columns]]])
+
+
 def _us_mirror(cache_dir: Path) -> pd.DataFrame:
     p = Path(cache_dir) / "us_mirror.parquet"
     _download(US_MIRROR, p, max_age_hours=6, label="미국 공개 미러", fresh_after=session_close_epoch("us"))
@@ -1643,6 +1670,13 @@ def load_indexes(cfg, cache_dir: Path | None = None) -> dict:
             try:
                 if t == "krx":
                     df = krx_index({"KOSPI": "ks11", "KOSDAQ": "kq11"}[key], start, cache_dir)
+                    if src == "auto":            # 저녁엔 지수 파일이 하루 늦음 → 시장 상태가 전날 것으로 나오지 않게
+                        try:
+                            df = fill_index_tail(df, ysym, last_complete_day("kr"))
+                        except Exception as e:  # noqa: BLE001
+                            log(f"  ! {label} 지수 최근일 보충 실패: {_short_err(e)}")
+                        if df is not None and len(df) and df.index[-1] < pd.Timestamp(last_complete_day("kr")):
+                            log(f"  · {label} 지수는 {df.index[-1]:%Y-%m-%d}까지(그 뒤가 휴장일이 아니면 시장 상태가 그 날짜 기준)")
                 elif t == "mirror":
                     p = us_mirror_panel([ysym], (dt.date.today() - dt.timedelta(days=760)).isoformat(), cache_dir)
                     df = pd.DataFrame({f: p[f][ysym] for f in FIELDS}) if ysym in _got(p) else None
