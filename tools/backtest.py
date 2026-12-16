@@ -791,6 +791,17 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
             parts[DDM] = 0.0 if eq_prev < sum(eq_hist[-50:]) / 50 else 1.0
         elif DDM == "DDT" and len(bk.trades) >= 5:
             parts[DDM] = 0.5 if sum(t_["ret"] for t_ in bk.trades[-10:]) < 0 else 1.0
+        elif DDM in ("DDTE", "DDTV"):
+            # DDT + 자산 곡선 100일 평균 아래면 절반(DDTE) / + 최근 20일 변동성이 연 20% 넘으면 그만큼 축소(DDTV)
+            m_ = 0.5 if (len(bk.trades) >= 5 and sum(t_["ret"] for t_ in bk.trades[-10:]) < 0) else 1.0
+            if DDM == "DDTE" and len(eq_hist) >= 100 and eq_prev < sum(eq_hist[-100:]) / 100:
+                m_ *= 0.5
+            if DDM == "DDTV" and len(eq_hist) >= 21:
+                e_ = np.array(eq_hist[-21:], dtype=float)
+                vol_ = float(np.std(np.diff(e_) / e_[:-1]) * np.sqrt(252))
+                if vol_ > 0.20:
+                    m_ *= max(0.25, 0.20 / vol_)
+            parts[DDM] = m_
         elif DDM == "DDP":
             # 좋을 때만 크게: 최근 10건 손익 합과 자산 50일 평균으로 차가움 0.25 · 보통 0.5 · 뜨거움 1.0
             r10 = sum(t_["ret"] for t_ in bk.trades[-10:]) if len(bk.trades) >= 5 else 0.0
@@ -1909,6 +1920,41 @@ def prepare_idle(S: dict, D: dict, market: str) -> None:
                 S["ia_up"][nm_] = ones
                 S["ia_up_n"][nm_] = {"50": ones, "100": ones, "200": ones}
                 say(f"  여유 자산 {nm_}: 코스피 {nn}일선 아래 비율 {dn.mean() * 100:.0f}%")
+        # 대체 자산 자체가 n일선 위일 때만 보유, 아니면 단기채 — GLDO200·SPXO200·USDO200, GSO200 = 금·S&P 반반
+        for an in ("GLD", "SPX", "USD"):
+            if an not in alt:
+                continue
+            ra, tx, sw = alt[an]
+            px_ = pd.Series(np.cumprod(1 + ra), index=dates)
+            for nn in (100, 200):
+                upa = (px_ > px_.rolling(nn, min_periods=nn).mean()).values
+                out = np.zeros(n_)
+                acc, inside = 1.0, False
+                for t in range(1, n_):
+                    if upa[t - 1]:
+                        if not inside:
+                            inside, acc = True, 1.0
+                            out[t] = (1 - sw) * (1 + ra[t]) - 1
+                        else:
+                            out[t] = ra[t]
+                        acc *= 1 + ra[t]
+                    else:
+                        if inside:
+                            inside = False
+                            g = acc - 1
+                            out[t] = (1 - (tx * g / acc if g > 0 else 0.0) - sw) * (1 + kbr[t]) - 1
+                        else:
+                            out[t] = kbr[t]
+                nm_ = f"{an}O{nn}"
+                S["ia_ret"][nm_] = out
+                S["ia_up"][nm_] = ones
+                S["ia_up_n"][nm_] = {"50": ones, "100": ones, "200": ones}
+                say(f"  여유 자산 {nm_}: 보유 비율 {upa.mean() * 100:.0f}%")
+        for nn in (100, 200):
+            if f"GLDO{nn}" in S["ia_ret"] and f"SPXO{nn}" in S["ia_ret"]:
+                S["ia_ret"][f"GSO{nn}"] = (S["ia_ret"][f"GLDO{nn}"] + S["ia_ret"][f"SPXO{nn}"]) / 2
+                S["ia_up"][f"GSO{nn}"] = ones
+                S["ia_up_n"][f"GSO{nn}"] = {"50": ones, "100": ones, "200": ones}
         if "GLD" in alt:                       # 늘 금(KRX 금현물 근사, 비과세)
             S["ia_ret"]["GLDA"] = alt["GLD"][0]
             S["ia_up"]["GLDA"] = ones
