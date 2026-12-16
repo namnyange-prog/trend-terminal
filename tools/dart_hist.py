@@ -39,7 +39,7 @@ def _pick(rows, names):
 
 
 STATS: dict = {}
-BATCH = 100
+BATCH = 20
 
 
 def _call(chunk, year, rc):
@@ -52,35 +52,47 @@ def _call(chunk, year, rc):
     return d
 
 
-def _fetch_report(corps: list, year: int, rc: str) -> dict:
-    """{corp: {'d': 공시일, 'rev': (당기 값, 당기 누적, 전년 동기 값), ...}}"""
+def _parse(d, rc: str) -> dict:
     out = {}
-    for k in range(0, len(corps), BATCH):
-        chunk = corps[k:k + BATCH]
-        for att in range(3):
-            d = _call(chunk, year, rc)
-            st = d.get("status")
-            STATS[st] = STATS.get(st, 0) + 1
-            if st in ("000", "013"):
-                break
-            if st not in ("020", "ERR"):           # 요청 형식 오류 등은 다시 해도 같음
-                STATS.setdefault("msg", {})[st] = str(d.get("message", ""))[:80]
-                break
-            time.sleep(20 if st == "020" else 3)
-        if d.get("status") != "000":
-            continue
-        by = {}
-        for r in d.get("list") or []:
-            by.setdefault(r.get("corp_code"), []).append(r)
-        for corp, rows in by.items():
-            rec = {"d": str(rows[0].get("rcept_no", ""))[:8]}
-            for key, names in NAMES.items():
-                r = _pick(rows, names)
-                if r:
-                    rec[key] = (pdx._num(r.get("thstrm_amount")), pdx._num(r.get("thstrm_add_amount")),
-                                pdx._num(r.get("frmtrm_q_amount")) if r.get("frmtrm_q_amount") not in (None, "") else None)
-            out[corp] = rec
-        time.sleep(0.15)
+    by = {}
+    for r in d.get("list") or []:
+        by.setdefault(r.get("corp_code"), []).append(r)
+    for corp, rows in by.items():
+        rec = {"d": str(rows[0].get("rcept_no", ""))[:8]}
+        for key, names in NAMES.items():
+            r = _pick(rows, names)
+            if r:
+                rec[key] = (pdx._num(r.get("thstrm_amount")), pdx._num(r.get("thstrm_add_amount")),
+                            pdx._num(r.get("frmtrm_amount")) if rc != "11011" else None)
+        out[corp] = rec
+    return out
+
+
+def _chunk_job(args):
+    chunk, year, rc = args
+    for att in range(4):
+        d = _call(chunk, year, rc)
+        st = d.get("status")
+        STATS[st] = STATS.get(st, 0) + 1
+        if st == "000":
+            return _parse(d, rc)
+        if st == "013":
+            return {}
+        if st not in ("020", "ERR"):
+            STATS.setdefault("msg", {})[st] = str(d.get("message", ""))[:80]
+            return {}
+        time.sleep(20 if st == "020" else 3 + 3 * att)
+    return {}
+
+
+def _fetch_report(corps: list, year: int, rc: str) -> dict:
+    """{corp: {'d': 공시일, 'rev': (당기 3개월, 당기 누적, 전년 동기 3개월), ...}} — 20개씩 12개 동시 요청."""
+    from concurrent.futures import ThreadPoolExecutor
+    jobs = [(corps[k:k + BATCH], year, rc) for k in range(0, len(corps), BATCH)]
+    out = {}
+    with ThreadPoolExecutor(max_workers=12) as ex:
+        for part in ex.map(_chunk_job, jobs):
+            out.update(part)
     return out
 
 
@@ -102,18 +114,22 @@ def load(cache: Path, codes: list, first_year: int = 2015) -> dict:
     for y in range(first_year, today.year + 1):
         for rc, q in RC:
             fn = d / f"{y}_{rc}.json"
-            fresh = fn.exists() and (y < today.year - 1 or time.time() - fn.stat().st_mtime < 20 * 3600)
-            if fresh:
-                rep = json.loads(fn.read_text(encoding="utf-8"))
-                if set(corps) - set(rep.get("_asked", [])):
-                    fresh = False
-            if not fresh:
+            rep = {"_asked": [], "data": {}}
+            if fn.exists():
+                try:
+                    rep = json.loads(fn.read_text(encoding="utf-8"))
+                except ValueError:
+                    pass
+                if y >= today.year - 1 and time.time() - fn.stat().st_mtime > 20 * 3600:
+                    rep["_asked"] = []                   # 올해·작년은 하루 지나면 새로(새 공시 반영)
+            miss = sorted(set(corps) - set(rep.get("_asked", [])))
+            if miss:
                 t1 = time.time()
-                got = _fetch_report(corps, y, rc)
-                rep = {"_asked": corps, "data": got}
-                if got:
-                    fn.write_text(json.dumps(rep, ensure_ascii=False), encoding="utf-8")
-                _say(f"  {y} {rc}: {len(got):,}개 회사 · {time.time() - t1:.0f}초 · 상태 {({k: v for k, v in STATS.items() if k not in ('sec', 'msg')})} {STATS.get('msg', '')}")
+                got = _fetch_report(miss, y, rc)
+                rep["data"].update(got)
+                rep["_asked"] = sorted(set(rep.get("_asked", [])) | set(miss))
+                fn.write_text(json.dumps(rep, ensure_ascii=False), encoding="utf-8")
+                _say(f"  {y} {rc}: {len(got):,}/{len(miss):,}개 회사 · {time.time() - t1:.0f}초 · 상태 {({k: v for k, v in STATS.items() if k not in ('sec', 'msg')})} {STATS.get('msg', '')}")
                 if time.time() - t0 > 3600:
                     _say("실적 이력: 1시간 넘어 중단(받은 만큼만 씀)")
                     break

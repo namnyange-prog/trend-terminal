@@ -534,7 +534,8 @@ def prepare_fund(S: dict, cache: Path) -> None:
     import dart_hist
     syms = [str(x) for x in S["syms"]]
     code = [x[2:] if x.startswith("D:") else x.split(".")[0] for x in syms]
-    hist = dart_hist.load(cache, code)
+    used = sorted({c["j"] for lst in S["cbd"].get("E1", {}).values() for c in lst})   # 매수 신호가 난 종목만(호출 수 줄임)
+    hist = dart_hist.load(cache, [code[j] for j in used])
     per = {}
     for j, c in enumerate(code):
         recs = hist.get(c)
