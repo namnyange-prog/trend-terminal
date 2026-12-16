@@ -74,6 +74,7 @@ jobs:
         run: |
           R="${{ inputs.round }}"; O=",${{ inputs.opts }},"; X=""
           case "$O" in *,dartprobe,*) python tools/dart_hist.py probe; exit 0;; esac
+          case "$O" in *,dca,*) python tools/dca.py QQQ SPY; exit 0;; esac
           if [ -n "$R" ] && [ "$R" != "1" ]; then X="$X --round$R"; fi
           case "$O" in *,delisted,*) X="$X --kr-delisted";; esac
           case "$O" in *,daily,*) X="$X --daily";; esac
