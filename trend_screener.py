@@ -1675,6 +1675,8 @@ def load_indexes(cfg, cache_dir: Path | None = None) -> dict:
                             df = fill_index_tail(df, ysym, last_complete_day("kr"))
                         except Exception as e:  # noqa: BLE001
                             log(f"  ! {label} 지수 최근일 보충 실패: {_short_err(e)}")
+                        if df is not None and len(df) and df.index[-1] < pd.Timestamp(last_complete_day("kr")):
+                            log(f"  · {label} 지수는 {df.index[-1]:%Y-%m-%d}까지(그 뒤가 휴장일이 아니면 시장 상태가 그 날짜 기준)")
                 elif t == "mirror":
                     p = us_mirror_panel([ysym], (dt.date.today() - dt.timedelta(days=760)).isoformat(), cache_dir)
                     df = pd.DataFrame({f: p[f][ysym] for f in FIELDS}) if ysym in _got(p) else None

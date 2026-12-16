@@ -24,5 +24,14 @@ jobs:
           restore-keys: data-
       - run: python tools/probe_index.py
       - run: |
-          python tools/live.py --dry --force --state /tmp/lst > /tmp/out.txt 2>&1; echo "종료 코드 $?"
-          grep -E "^지금|^주문표 2|^  · \^|^시장:|지수|Error" /tmp/out.txt
+          for n in 2026-12-11T18:20 2026-12-14T18:20 2026-12-15T18:20; do
+          python tools/live.py --dry --now $n --state /tmp/lst > /tmp/out.txt 2>&1; echo "종료 코드 $?"
+          grep -E "^지금|^주문표 2|^  · \^|^시장:|지수|Error|^새 진입" /tmp/out.txt; done
+      - run: |
+          python - <<'P'
+          import types, trend_screener as ts
+          from pathlib import Path
+          c = types.SimpleNamespace(market="kr", source="auto", ftd_pct=1.25)
+          ix = ts.load_indexes(c, Path("trend_data/cache"))
+          print({k: (str(v["df"].index[-1].date()), ts.market_state(v["df"])["state"]) for k, v in ix.items()})
+          P
