@@ -1950,6 +1950,45 @@ def prepare_idle(S: dict, D: dict, market: str) -> None:
                 S["ia_up"][nm_] = ones
                 S["ia_up_n"][nm_] = {"50": ones, "100": ones, "200": ones}
                 say(f"  여유 자산 {nm_}: 보유 비율 {upa.mean() * 100:.0f}%")
+        # 한 달에 한 번(월말 종가)만 판단: 200일선 위면 다음 달 보유, 아니면 단기채 — GLDM·SPXM·USDM, GSM = 금·S&P 반반
+        mend = np.r_[np.asarray(dates[1:].month != dates[:-1].month), True]
+        for an in ("GLD", "SPX", "USD"):
+            if an not in alt:
+                continue
+            ra, tx, sw = alt[an]
+            px_ = pd.Series(np.cumprod(1 + ra), index=dates)
+            up200 = (px_ > px_.rolling(200, min_periods=200).mean()).values
+            hold = np.zeros(n_, dtype=bool)
+            cur = False
+            for t in range(n_):
+                hold[t] = cur                 # t일 수익에 적용할 상태(직전 월말에 정함)
+                if mend[t]:
+                    cur = bool(up200[t])
+            out = np.zeros(n_)
+            acc, inside = 1.0, False
+            for t in range(1, n_):
+                if hold[t]:
+                    if not inside:
+                        inside, acc = True, 1.0
+                        out[t] = (1 - sw) * (1 + ra[t]) - 1
+                    else:
+                        out[t] = ra[t]
+                    acc *= 1 + ra[t]
+                else:
+                    if inside:
+                        inside = False
+                        g = acc - 1
+                        out[t] = (1 - (tx * g / acc if g > 0 else 0.0) - sw) * (1 + kbr[t]) - 1
+                    else:
+                        out[t] = kbr[t]
+            S["ia_ret"][f"{an}M"] = out
+            S["ia_up"][f"{an}M"] = ones
+            S["ia_up_n"][f"{an}M"] = {"50": ones, "100": ones, "200": ones}
+            say(f"  여유 자산 {an}M: 보유 비율 {hold.mean() * 100:.0f}%, 전환 {int(np.abs(np.diff(hold.astype(int))).sum())}회")
+        if "GLDM" in S["ia_ret"] and "SPXM" in S["ia_ret"]:
+            S["ia_ret"]["GSM"] = (S["ia_ret"]["GLDM"] + S["ia_ret"]["SPXM"]) / 2
+            S["ia_up"]["GSM"] = ones
+            S["ia_up_n"]["GSM"] = {"50": ones, "100": ones, "200": ones}
         for nn in (100, 200):
             if f"GLDO{nn}" in S["ia_ret"] and f"SPXO{nn}" in S["ia_ret"]:
                 S["ia_ret"][f"GSO{nn}"] = (S["ia_ret"][f"GLDO{nn}"] + S["ia_ret"][f"SPXO{nn}"]) / 2
@@ -1974,6 +2013,11 @@ def prepare_idle(S: dict, D: dict, market: str) -> None:
             S["ia_ret"]["USDA"] = out
             S["ia_up"]["USDA"] = ones
             S["ia_up_n"]["USDA"] = {"50": ones, "100": ones, "200": ones}
+            if "GLDA" in S["ia_ret"]:                 # 늘 달러·금 반반(UGA), 늘 금·단기채 반반(GKA)
+                for nm_, v_ in (("UGA", (out + S["ia_ret"]["GLDA"]) / 2), ("GKA", (S["ia_ret"]["GLDA"] + kbr) / 2)):
+                    S["ia_ret"][nm_] = v_
+                    S["ia_up"][nm_] = ones
+                    S["ia_up_n"][nm_] = {"50": ones, "100": ones, "200": ones}
     if market == "us" and D.get("rf") is not None:
         rf = D["rf"].reindex(D["rf"].index.union(dates)).ffill().reindex(dates).fillna(0.0).values
         S["fin_m"] = rf + 0.015     # 증권사 신용 이자(단기 국채 + 1.5%p)
