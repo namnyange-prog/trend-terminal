@@ -106,7 +106,7 @@ def load(cache: Path, codes: list, first_year: int = 2015) -> dict:
     _say(f"실적 이력: 대상 {len(codes):,}개 중 DART 회사코드 있는 종목 {len(want):,}개")
     corps = [cmap[c] for c in want]
     inv = {cmap[c]: c for c in want}
-    d = Path(cache) / "dart_bt"
+    d = Path(cache) / "dart_bt2"          # 2: 전년 동기 값(frmtrm)까지 저장
     d.mkdir(parents=True, exist_ok=True)
     today = dt.date.today()
     raw = {}

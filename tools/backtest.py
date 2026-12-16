@@ -1610,6 +1610,7 @@ SEL_TOK = {
     "EG25": lambda c: c.get("fd", False) and c["eg"] >= 0.25,             # 영업이익 +25% 이상(흑자 전환 포함)
     "EGS": lambda c: c.get("fd", False) and c["eg"] >= 0.25 and c["sg"] >= 0.15,       # + 매출 +15% 이상
     "EGA": lambda c: c.get("fd", False) and c["eg"] >= 0.25 and c["sg"] >= 0.15 and c["eg"] > c["egp"],   # + 증가율 가속
+    "EA": lambda c: c.get("fd", False) and c["eg"] >= 0.25 and c["eg"] > c["egp"],        # 영업이익 +25% 이상 + 가속(매출 조건 없음)
     "EG2": lambda c: c.get("fd", False) and c["eg"] >= 0.25 and c["egp"] >= 0.25,      # 2분기 연속 +25%
     "NG25": lambda c: c.get("fd", False) and c["ng"] >= 0.25,             # 순이익 +25% 이상
     "SB": lambda c: c["rng"] >= 0.75,
