@@ -1883,6 +1883,7 @@ def prepare_idle(S: dict, D: dict, market: str) -> None:
                 rg = (1 + r_of(A_["GC=F"])) * (1 + rk) - 1
                 alt["GLD"] = (rg, 0.0, 0.003)
                 alt["UG"] = ((ru + rg) / 2, 0.077, 0.002)
+                alt["GLE"] = (rg, 0.154, 0.0015)   # 금 ETF(예: KRX금현물 ETF): 매매차익 15.4%, 수수료·호가 0.15%
             if "SPY" in A_:                # S&P500(원화 환산) ≈ 국내 상장 미국S&P500 ETF: 매도 차익 15.4%
                 alt["SPX"] = ((1 + r_of(A_["SPY"])) * (1 + rk) - 1, 0.154, 0.001)
         if "114800.KS" in A_:              # 절반 인버스 + 절반 단기채
@@ -1952,7 +1953,7 @@ def prepare_idle(S: dict, D: dict, market: str) -> None:
                 say(f"  여유 자산 {nm_}: 보유 비율 {upa.mean() * 100:.0f}%")
         # 한 달에 한 번(월말 종가)만 판단: 200일선 위면 다음 달 보유, 아니면 단기채 — GLDM·SPXM·USDM, GSM = 금·S&P 반반
         mend = np.r_[np.asarray(dates[1:].month != dates[:-1].month), True]
-        for an in ("GLD", "SPX", "USD"):
+        for an in ("GLD", "GLE", "SPX", "USD"):
             if an not in alt:
                 continue
             ra, tx, sw = alt[an]
