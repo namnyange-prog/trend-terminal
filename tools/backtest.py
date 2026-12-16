@@ -615,7 +615,7 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
     RISK_T = RK if RK else MAX_HEAT / MP
     HEAT_CAP = RISK_T * MP * LEV
     RISK_CAP = max(2.5, RISK_T * 1.5) * LEV
-    CWM = float(cfg.get("CWM", 1.0))
+    CWM = float(cfg.get("CW") or cfg.get("CWM", 1.0))   # 한 종목 한도 배수(CW2 = 코스피 40%·코스닥 25%)
     WP, RANK, MB = cfg.get("WP", False), cfg.get("RANK", "S"), cfg.get("MB", 0)
     IDLE = cfg.get("IDLE")
     SEL = sel_fn(cfg.get("SEL", ""))
@@ -623,7 +623,9 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
     TD, TP, RG, CX = int(cfg.get("TD", 10)), float(cfg.get("TP", 0.05)), cfg.get("RG", ""), float(cfg.get("CX", 0.0))
     lastv = S["lastv"]
     NOM = bool(cfg.get("NOM", 0))           # 신용 없이: 총 투자 비중 100% 이내, 빌리지 않음
-    BORROW = 0.0 if NOM else (LEV - 1)
+    BX = float(cfg.get("BX", 0) or 0)       # 실제 신용 한도(총 투자 비중 상한, 예: 1.5 = 자산의 150%까지) — NOM보다 우선
+    BORROW = (BX - 1) if BX else (0.0 if NOM else (LEV - 1))
+    GROSS = BX if BX else (1.0 if NOM else LEV)
     eq_peak, eq_hist = S["start_cash"], []
     PLAN = bool(cfg.get("PLAN"))           # 실거래용: 마지막 날 상태와 다음 거래일 주문 계획을 함께 돌려줌
     SC_ = cfg.get("SC", "")                # 섹터 점유율 상위 K개 섹터만 매수: '2'(종목 수), '2R'(평소 대비 쏠림)
@@ -717,6 +719,11 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
             parts[DDM] = 0.0 if eq_prev < sum(eq_hist[-50:]) / 50 else 1.0
         elif DDM == "DDT" and len(bk.trades) >= 5:
             parts[DDM] = 0.5 if sum(t_["ret"] for t_ in bk.trades[-10:]) < 0 else 1.0
+        elif DDM == "DDP":
+            # 좋을 때만 크게: 최근 10건 손익 합과 자산 50일 평균으로 차가움 0.25 · 보통 0.5 · 뜨거움 1.0
+            r10 = sum(t_["ret"] for t_ in bk.trades[-10:]) if len(bk.trades) >= 5 else 0.0
+            up_ = len(eq_hist) < 50 or eq_prev >= sum(eq_hist[-50:]) / 50
+            parts[DDM] = 0.25 if (r10 < 0 or not up_) else (1.0 if r10 >= 0.30 else 0.5)
         if YB:
             parts["YB"] = yb_mult if eq_prev / yr_eq0 - 1 < -yb_thr else 1.0
         if RG and rg_ok:
@@ -829,7 +836,7 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
                     continue
                 nsh = math.floor(eq_prev * risk_pct / 100 / per)
                 nsh = min(nsh, math.floor(eq_prev * c["capw"] * CWM / 100 / avg))
-                room = eq_prev * capf * (1.0 if NOM else LEV) - invested
+                room = eq_prev * capf * GROSS - invested
                 nsh = min(nsh, math.floor(max(room, 0) / avg))
                 new_heat = nsh * per / eq_prev * 100
                 if heat + new_heat > HEAT_CAP:
@@ -1455,6 +1462,10 @@ def key_of(c: dict) -> str:
         k += f"|YB{c['YB']}"
     if c.get("NOM"):
         k += "|NOM"
+    if c.get("CW"):
+        k += f"|CW{c['CW']:g}"
+    if c.get("BX"):
+        k += f"|BX{c['BX']:g}"
     return k
 
 
@@ -1497,6 +1508,10 @@ def parse_key(k: str) -> dict:
             c["RG"] = t[3:]
         elif t.startswith("CX"):
             c["CX"] = float(t[2:])
+        elif t.startswith("CW"):
+            c["CW"] = float(t[2:])
+        elif t.startswith("BX"):
+            c["BX"] = float(t[2:])
         elif t == "NOM":
             c["NOM"] = 1
         elif t.startswith("YB"):
