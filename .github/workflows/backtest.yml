@@ -68,6 +68,8 @@ jobs:
           restore-keys: bt-${{ matrix.market }}-${{ inputs.start }}-
       - name: 백테스트
         if: steps.want.outputs.go == '1'
+        env:
+          DART_API_KEY: ${{ secrets.DART_API_KEY }}
         run: |
           R="${{ inputs.round }}"; O=",${{ inputs.opts }},"; X=""
           if [ -n "$R" ] && [ "$R" != "1" ]; then X="$X --round$R"; fi

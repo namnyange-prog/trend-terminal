@@ -519,6 +519,70 @@ class Book:
         self.trades: list = []
 
 
+def _gr(cur, base):
+    """전년 동기 대비 증가율. 기준이 0 이하에서 흑자 전환이면 9.99(통과), 둘 다 적자면 −9.99."""
+    if cur is None or base is None:
+        return None
+    if base <= 0:
+        return 9.99 if cur > 0 else -9.99
+    return cur / base - 1
+
+
+def prepare_fund(S: dict, cache: Path) -> None:
+    """후보마다 신호일 이전에 공시된 최신 분기 실적의 전년 동기 대비 증가율을 붙입니다(공시일 다음 날부터 사용)."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    import dart_hist
+    syms = [str(x) for x in S["syms"]]
+    code = [x[2:] if x.startswith("D:") else x.split(".")[0] for x in syms]
+    hist = dart_hist.load(cache, code)
+    per = {}
+    for j, c in enumerate(code):
+        recs = hist.get(c)
+        if not recs:
+            continue
+        qd = {(r[1], r[2]): r for r in recs}
+        rows = []
+        for r in recs:
+            if r[0] == "00000000":
+                continue
+            y, q = r[1], r[2]
+            b = qd.get((y - 1, q))
+            pq = (y, q - 1) if q > 1 else (y - 1, 4)
+            p_, pb = qd.get(pq), qd.get((pq[0] - 1, pq[1]))
+            eg = _gr(r[4], b[4] if b else None)
+            sg = _gr(r[3], b[3] if b else None)
+            ng = _gr(r[5], b[5] if b else None)
+            egp = _gr(p_[4] if p_ else None, pb[4] if pb else None)
+            if eg is None:
+                continue
+            avail = pd.Timestamp(r[0]) + pd.Timedelta(days=1)
+            rows.append((avail, eg, -9.99 if sg is None else sg, -9.99 if ng is None else ng, -9.99 if egp is None else egp))
+        if rows:
+            rows.sort(key=lambda x: x[0])
+            per[j] = (np.array([x[0] for x in rows], dtype="datetime64[ns]"), rows)
+    dates = S["dates"].values
+    n_c = n_f = 0
+    seen = set()
+    for e, d in S["cbd"].items():
+        for t, lst in d.items():
+            for c in lst:
+                if id(c) in seen:
+                    continue
+                seen.add(id(c))
+                n_c += 1
+                x = per.get(c["j"])
+                c["fd"] = False
+                if x is None:
+                    continue
+                k = int(np.searchsorted(x[0], dates[t], side="right")) - 1
+                if k < 0 or (dates[t] - x[0][k]) > np.timedelta64(200, "D"):
+                    continue
+                _, c["eg"], c["sg"], c["ng"], c["egp"] = x[1][k]
+                c["fd"] = True
+                n_f += 1
+    say(f"실적: 종목 {len(per):,}/{len(code):,}개 자료 · 후보 신호 {n_f:,}/{n_c:,}건에 최신 분기 실적 붙음")
+
+
 def prepare_sectors(S: dict, cache: Path, market: str = "kr") -> None:
     """앱의 '섹터 점유율'과 같은 방식: 날마다 후보(트렌드 템플릿+RS70+유동성 통과) 중 섹터별 종목 수를 세어 상위 섹터를 고릅니다.
     섹터는 트레이딩뷰 분류(지금 상장 종목). 상장폐지 종목은 한국거래소 업종명 → 지금 상장 종목에서 그 업종이 가장 많이 속한
@@ -1539,6 +1603,14 @@ SEL_TOK = {
     "T8": lambda c: c["lastc"] <= 0.08, "T12": lambda c: c["lastc"] <= 0.12,
     "D30": lambda c: c["depth"] <= 0.30,
     "RS85": lambda c: c["rs"] >= 85, "RS90": lambda c: c["rs"] >= 90,
+    # 실적(DART, 신호일 전에 공시된 최신 분기, 전년 동기 대비) — fd = 실적 자료 있음
+    "FD": lambda c: c.get("fd", False),
+    "EN0": lambda c: (not c.get("fd")) or c["eg"] >= 0,                    # 영업이익 감소 종목만 제외(자료 없으면 통과)
+    "EG25": lambda c: c.get("fd", False) and c["eg"] >= 0.25,             # 영업이익 +25% 이상(흑자 전환 포함)
+    "EGS": lambda c: c.get("fd", False) and c["eg"] >= 0.25 and c["sg"] >= 0.15,       # + 매출 +15% 이상
+    "EGA": lambda c: c.get("fd", False) and c["eg"] >= 0.25 and c["sg"] >= 0.15 and c["eg"] > c["egp"],   # + 증가율 가속
+    "EG2": lambda c: c.get("fd", False) and c["eg"] >= 0.25 and c["egp"] >= 0.25,      # 2분기 연속 +25%
+    "NG25": lambda c: c.get("fd", False) and c["ng"] >= 0.25,             # 순이익 +25% 이상
     "SB": lambda c: c["rng"] >= 0.75,
     "UD12": lambda c: c["ud"] >= 1.2, "UD15": lambda c: c["ud"] >= 1.5,
     "LQ100": lambda c: c["liq"] >= 100e8, "LQ300": lambda c: c["liq"] >= 300e8,
@@ -1914,6 +1986,8 @@ def main() -> int:
     prepare_idle(S, D, a.market)
     if a.keys and "|SC" in a.keys:
         prepare_sectors(S, cache, a.market)
+    if a.keys and a.market == "kr" and any(t in a.keys for t in ("FD", "EN0", "EG", "NG25")):
+        prepare_fund(S, cache)
     if a.keys and ("B:W" in a.keys or "B:E1W" in a.keys):
         wn = sorted({k.split("|")[0][2:].replace("E1W", "W") for k in a.keys.split(",") if k.strip().startswith(("B:W", "B:E1W"))})
         build_stage(S, D, a.market, wn)
