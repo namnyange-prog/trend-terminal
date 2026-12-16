@@ -1,0 +1,28 @@
+name: probe-index
+on:
+  push:
+    branches: [probe-index]
+permissions:
+  contents: read
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TZ: Asia/Seoul
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q -r requirements.txt holidays
+      - uses: actions/cache/restore@v4
+        with:
+          path: trend_data/cache
+          key: data-${{ github.run_id }}
+          restore-keys: data-
+      - run: python tools/probe_index.py
+      - run: |
+          python tools/live.py --dry --force --state /tmp/lst > /tmp/out.txt 2>&1; echo "종료 코드 $?"
+          grep -E "^지금|^주문표 2|^  · \^|^시장:|지수|Error" /tmp/out.txt

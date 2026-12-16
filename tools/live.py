@@ -122,11 +122,7 @@ def load_kr_live(cache: Path, live_start: dt.date | None = None) -> dict:
         d = d.dropna(subset=["Close"])
         if len(d) and d.index[-1] < C.index[-1]:       # 지수가 종목 시세보다 늦으면 야후로 빈 날을 채움(시장 상태가 하루 밀리지 않게)
             try:
-                p, _ = ts.yf_download_ex([ysym], str((d.index[-1] - pd.Timedelta(days=10)).date()), chunk=1)
-                y_ = pd.DataFrame({"Close": p["Close"][ysym], "Volume": p["Volume"][ysym]}).dropna(subset=["Close"])
-                y_.index = pd.to_datetime(y_.index).tz_localize(None).normalize()
-                add = y_[(y_.index > d.index[-1]) & (y_.index <= C.index[-1])]
-                d = pd.concat([d, add[d.columns.intersection(add.columns)]])
+                d = ts.fill_index_tail(d, ysym, C.index[-1])
             except Exception as e:  # noqa: BLE001
                 log(f"  ! {key} 지수 보충 실패: {e!r}")
         idx[key] = d
