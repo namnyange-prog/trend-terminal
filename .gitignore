@@ -8,3 +8,6 @@ __pycache__/
 .venv/
 autotrade/
 kis_token.json
+__pycache__/
+alt_cache/
+alt_met/

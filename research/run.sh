@@ -1,2 +1,2 @@
 set -e
-python research/alt_hind.py
+python research/flow_dev.py

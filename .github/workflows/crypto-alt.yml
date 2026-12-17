@@ -7,54 +7,21 @@ permissions:
   contents: read
 concurrency:
   group: crypto-alt
-env:
-  PYTHONUTF8: "1"
 jobs:
-  base:
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: {python-version: "3.12"}
-      - run: pip install -q pandas numpy pyarrow requests
-      - uses: actions/cache/restore@v4
-        with:
-          path: alt_cache
-          key: none
-          restore-keys: alt-data-
-      - run: python research/alt_data2.py base
-      - uses: actions/cache/save@v4
-        with: {path: alt_cache, key: altbase-v2}
-      - uses: actions/upload-artifact@v4
-        with: {name: todo, path: todo.parquet, retention-days: 1}
-  metrics:
-    needs: base
+  run:
     runs-on: ubuntu-latest
     timeout-minutes: 120
-    strategy:
-      matrix: {shard: [0, 1, 2, 3, 4, 5, 6, 7]}
+    env:
+      PYTHONUTF8: "1"
+      PYTHONWARNINGS: ignore
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
-      - run: pip install -q pandas numpy pyarrow requests
-      - uses: actions/download-artifact@v4
-        with: {name: todo}
-      - run: python research/alt_data2.py metrics ${{ matrix.shard }} 8
-      - uses: actions/upload-artifact@v4
-        with: {name: "met-${{ matrix.shard }}", path: "met_*.parquet", retention-days: 1}
-  merge:
-    needs: metrics
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: {python-version: "3.12"}
-      - run: pip install -q pandas numpy pyarrow requests
-      - uses: actions/download-artifact@v4
-        with: {pattern: "met-*", merge-multiple: true}
+      - run: pip install -q pandas numpy pyarrow requests scikit-learn
+      - uses: actions/cache/restore@v4
+        with: {path: alt_cache, key: altbase-v2, fail-on-cache-miss: true}
+      - uses: actions/cache/restore@v4
+        with: {path: alt_met, key: altmet-v1, fail-on-cache-miss: true}
       - name: 연구
-        run: python research/alt_data2.py merge
-      - uses: actions/cache/save@v4
-        with: {path: alt_met, key: altmet-v1}
+        run: bash research/run.sh
