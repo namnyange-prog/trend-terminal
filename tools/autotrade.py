@@ -537,7 +537,9 @@ class Trader:
             self.send("preopen", idle, "sell", q, market=True, why="매수 자금")
 
     def market_opened(self) -> bool:
-        return self.kis.price(PROBE)["oprc"] > 0
+        """정규장 시가가 잡혔는지: 시가와 오늘 누적 거래량이 모두 있어야 함(장 전 값·전날 값에 속지 않게)."""
+        p = self.kis.price(PROBE)
+        return p["oprc"] > 0 and p.get("vol", 1) > 0
 
     def job_buys(self) -> None:
         d = today()
@@ -572,7 +574,7 @@ class Trader:
                 continue
             r, px = self.basis(code, o.get("close") or 0)
             lim, stp = floor_tick(o["limit"] * r), floor_tick(o["stop"] * r)
-            op = px["oprc"]
+            op = px["oprc"] if px.get("vol", 1) > 0 else 0.0         # 오늘 거래가 없으면 아직 시가 없음(VI·거래 정지)
             if op <= 0 and tries < 9 and now_kst() < o_t + dt.timedelta(minutes=4):
                 queue.append((o, tries + 1))                       # VI 등으로 이 종목만 시가가 늦음 → 뒤로 미뤄 다시
                 if all(t > 0 for _, t in queue):

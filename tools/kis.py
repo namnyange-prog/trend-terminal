@@ -156,7 +156,7 @@ class KIS:
         o = d.get("output") or {}
         f = lambda k: float(o.get(k) or 0)  # noqa: E731
         return {"prpr": f("stck_prpr"), "oprc": f("stck_oprc"), "hgpr": f("stck_hgpr"), "lwpr": f("stck_lwpr"),
-                "sdpr": f("stck_sdpr"), "name": o.get("hts_kor_isnm", "")}
+                "sdpr": f("stck_sdpr"), "vol": f("acml_vol"), "name": o.get("hts_kor_isnm", "")}
 
     def holidays(self, day: dt.date) -> dict:
         """{'YYYY-MM-DD': 개장일 여부} — 기준일부터 약 한 달. 하루 한 번만 부르기(증권사 권장)."""
