@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 
 import requests
+from urllib3.exceptions import NewConnectionError
 
 BASE = {"paper": "https://openapivts.koreainvestment.com:29443", "real": "https://openapi.koreainvestment.com:9443"}
 TR = {  # (실전, 모의)
@@ -39,6 +40,14 @@ class KISError(RuntimeError):
     def __init__(self, code: str, msg: str, tr: str = ""):
         super().__init__(f"{tr} {code} {msg}".strip())
         self.code, self.msg, self.tr = code, msg, tr
+
+
+def _not_sent(e: Exception) -> bool:
+    """증권사에 닿기 전에 실패했는가(연결 자체가 안 됨) → 다시 보내도 같은 주문이 두 번 들어갈 수 없음."""
+    if isinstance(e, requests.exceptions.ConnectTimeout):
+        return True
+    why = getattr(e.args[0], "reason", None) if e.args else None
+    return isinstance(why, NewConnectionError)
 
 
 class KIS:
@@ -112,6 +121,7 @@ class KIS:
         return TR[name][0 if self.env == "real" else 1]
 
     def _req(self, method: str, path: str, tr: str, params: dict | None = None, body: dict | None = None, tr_cont: str = "") -> tuple[dict, dict]:
+        order = tr in ("buy", "sell")            # 주문은 응답이 끊겨도 이미 접수됐을 수 있음 → 여기서 다시 보내지 않고 NET 오류로 알림
         for attempt in range(4):
             with _RATE_LOCK:
                 w = _RATE_LAST[0] + self.gap - time.time()
@@ -126,14 +136,14 @@ class KIS:
                 else:
                     r = self.s.post(self.base + path, headers=h, data=json.dumps(body), timeout=10)
             except requests.RequestException as e:
-                if attempt == 3:
+                if attempt == 3 or (order and not _not_sent(e)):
                     raise KISError("NET", type(e).__name__, tr) from e
                 time.sleep(1 + attempt)
                 continue
             try:
                 d = r.json()
             except ValueError:
-                d = {"rt_cd": "9", "msg_cd": str(r.status_code), "msg1": "응답 해석 실패"}
+                d = {"rt_cd": "9", "msg_cd": "NET" if order else str(r.status_code), "msg1": f"응답 해석 실패(HTTP {r.status_code})"}
             code = str(d.get("msg_cd", ""))
             if code == "EGW00201":                    # 초당 거래건수 초과 → 잠시 뒤 다시
                 time.sleep(1.0 + attempt)

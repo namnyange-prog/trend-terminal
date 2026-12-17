@@ -391,6 +391,16 @@ class Trader:
         return r, px
 
     # ───── 주문(기록·한도·중복 방지) ─────
+    def find_sent(self, key: str, code: str, side: str, qty: int) -> dict | None:
+        """보냈지만 응답을 못 받은 주문을 증권사 오늘 주문 목록에서 찾아 기록(우리가 아는 주문 번호는 뺌)."""
+        known = {r.get("odno") for r in self.S.today_journal() if r.get("odno")}
+        for f in self.kis.fills(today()):
+            if f["code"] == code and f["side"] == side and f["qty"] == int(qty) and f["odno"] not in known and not f["orig"]:
+                self.S.journal({"key": key, "ok": True, "odno": f["odno"], "orgno": f["orgno"], "recovered": True})
+                self.S.log(f"끊겼던 주문 확인: {key} → {f['odno']}")
+                return {"odno": f["odno"], "orgno": f["orgno"]}
+        return None
+
     def send(self, job: str, code: str, side: str, qty: int, price: float = 0, market: bool = False, why: str = "",
              cap_value: float | None = None) -> dict | None:
         key = f"{job}|{code}|{side}|{why}"
@@ -400,12 +410,9 @@ class Trader:
             self.S.log(f"이미 낸 주문: {key}")
             return None
         if any(r.get("key") == key and r.get("stage") == "intent" for r in J) and not done and not self.dry:
-            known = {r.get("odno") for r in J if r.get("odno")}       # 보내다 끊긴 주문: 증권사 주문 목록에서 찾기
-            for f in self.kis.fills(today()):
-                if f["code"] == code and f["side"] == side and f["qty"] == int(qty) and f["odno"] not in known and not f["orig"]:
-                    self.S.journal({"key": key, "ok": True, "odno": f["odno"], "orgno": f["orgno"], "recovered": True})
-                    self.S.log(f"끊겼던 주문 확인: {key} → {f['odno']}")
-                    return {"odno": f["odno"], "orgno": f["orgno"]}
+            got = self.find_sent(key, code, side, qty)                # 보내다 끊긴 주문: 증권사 주문 목록에서 찾기
+            if got:
+                return got
         with self.S.lock:
             n_day = self.S.st["orders_day"].get(str(today()), 0)
             over = n_day >= MAX_ORDERS_DAY
@@ -426,6 +433,22 @@ class Trader:
         try:
             r = self.kis.order(code, side, int(qty), price, market)
         except KISError as e:
+            if e.code == "NET":                                       # 응답이 끊김 → 접수됐을 수 있으니 다시 보내지 않고 주문 목록에서 확인
+                seen = False
+                for _ in range(3):
+                    time.sleep(2)
+                    try:
+                        got = self.find_sent(key, code, side, qty)
+                        seen = True
+                    except KISError:
+                        continue
+                    if got:
+                        return got
+                self.alert_once(f"net{job}{code}{side}", f"⚠ {'매수' if side == 'buy' else '매도'} {self.name(None, code)} {qty}주 주문 중 연결이 끊겼고"
+                                                         " 접수를 확인하지 못했습니다. 증권사 앱에서 주문 내역을 확인해 주세요.")
+                if not seen:                                          # 조회도 안 됨 → '보내는 중'으로 남겨 다음 시도 때 먼저 찾아봄
+                    self.S.log(f"주문 접수 확인 못 함 {side} {code}: {e}")
+                    return None
             self.S.journal(dict(rec, ok=False, err=str(e)))
             self.S.log(f"주문 실패 {side} {code}: {e}")
             self.alert_once(f"fail{job}{code}{side}", f"⚠ 주문 실패: {'매수' if side == 'buy' else '매도'} {self.name(None, code)} {qty}주 — {e.msg or e.code}")
