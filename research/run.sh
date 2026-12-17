@@ -1,2 +1,2 @@
 set -e
-python research/alt_robust.py
+python research/alt_final.py
