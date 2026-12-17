@@ -31,10 +31,10 @@ jobs:
           python tests/test_autotrade.py
           if ($LASTEXITCODE -ne 0) { throw '실행기 시험 실패' }
 
-      - name: 설치(파이썬도 새로 받아서) — 사용자와 같은 Windows PowerShell 5.1
+      - name: 설치 — 사용자와 같은 Windows PowerShell 5.1
         shell: powershell
         run: |
-          $env:TT_CI = '1'; $env:TT_SRC = (Get-Location).Path; $env:TT_FORCE_PYDL = '1'
+          $env:TT_CI = '1'; $env:TT_SRC = (Get-Location).Path
           Get-Content deploy/windows/install.ps1 -Raw -Encoding UTF8 | iex
 
       - name: 설치 결과(작업·계정·권한)
@@ -57,7 +57,7 @@ jobs:
           DART_API_KEY: ${{ secrets.DART_API_KEY }}
         run: |
           $env:PYTHONIOENCODING = 'utf-8'
-          C:\TrendTerminal\venv\Scripts\python.exe -X utf8 tests/win_check.py C:\TrendTerminal
+          C:\TrendTerminal\python\python.exe -X utf8 tests/win_check.py C:\TrendTerminal
           if ($LASTEXITCODE -ne 0) { throw '설치 점검 실패' }
 
       - name: 작업을 끄면 자식까지 모두 꺼지고, 다시 켜면 돌아옴 / 같은 줄 다시 실행(업데이트)
@@ -74,7 +74,7 @@ jobs:
           for ($i = 0; $i -lt 40; $i++) { Start-Sleep 2; try { Invoke-WebRequest http://127.0.0.1:8787/api/me -UseBasicParsing -TimeoutSec 3 | Out-Null; $ok = $true; break } catch {} }
           if (-not $ok) { throw '다시 켜지지 않음' }
           '다시 켜짐'
-          $env:TT_CI = '1'; $env:TT_SRC = (Get-Location).Path; Remove-Item Env:TT_FORCE_PYDL -ErrorAction SilentlyContinue
+          $env:TT_CI = '1'; $env:TT_SRC = (Get-Location).Path
           Get-Content deploy/windows/install.ps1 -Raw -Encoding UTF8 | iex
           if (-not (Select-String -Path C:\TrendTerminal\autotrade\.env -Pattern 'KIS_PAPER_CANO=00000000' -Quiet)) { throw '업데이트 때 설정이 지워짐' }
           '업데이트 뒤에도 설정 유지'

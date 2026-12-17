@@ -6,7 +6,7 @@
 
 폴더(설치 기본값)
   C:\\TrendTerminal\\app        이 저장소(코드)
-  C:\\TrendTerminal\\venv       파이썬 패키지
+  C:\\TrendTerminal\\python     이 프로그램 전용 파이썬(+패키지)
   C:\\TrendTerminal\\autotrade  설정(.env)·기록 — AUTOTRADE_HOME
 
   · 이 감시기가 꺼지면(작업 끝내기·업데이트) 자식 프로세스도 같이 꺼지도록 윈도우 Job 개체에 묶습니다.
@@ -31,7 +31,7 @@ KST = dt.timezone(dt.timedelta(hours=9))
 
 
 def venv_python() -> str:
-    for p in (BASE / "venv" / "Scripts" / "python.exe", BASE / "venv" / "bin" / "python"):
+    for p in (BASE / "python" / "python.exe", BASE / "venv" / "Scripts" / "python.exe", BASE / "venv" / "bin" / "python"):
         if p.exists():
             return str(p)
     return sys.executable

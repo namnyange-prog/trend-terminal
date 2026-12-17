@@ -4,7 +4,7 @@
 #     irm https://raw.githubusercontent.com/namnyange-prog/trend-terminal/main/deploy/windows/install.ps1 | iex
 #
 # 하는 일
-#   1) 코드 받기(C:\TrendTerminal\app)  2) 파이썬·패키지(C:\TrendTerminal\venv)  3) 설정 폴더(C:\TrendTerminal\autotrade, 키는 여기만)
+#   1) 코드 받기(C:\TrendTerminal\app)  2) 전용 파이썬·패키지(C:\TrendTerminal\python)  3) 설정 폴더(C:\TrendTerminal\autotrade, 키는 여기만)
 #   4) 터미널 비밀번호  5) 잠자기 끄기·업데이트 재부팅 시간·시계 맞추기  6) 컴퓨터가 켜지면 자동 시작(작업 스케줄러, 로그인 전에도)
 #   7) 바탕화면 바로가기  8) (원하면) 휴대폰에서 보기 — Tailscale(내 기기끼리만 연결)
 #
@@ -19,11 +19,11 @@ $env:PYTHONUTF8 = '1'; $env:PYTHONIOENCODING = 'utf-8'
 
 $URL   = 'https://raw.githubusercontent.com/namnyange-prog/trend-terminal/main/deploy/windows/install.ps1'
 $ZIP   = 'https://codeload.github.com/namnyange-prog/trend-terminal/zip/refs/heads/main'
-$PYURL = 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe'
+$PYVER = '3.12.10'
+$PYURL = "https://www.nuget.org/api/v2/package/python/$PYVER"     # 설치 프로그램 없이 풀기만 하는 공식 파이썬 묶음(NuGet)
 $TSURL = 'https://pkgs.tailscale.com/stable/tailscale-setup-latest.exe'
 $BASE  = if ($env:TT_BASE) { $env:TT_BASE } else { 'C:\TrendTerminal' }
 $APP   = Join-Path $BASE 'app'
-$VENV  = Join-Path $BASE 'venv'
 $AH    = Join-Path $BASE 'autotrade'
 $TASK  = 'TrendTerminal'
 $PORT  = 8787
@@ -73,7 +73,7 @@ if ($env:TT_UNINSTALL) {
   $ts = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
   if (Test-Path $ts) { Quiet $ts @('serve', '--http=80', 'off') }
   Remove-Item (Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) '자동매매 터미널.url') -ErrorAction SilentlyContinue
-  Remove-Item $APP, $VENV -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Item $APP, (Join-Path $BASE 'python'), (Join-Path $BASE 'venv') -Recurse -Force -ErrorAction SilentlyContinue
   Ok "지웠습니다. 설정·기록은 $AH 에 남겨 두었습니다(필요 없으면 직접 지우세요)."
   $env:TT_UNINSTALL = $null
   return
@@ -113,30 +113,30 @@ try {
   if (-not (Test-Path (Join-Path $APP 'tools\autotrade.py'))) { throw '프로그램 파일이 없습니다' }
   Ok $APP
 
-  # 3) 파이썬(모든 사용자용 — 실행 계정이 읽을 수 있어야 함)
+  # 3) 파이썬: 이 프로그램 전용(C:\TrendTerminal\python). 컴퓨터에 깔린 다른 파이썬과 섞이지 않음
   Step '3/8 파이썬 준비(처음엔 몇 분)'
-  $py = $null
-  foreach ($v in '312', '313', '311', '310') {
-    $c = Join-Path $env:ProgramFiles "Python$v\python.exe"
-    if (Test-Path $c) { $py = $c; break }
+  $PYDIR = Join-Path $BASE 'python'
+  $py = Join-Path $PYDIR 'python.exe'
+  $ver = $null
+  if (Test-Path $py) { $ver = (& $py -c "import sys;print('%d.%d.%d' % sys.version_info[:3])") }
+  if ($ver -ne $PYVER) {
+    Say "파이썬 $PYVER 내려받는 중…"
+    $tmp2 = Join-Path $env:TEMP ('tt-py-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $tmp2 | Out-Null
+    Invoke-WebRequest -Uri $PYURL -OutFile (Join-Path $tmp2 'py.zip') -UseBasicParsing
+    Expand-Archive -Path (Join-Path $tmp2 'py.zip') -DestinationPath (Join-Path $tmp2 'x') -Force
+    if (-not (Test-Path (Join-Path $tmp2 'x\tools\python.exe'))) { throw '파이썬 묶음 형식이 예상과 다릅니다' }
+    if (Test-Path $PYDIR) { Remove-Item $PYDIR -Recurse -Force }
+    Move-Item (Join-Path $tmp2 'x\tools') $PYDIR
+    Remove-Item $tmp2 -Recurse -Force -ErrorAction SilentlyContinue
+    $ver = (& $py -c "import sys;print('%d.%d.%d' % sys.version_info[:3])")
+    if ($ver -ne $PYVER) { throw "파이썬 확인 실패($ver)" }
   }
-  if ($env:TT_FORCE_PYDL) { $py = $null }
-  if (-not $py) {
-    Say '파이썬 3.12 내려받아 설치 중…'
-    $pexe = Join-Path $env:TEMP 'python-3.12.10-amd64.exe'
-    Invoke-WebRequest -Uri $PYURL -OutFile $pexe -UseBasicParsing
-    $p = Start-Process -FilePath $pexe -Wait -PassThru -ArgumentList @('/quiet', 'InstallAllUsers=1', 'PrependPath=0', 'Include_test=0', 'Include_launcher=0', 'Include_doc=0', 'Shortcuts=0', 'AssociateFiles=0')
-    if ($p.ExitCode -ne 0) { throw "파이썬 설치 실패(코드 $($p.ExitCode))" }
-    $py = Join-Path $env:ProgramFiles 'Python312\python.exe'
-    if (-not (Test-Path $py)) { throw '파이썬 설치 위치를 찾지 못했습니다' }
-  }
-  $cfg = Join-Path $VENV 'pyvenv.cfg'
-  if ((Test-Path $cfg) -and -not ((Get-Content $cfg -Raw) -match [regex]::Escape((Split-Path $py)))) { Remove-Item $VENV -Recurse -Force }
-  if (-not (Test-Path (Join-Path $VENV 'Scripts\python.exe'))) { Run $py @('-m', 'venv', $VENV) '가상환경 만들기' }
-  $vpy = Join-Path $VENV 'Scripts\python.exe'
-  Run $vpy @('-m', 'pip', 'install', '-q', '--disable-pip-version-check', '--upgrade', 'pip') 'pip 업데이트'
-  Run $vpy @('-m', 'pip', 'install', '-q', '--disable-pip-version-check', '-r', (Join-Path $APP 'requirements.txt')) '패키지 설치'
-  Ok ((& $vpy --version) + ' · 패키지 설치됨')
+  Run $py @('-m', 'pip', 'install', '-q', '--disable-pip-version-check', '--no-warn-script-location', '--upgrade', 'pip') 'pip 업데이트'
+  Run $py @('-m', 'pip', 'install', '-q', '--disable-pip-version-check', '--no-warn-script-location', '-r', (Join-Path $APP 'requirements.txt')) '패키지 설치'
+  Remove-Item (Join-Path $BASE 'venv') -Recurse -Force -ErrorAction SilentlyContinue
+  $vpy = $py
+  Ok "파이썬 $ver · 패키지 설치됨"
 
   # 4) 설정 파일·비밀번호
   Step '4/8 설정 파일·터미널 비밀번호'
