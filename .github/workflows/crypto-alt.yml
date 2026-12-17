@@ -1,0 +1,35 @@
+name: crypto-alt
+# 알트코인 전략 연구(개발용 브랜치). 주문·알림 없음, 결과는 실행 기록에만.
+on:
+  push:
+    branches: [crypto-alt]
+permissions:
+  contents: read
+concurrency:
+  group: crypto-alt
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q pandas numpy pyarrow requests
+      - uses: actions/cache/restore@v4
+        with:
+          path: alt_cache
+          key: alt-data-${{ github.run_id }}
+          restore-keys: alt-data-
+      - name: 자료 받기(없을 때만)
+        run: python research/alt_data.py
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: alt_cache
+          key: alt-data-${{ github.run_id }}
+      - name: 연구
+        run: bash research/run.sh
