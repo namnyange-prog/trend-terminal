@@ -2,7 +2,7 @@ name: live-signals
 # 한국장 마감 뒤 '다음 거래일 주문표'를 텔레그램으로 보냅니다(사람이 읽는 용도). 주문은 클라우드 서버의 tools/autotrade.py가 냅니다.
 # 필요한 설정(Settings → Secrets and variables → Actions):
 #   Secrets  TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, DART_API_KEY(실적 조건)
-#   Variables LIVE_START_B(B 균형형 모델 장부 시작일 = 자동매매 첫 주문일, 비우면 2026-12-21)
+#   Variables LIVE_START_B(한 계좌 균형형 모델 장부 시작일 = 자동매매 첫 주문일, 비우면 2026-12-21)
 # 실행 기록은 공개라서 종목·비중은 남기지 않고 수만 찍습니다. 금액·증권사 키는 이 저장소에 두지 않습니다.
 on:
   # GitHub 예약 실행은 수십 분~수 시간 늦거나 빠질 수 있어 여러 번 시도하고, 같은 시세로는 한 번만 보냄

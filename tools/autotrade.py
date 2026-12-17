@@ -1,5 +1,8 @@
 # -*- coding: utf-8 -*-
-"""B 균형형 자동매매 실행기 — 클라우드 서버에서 상주(systemd)하며 한국투자증권·업비트에 주문을 냅니다.
+"""한 계좌 균형형 자동매매 실행기 — 클라우드 서버에서 상주(systemd)하며 한국투자증권 계좌 하나에 주문을 냅니다.
+
+자본 크기: 모든 주문 크기는 그 시각 계좌 총평가액(주식+ETF+예수금)을 다시 조회해 비중 × 총평가액으로 정합니다.
+수익이 나면 다음 매수부터 커지고, 손실이 나면 작아집니다(입금·출금도 바로 반영).
 
 하루 흐름(한국 시간, 거래일):
   16:20~21:00  주문 계획 만들기(tools/live.py) → 텔레그램으로 '내일 자동 주문 예정' 요약
@@ -8,18 +11,18 @@
   09:00:30     시가 확인 뒤 매수(시가 ≤ 지정가, 시가 > 손절가일 때만 지정가 주문, 빠지면 예비 종목)
   09:06        미체결 매수 취소 · 체결분을 자동매매 보유 목록에 기록
   09:10        남은 현금을 한국 몫 쉬는 돈 ETF(금 또는 단기채)로
-  09:15        (매월 첫 거래일·처음 시작한 날) ETF 리밸런싱: S&P500 24 · 금 14 · 국채10년 5 · 한국 몫 48(주식+쉬는 돈)
+  09:15        (매월 첫 거래일·처음 시작한 날) ETF 리밸런싱: S&P500 35 · 금 15 · 달러 5 · 한국 몫 45(주식+쉬는 돈)
   09:01~15:19  손절 감시(20초마다 현재가 ≤ 손절가면 시장가 매도)
   15:40        잔고 대조·하루 보고
-매일 09:03   비트코인(업비트): 전날 일봉 종가가 200일선 위면 보유, 아래면 원화
 
 안전장치: 모의투자 기본(KIS_ENV=paper) · 실전은 ALLOW_REAL=yes 필요 · 텔레그램 /멈춤(신규 매수·리밸런싱 중지, 손절·규칙 매도는 계속)
 · 같은 작업은 하루 한 번 · 주문 하나 한도 · 연속 오류 5번이면 자동 멈춤 · 사람이 산 종목은 건드리지 않음(자동매매가 산 종목만 관리)
+(전략 비중·ETF 코드는 tools/live.py가 만든 계획 파일 값을 씀)
 
 사용:
-  python tools/autotrade.py check            # 연결 점검(주문 없음): 토큰·잔고·현재가·업비트·텔레그램
+  python tools/autotrade.py check            # 연결 점검(주문 없음): 토큰·잔고·현재가·텔레그램
   python tools/autotrade.py plan             # 주문 계획 만들기(주문 없음)
-  python tools/autotrade.py job 이름 [--dry]  # 작업 하나만(preopen, buys, cancel, sweep, rebalance, monitor, close, btc)
+  python tools/autotrade.py job 이름 [--dry]  # 작업 하나만(preopen, buys, cancel, sweep, rebalance, monitor, close)
   python tools/autotrade.py run              # 상주 실행(서버)
 설정: $AUTOTRADE_HOME/.env (기본 ~/autotrade/.env) — 키·계좌번호는 여기에만. 이 저장소(공개)에는 절대 넣지 않음.
 """
@@ -41,12 +44,12 @@ import requests
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from kis import KIS, KISError, ceil_tick, floor_tick, tick_etf  # noqa: E402
-from upbit import Upbit, UpbitError  # noqa: E402
 
 KST = dt.timezone(dt.timedelta(hours=9))
-W = {"KR": 0.48, "SPX": 0.24, "GOLD": 0.14, "KTB": 0.05, "BTC": 0.09}          # tools/live.py와 같아야 함(계획 파일 값을 우선)
-ETF = {"SPX": "360750", "GOLD": "411060", "KTB": "148070", "BOND": "153130"}
-ETF_NAME = {"360750": "S&P500 ETF", "411060": "금현물 ETF", "148070": "국고채10년 ETF", "153130": "단기채 ETF"}
+W = {"KR": 0.45, "SPX": 0.35, "GOLD": 0.15, "USD": 0.05}          # tools/live.py와 같음(계획 파일 값을 우선)
+ETF = {"SPX": "360750", "GOLD": "411060", "USD": "261240", "NDX": "133690", "KTB": "148070", "BOND": "153130"}
+ETF_NAME = {"360750": "S&P500 ETF", "411060": "금현물 ETF", "261240": "달러선물 ETF", "133690": "나스닥100 ETF",
+            "148070": "국고채10년 ETF", "153130": "단기채 ETF"}
 MAX_STOCK_PCT = 0.12          # 종목 하나 매수 한도: 전체의 12%(모델 최대 약 9.6%)
 MAX_ETF_PCT = 0.70            # ETF 주문 하나 한도: 전체의 70%(처음 시작한 날 금 14% + 한국 몫 쉬는 돈 약 48%를 한 번에 사는 경우)
 MAX_ORDERS_DAY = 40
@@ -77,7 +80,7 @@ class Store:
         self.sf = self.d / "state.json"
         self.st = json.loads(self.sf.read_text()) if self.sf.exists() else {}
         for k, v in (("halt", False), ("halt_reason", ""), ("tg_offset", 0), ("done", {}), ("owned", {}), ("eq_hist", {}),
-                     ("err", 0), ("plan_try", {}), ("init_done", False), ("btc_on", None), ("alerts", {})):
+                     ("err", 0), ("plan_try", {}), ("init_done", False), ("alerts", {})):
             self.st.setdefault(k, v)
 
     def save(self) -> None:
@@ -160,8 +163,6 @@ class Trader:
             raise SystemExit("실전(KIS_ENV=real)은 .env에 ALLOW_REAL=yes가 있어야 합니다.")
         self.dry = dry
         self.kis = KIS.from_env(self.S.d / "kis_token.json")
-        ak, sk = os.environ.get("UPBIT_ACCESS_KEY", ""), os.environ.get("UPBIT_SECRET_KEY", "")
-        self.up = Upbit(ak, sk) if ak and sk else None
         self.limit = float(os.environ.get("CAPITAL_LIMIT", "0") or 0)
         self.n_orders = 0
         self._plan_cache: tuple[str, dict] | None = None
@@ -203,9 +204,11 @@ class Trader:
         return d
 
     def weights(self, plan: dict | None) -> dict:
-        w = dict(W)
-        if plan and plan.get("weights"):
-            w.update(plan["weights"])
+        w = dict(plan["weights"]) if plan and plan.get("weights") else dict(W)
+        if plan and plan.get("etf"):
+            for k, v in plan["etf"].items():
+                ETF[k] = v[0]
+                ETF_NAME.setdefault(v[0], v[1])
         return w
 
     def make_plan(self) -> bool:
@@ -244,33 +247,20 @@ class Trader:
             L.append("  한국 주식 매매 없음")
         L.append(f"  쉬는 돈: {'금 ETF' if d.get('kr_idle') == 'GOLD' else '단기채 ETF'} · 새 진입 크기 ×{d['ddm']:g}"
                  f"{' · 내일 월초 리밸런싱' if d.get('rebalance') else ''}")
-        if d.get("btc"):
-            L.append(f"  비트코인 200일선 {'위' if d['btc']['on'] else '아래'}({d['btc']['gap'] * 100:+.1f}%)")
         if self.S.st["halt"]:
             L.append(f"  ⏸ 멈춤 상태: 신규 매수·리밸런싱 안 함 ({self.S.st['halt_reason']}) — /재개 로 풀기")
         return "\n".join(L)
 
     # ───── 금액 ─────
     def account(self) -> dict:
-        b = self.kis.balance()
-        up_total, btc_val, krw_up, btc_qty = 0.0, 0.0, 0.0, 0.0
-        if self.up and self.env == "real":
-            bal = self.up.balances()
-            krw_up = bal.get("KRW", (0, 0))[0]
-            btc_qty = bal.get("BTC", (0, 0))[0]
-            btc_val = btc_qty * self.up.price() if btc_qty > 0 else 0.0
-            up_total = krw_up + btc_val
-        b.update(up_total=up_total, btc_val=btc_val, krw_up=krw_up, btc_qty=btc_qty)
-        return b
+        return self.kis.balance()
 
     def bases(self, acct: dict, w: dict) -> dict:
-        """kis = 증권 계좌에서 굴릴 금액, total = 전체(증권+업비트). 모의·업비트 없음이면 증권 계좌가 비트코인 뺀 91%라고 봄."""
-        kis_total = acct["total"]
+        """자본 크기 = 지금 계좌 총평가액(매번 새로 조회). 소액 단계면 CAPITAL_LIMIT까지만. kr = 한국 돌파 몫 금액."""
+        total = acct["total"]
         if self.limit > 0:
-            kis_total = min(kis_total, self.limit * (1 - w["BTC"]))
-        total = kis_total + acct["up_total"] if acct["up_total"] > 0 else kis_total / (1 - w["BTC"])
-        kr = kis_total * w["KR"] / (1 - w["BTC"])
-        return {"kis": kis_total, "total": total, "kr": kr}
+            total = min(total, self.limit)
+        return {"kis": total, "total": total, "kr": total * w["KR"]}
 
     # ───── 주문(기록·한도·중복 방지) ─────
     def send(self, job: str, code: str, side: str, qty: int, price: float = 0, market: bool = False, why: str = "",
@@ -365,7 +355,8 @@ class Trader:
         if not h:
             self.S.log(f"매수 자금 부족 {short:,.0f}원, 쉬는 돈 ETF 보유 없음 → 매수 크기를 현금에 맞춤")
             return
-        room = h["value"] - (B["kis"] * w["GOLD"] / (1 - w["BTC"]) if idle == ETF["GOLD"] else 0.0)
+        fixed = sum(B["total"] * v for k, v in w.items() if k != "KR" and ETF.get(k) == idle)     # 고정 몫(예: 금 15%)은 남김
+        room = h["value"] - fixed
         sell_val = min(short, max(room, 0.0))
         q = min(h["sellable"], math.ceil(sell_val / h["price"])) if h["price"] > 0 else 0
         if q > 0:
@@ -484,8 +475,10 @@ class Trader:
         B = self.bases(acct, w)
         H = acct["holdings"]
         stock_val = sum(H[c]["value"] for c in self.S.st["owned"] if c in H)
-        k = B["kis"] / (1 - w["BTC"])
-        tgt = {ETF["SPX"]: k * w["SPX"], ETF["GOLD"]: k * w["GOLD"], ETF["KTB"]: k * w["KTB"], ETF["BOND"]: 0.0}
+        tgt = {ETF["BOND"]: 0.0, ETF["GOLD"]: 0.0}
+        for key_, v in w.items():
+            if key_ != "KR":
+                tgt[ETF[key_]] = tgt.get(ETF[key_], 0.0) + B["total"] * v
         tgt[ETF[idle_key]] += max(B["kr"] - stock_val, 0.0) * 0.99
         band = max(B["kis"] * 0.005, 100_000)
         plan_txt = []
@@ -523,19 +516,7 @@ class Trader:
                         self.S.log(f"리밸런싱 취소 실패 {f['code']}: {e}")
         self.S.st["init_done"] = True
         self.S.save()
-        self.tell("⚖ 리밸런싱: " + (" · ".join(plan_txt) if plan_txt else "차이가 작아 매매 없음"))
-        self.check_btc_drift(acct, B, w)
-
-    def check_btc_drift(self, acct: dict, B: dict, w: dict) -> None:
-        if not (self.up and self.env == "real"):
-            return
-        share = acct["up_total"] / B["total"] if B["total"] > 0 else 0.0
-        band = float(os.environ.get("BTC_BAND", "0.03"))
-        if abs(share - w["BTC"]) > band:
-            amt = (w["BTC"] - share) * B["total"]
-            way = "증권 계좌 → 업비트" if amt > 0 else "업비트 → 증권 계좌"
-            self.tell(f"🔁 이체 필요: 업비트 몫 {share * 100:.1f}% (목표 {w['BTC'] * 100:.0f}%). {way}로 약 {abs(amt) / 1e4:,.0f}만원 옮겨 주세요."
-                      " (거래소 간 이체는 API가 없어 직접 해야 합니다)")
+        self.tell(f"⚖ 리밸런싱(총평가 {B['total'] / 1e4:,.0f}만원 기준): " + (" · ".join(plan_txt) if plan_txt else "차이가 작아 매매 없음"))
 
     def monitor_once(self) -> None:
         owned = self.S.st["owned"]
@@ -590,9 +571,7 @@ class Trader:
         for key, code in ETF.items():
             if code in H:
                 L.append(f"{ETF_NAME[code]} 전체의 {H[code]['value'] / B['total'] * 100:.1f}%")
-        L.append(f"현금(증권) {acct['cash_d2'] / 1e4:,.0f}만")
-        if self.up and self.env == "real":
-            L.append(f"업비트 {acct['up_total'] / 1e4:,.0f}만 (비트코인 {acct['btc_val'] / 1e4:,.0f}만)")
+        L.append(f"현금 {acct['cash_d2'] / 1e4:,.0f}만 · 내일 주문 크기는 이 총평가액 기준으로 다시 계산")
         if plan:
             miss = [p for p in plan["positions"] if not p["exit"] and p["sym"].split(".")[0] not in owned]
             if miss:
@@ -600,47 +579,6 @@ class Trader:
         if self.S.st["halt"]:
             L.append(f"⏸ 멈춤 상태: {self.S.st['halt_reason']}")
         self.tell("\n".join(L))
-
-    def job_btc(self) -> None:
-        sig = btc_signal(self.up)
-        if sig is None:
-            self.alert_once("btcsig", "⚠ 비트코인 시세를 받지 못해 오늘은 비트코인 몫을 그대로 둡니다.")
-            return
-        prev = self.S.st.get("btc_on")
-        self.S.st["btc_on"] = sig["on"]
-        self.S.save()
-        changed = prev is not None and prev != sig["on"]
-        if not (self.up and self.env == "real"):
-            if changed:
-                self.tell(f"₿ 비트코인 200일선 {'위로' if sig['on'] else '아래로'} ({sig['date']} 종가, {sig['gap'] * 100:+.1f}%) → "
-                          f"실전이었다면 업비트 {'매수' if sig['on'] else '전량 매도'}")
-            return
-        bal = self.up.balances()
-        krw = bal.get("KRW", (0, 0))[0]
-        qty = bal.get("BTC", (0, 0))[0]
-        px = self.up.price()
-        val = qty * px
-        if sig["on"] and not self.S.st["halt"] and krw > 10_000 and val < 0.5 * (krw + val):
-            amt = krw * 0.995
-            if self.dry:
-                self.S.log(f"[시험] 업비트 매수 {amt:,.0f}원")
-                return
-            try:
-                self.up.buy_krw(amt)
-                self.S.journal({"key": f"btc|buy|{sig['date']}", "job": "btc", "code": "KRW-BTC", "side": "buy", "krw": amt, "ok": True})
-                self.tell(f"₿ 비트코인 매수 {amt / 1e4:,.0f}만원 (200일선 위 {sig['gap'] * 100:+.1f}%)")
-            except UpbitError as e:
-                self.tell(f"⚠ 업비트 매수 실패: {e}")
-        elif not sig["on"] and val > 5_000:
-            if self.dry:
-                self.S.log(f"[시험] 업비트 매도 {qty:.8f}")
-                return
-            try:
-                self.up.sell(qty)
-                self.S.journal({"key": f"btc|sell|{sig['date']}", "job": "btc", "code": "KRW-BTC", "side": "sell", "qty": qty, "ok": True})
-                self.tell(f"₿ 비트코인 전량 매도 {val / 1e4:,.0f}만원 (200일선 아래 {sig['gap'] * 100:+.1f}%)")
-            except UpbitError as e:
-                self.tell(f"⚠ 업비트 매도 실패: {e}")
 
     # ───── 텔레그램 명령 ─────
     def poll_commands(self) -> None:
@@ -661,7 +599,7 @@ class Trader:
             if t in ("/stop", "/멈춤"):
                 self.S.st["halt"], self.S.st["halt_reason"] = True, "텔레그램 명령"
                 self.S.save()
-                self.tell("⏸ 멈춤: 신규 매수·리밸런싱·비트코인 매수를 하지 않습니다. 손절·규칙 매도는 계속합니다. /재개 로 풀기")
+                self.tell("⏸ 멈춤: 신규 매수·리밸런싱을 하지 않습니다. 손절·규칙 매도는 계속합니다. /재개 로 풀기")
             elif t in ("/resume", "/재개"):
                 self.S.st["halt"], self.S.st["halt_reason"], self.S.st["err"] = False, "", 0
                 self.S.save()
@@ -679,8 +617,8 @@ class Trader:
         try:
             acct = self.account()
             B = self.bases(acct, W)
-            eq = f"전체 {B['total'] / 1e4:,.0f}만원 · 현금(증권) {acct['cash_d2'] / 1e4:,.0f}만"
-        except (KISError, UpbitError) as e:
+            eq = f"총평가 {B['total'] / 1e4:,.0f}만원 · 현금 {acct['cash_d2'] / 1e4:,.0f}만"
+        except KISError as e:
             eq = f"잔고 조회 실패: {e}"
         d = str(now_kst().date())
         return (f"{'모의투자' if self.env == 'paper' else '실전'} · {'⏸ 멈춤(' + self.S.st['halt_reason'] + ')' if self.S.st['halt'] else '▶ 작동 중'}\n{eq}\n"
@@ -702,8 +640,8 @@ class Trader:
             self.S.save()
 
     def loop(self) -> None:
-        self.tell(f"🤖 자동매매 시작 · {'모의투자' if self.env == 'paper' else '⚠ 실전'} · 업비트 {'연결' if self.up and self.env == 'real' else '주문 안 함'}"
-                  f"{f' · 운용 한도 {self.limit / 1e4:,.0f}만원' if self.limit else ''}")
+        self.tell(f"🤖 자동매매 시작 · {'모의투자' if self.env == 'paper' else '⚠ 실전'}"
+                  f"{f' · 운용 한도 {self.limit / 1e4:,.0f}만원' if self.limit else ' · 계좌 총평가액 전부'}")
         sched = [("preopen", dt.time(8, 35), dt.time(8, 58), self.job_preopen), ("buys", dt.time(9, 0, 30), dt.time(9, 4), self.job_buys),
                  ("cancel", dt.time(9, 6), dt.time(9, 30), self.job_cancel), ("sweep", dt.time(9, 10), dt.time(10, 0), self.job_sweep),
                  ("rebalance", dt.time(9, 15), dt.time(11, 0), self.job_rebalance), ("close", dt.time(15, 40), dt.time(18, 0), self.job_close)]
@@ -716,9 +654,6 @@ class Trader:
                 self.poll_commands()
             if d.isoformat() not in self.S.st["done"]:
                 self.n_orders = 0
-            if dt.time(9, 3) <= t < dt.time(12, 0) and not self.S.done("btc"):
-                self.S.mark("btc")
-                self.run_job("btc", self.job_btc)
             if is_trading_day(d):
                 for name, t0, t1, fn in sched:
                     if t0 <= t < t1 and not self.S.done(name):
@@ -735,35 +670,6 @@ class Trader:
                         self.S.save()
                         self.run_job("plan", self.make_plan)
             time.sleep(2)
-
-
-def btc_signal(up: Upbit | None = None) -> dict | None:
-    """비트코인(원화) 마지막 완성 일봉 종가 vs 200일선 — tools/live.py와 같은 계산(야후), 안 되면 업비트 일봉."""
-    try:
-        import pandas as pd
-        import yfinance as yf
-        start = (dt.date.today() - dt.timedelta(days=500)).isoformat()
-        p = yf.download(["BTC-USD", "KRW=X"], start=start, progress=False, auto_adjust=False)["Close"]
-        btc, fx = p["BTC-USD"].dropna(), p["KRW=X"].dropna()
-        btc = btc[btc.index.date < dt.datetime.now(dt.timezone.utc).date()]
-        cal = pd.date_range(btc.index[0], btc.index[-1], freq="D")
-        k = btc.reindex(cal).ffill() * fx.reindex(cal).ffill().bfill()
-        ma = k.rolling(200, min_periods=200).mean()
-        if ma.notna().sum() > 0:
-            return {"date": str(k.index[-1].date()), "on": bool(k.iloc[-1] > ma.iloc[-1]), "gap": float(k.iloc[-1] / ma.iloc[-1] - 1), "src": "yahoo"}
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        u = up or Upbit("", "")
-        c = u.daily_closes()
-        today = now_kst().date().isoformat()
-        c = [x for x in c if x[0] < today]
-        if len(c) >= 200:
-            ma = sum(x[1] for x in c[-200:]) / 200
-            return {"date": c[-1][0], "on": c[-1][1] > ma, "gap": c[-1][1] / ma - 1, "src": "upbit"}
-    except Exception:  # noqa: BLE001
-        pass
-    return None
 
 
 def check(order_test: bool = False) -> int:
@@ -787,16 +693,6 @@ def check(order_test: bool = False) -> int:
         ok = False
         print(f"  ✗ 증권 API: {e}")
         return 1
-    if tr.up:
-        try:
-            bal = tr.up.balances()
-            print(f"  ✓ 업비트 잔고 조회: 원화 {bal.get('KRW', (0, 0))[0]:,.0f}원 · 비트코인 {bal.get('BTC', (0, 0))[0]:.6f}"
-                  + (" (모의 단계라 업비트 주문은 내지 않음)" if env == "paper" else ""))
-        except Exception as e:  # noqa: BLE001
-            ok = False
-            print(f"  ✗ 업비트: {e} (서버 IP를 업비트 API 허용 IP에 등록했는지 확인)")
-    else:
-        print("  · 업비트 키 없음 → 비트코인 몫은 알림만")
     if order_test:
         if env != "paper":
             print("  · 주문 시험은 모의투자에서만 합니다")
@@ -815,8 +711,6 @@ def check(order_test: bool = False) -> int:
             except Exception as e:  # noqa: BLE001
                 ok = False
                 print(f"  ✗ 주문·취소 시험: {e}")
-    s = btc_signal(tr.up)
-    print(f"  {'✓' if s else '✗'} 비트코인 신호: {s}")
     tr.tell("🔧 연결 점검 메시지입니다. 이 메시지가 보이면 텔레그램 연결은 정상입니다.")
     print("  ✓ 텔레그램 점검 메시지 보냄(안 오면 토큰·채팅 번호 확인)")
     return 0 if ok else 1
@@ -836,9 +730,9 @@ def main() -> int:
         return 0 if tr.make_plan() else 1
     if a.cmd == "job":
         fn = {"preopen": tr.job_preopen, "buys": tr.job_buys, "cancel": tr.job_cancel, "sweep": tr.job_sweep, "rebalance": tr.job_rebalance,
-              "monitor": tr.monitor_once, "close": tr.job_close, "btc": tr.job_btc}.get(a.name)
+              "monitor": tr.monitor_once, "close": tr.job_close}.get(a.name)
         if not fn:
-            print("작업 이름: preopen, buys, cancel, sweep, rebalance, monitor, close, btc")
+            print("작업 이름: preopen, buys, cancel, sweep, rebalance, monitor, close")
             return 2
         fn()
         return 0

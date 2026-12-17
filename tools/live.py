@@ -1,10 +1,10 @@
 """매일 장 마감 뒤 '다음 거래일 주문표'를 만들어 텔레그램으로 보냅니다(이 파일은 주문을 내지 않음 — 주문은 tools/autotrade.py).
 
-전략('B 균형형' 실전판, 2026-12 확정):
-  · 한국 돌파 몫 48% — B:E1|ABC|M|XTM|1|V|L4|I:GLEM|S:EN0|DDT|RG:BS2|YB7H|NOM
+전략(한 계좌 균형형, 2026-12 확정 — 한국투자증권 계좌 하나, 모두 원화·국내 상장):
+  · 한국 돌파 몫 45% — B:E1|ABC|M|XTM|1|V|L4|I:GLEM|S:EN0|DDT|RG:BS2|YB7H|NOM
       (신용 없이 · 최근 분기 영업이익이 전년보다 줄어든 종목 제외 · 쉬는 돈은 월말에 금이 200일선 위면 금 ETF, 아니면 단기채 ETF)
-  · S&P500 ETF 24% · 금현물 ETF 14% · 국고채10년 ETF 5% — 매월 첫 거래일 목표 비중으로 리밸런싱(한국투자증권)
-  · 비트코인 9% — 업비트, 비트코인(원화)이 200일선 위일 때만 보유, 아니면 원화. 증권 계좌와 차이가 3%p 넘으면 이체 알림
+  · S&P500 ETF 35% · 금현물 ETF 15% · 미국달러선물 ETF 5% — 매월 첫 거래일 목표 비중으로 리밸런싱
+  모든 비중은 그날 계좌 총평가액 대비(자본 크기는 매일 실제 잔고로 새로 잡음).
 비중은 모두 '계좌 총액 대비 %'로만 냅니다(금액·계좌 정보는 이 저장소에 두지 않음). 실제 수량 = 계좌 총액 × 비중 ÷ 가격.
 
 모델 장부: 시작일(LIVE_START, 첫 주문일)부터 같은 규칙으로 매일 처음부터 다시 계산합니다(저장할 상태 없음, 늘 같은 결과).
@@ -33,11 +33,9 @@ import trend_screener as ts  # noqa: E402
 import backtest as bt  # noqa: E402
 
 KEY = "B:E1|ABC|M|XTM|1|V|L4|I:GLEM|S:EN0|DDT|RG:BS2|YB7H|NOM"
-WEIGHTS = {"KR": 0.48, "SPX": 0.24, "GOLD": 0.14, "KTB": 0.05, "BTC": 0.09}
-ETF = {"SPX": ("360750", "TIGER 미국S&P500"), "GOLD": ("411060", "ACE KRX금현물"), "KTB": ("148070", "국고채10년 ETF"),
-       "BOND": ("153130", "KODEX 단기채권")}
-BTC_BAND = 0.03          # 업비트 몫이 목표에서 3%p 넘게 벗어나면 이체 알림
-BTC_MA = 200
+WEIGHTS = {"KR": 0.45, "SPX": 0.35, "GOLD": 0.15, "USD": 0.05}
+ETF = {"SPX": ("360750", "TIGER 미국S&P500"), "GOLD": ("411060", "ACE KRX금현물"), "USD": ("261240", "KODEX 미국달러선물"),
+       "NDX": ("133690", "TIGER 미국나스닥100"), "KTB": ("148070", "국고채10년 ETF"), "BOND": ("153130", "KODEX 단기채권")}
 KST = dt.timezone(dt.timedelta(hours=9))
 WD = "월화수목금토일"
 
@@ -176,22 +174,6 @@ def gold_state(D: dict, next_day: dt.date) -> dict | None:
             "gap": float(k.iloc[-1] / ma.iloc[-1] - 1), "switch_day": next_day.month != last.month}
 
 
-def btc_signal() -> dict:
-    """비트코인(원화 환산) 일봉 종가 vs 200일선. 오늘(UTC) 아직 안 끝난 봉은 뺍니다."""
-    start = (dt.date.today() - dt.timedelta(days=500)).isoformat()
-    p, _ = ts.yf_download_ex(["BTC-USD", "KRW=X"], start, chunk=2)
-    btc = p["Close"]["BTC-USD"].dropna()
-    fx = p["Close"]["KRW=X"].dropna()
-    today_utc = dt.datetime.now(dt.timezone.utc).date()
-    btc = btc[btc.index.date < today_utc]
-    cal = pd.date_range(btc.index[0], btc.index[-1], freq="D")
-    k = btc.reindex(cal).ffill() * fx.reindex(cal).ffill().bfill()
-    ma = k.rolling(BTC_MA, min_periods=BTC_MA).mean()
-    on = (k > ma)
-    return {"date": str(k.index[-1].date()), "px": float(k.iloc[-1]), "ma": float(ma.iloc[-1]), "on": bool(on.iloc[-1]),
-            "prev": bool(on.iloc[-2]), "gap": float(k.iloc[-1] / ma.iloc[-1] - 1)}
-
-
 # ─────────────────────────────── 계산 ───────────────────────────────
 def run_sleeve(D: dict, live_start: pd.Timestamp, next_day: dt.date, workers: int) -> dict:
     P = D["panel"]
@@ -231,8 +213,8 @@ def fmt_px(x: float) -> str:
     return f"{x:,.0f}"
 
 
-def build_message(plan: dict, btc: dict | None, names: dict, next_day: dt.date, rebalance: bool, btc_prev: bool | None = None,
-                  idx_lag: dict | None = None, gold: dict | None = None) -> str:
+def build_message(plan: dict, names: dict, next_day: dt.date, rebalance: bool, idx_lag: dict | None = None,
+                  gold: dict | None = None) -> str:
     wk = WEIGHTS["KR"]
     L = []
     L.append(f"📋 {next_day:%m-%d}({WD[next_day.weekday()]}) 주문표 · {plan['asof']} 종가 기준")
@@ -305,26 +287,11 @@ def build_message(plan: dict, btc: dict | None, names: dict, next_day: dt.date, 
         why_i = f"{gold['decided']} 월말 판단 유지"
     L.append(f"  쉬는 돈 → {ETF[idle][1]}({ETF[idle][0]}) · 몫의 약 {plan['cash_w']:.0f}% ({why_i})")
     L.append("")
-    L.append(f"■ 비트코인(계좌의 {WEIGHTS['BTC'] * 100:.0f}%, 업비트)")
-    if btc is None:
-        L.append("  비트코인 시세를 받지 못했습니다 → 지금 상태 유지")
-    else:
-        state = "200일선 위" if btc["on"] else "200일선 아래"
-        was = btc_prev if btc_prev is not None else btc["prev"]      # 지난 주문표 때 상태(없으면 전날)
-        if btc["on"] and not was:
-            act = "켜짐으로 바뀜 → 업비트 원화로 비트코인 매수"
-        elif not btc["on"] and was:
-            act = "꺼짐으로 바뀜 → 업비트 비트코인 전량 매도(원화 보관)"
-        else:
-            act = "보유 유지" if btc["on"] else "보유 안 함(원화 보관)"
-        L.append(f"  {btc['date']} 일봉 종가가 {state}({btc['gap'] * 100:+.1f}%) · {act}")
-    L.append("")
     if rebalance:
         L.append("■ 월초 리밸런싱(내일) — 계좌 총액 대비 목표")
-        L.append(f"  한국 돌파 몫 {WEIGHTS['KR'] * 100:.0f}%(주식+쉬는 돈) · {ETF['SPX'][1]}({ETF['SPX'][0]}) {WEIGHTS['SPX'] * 100:.0f}%"
-                 f" · {ETF['GOLD'][1]}({ETF['GOLD'][0]}) {WEIGHTS['GOLD'] * 100:.0f}% · {ETF['KTB'][1]}({ETF['KTB'][0]}) {WEIGHTS['KTB'] * 100:.0f}%"
-                 f" · 비트코인(업비트) {WEIGHTS['BTC'] * 100:.0f}%")
-        L.append(f"  주식 포지션은 건드리지 않고 ETF로 맞춤 · 업비트 몫은 {BTC_BAND * 100:.0f}%p 넘게 벗어났을 때만 이체 안내")
+        L.append(f"  한국 돌파 몫 {WEIGHTS['KR'] * 100:.0f}%(주식+쉬는 돈) · "
+                 + " · ".join(f"{ETF[k][1]}({ETF[k][0]}) {v * 100:.0f}%" for k, v in WEIGHTS.items() if k != "KR"))
+        L.append("  주식 포지션은 건드리지 않고 ETF로 맞춤(계좌 총평가액 기준)")
     else:
         L.append("■ 월초 리밸런싱: 내일은 아님")
     L.append("")
@@ -446,32 +413,21 @@ def main() -> int:
         gold = gold_state(D, nd)
     except Exception as e:  # noqa: BLE001
         log(f"  ! 금 판단 실패: {e!r}")
-    try:
-        btc = btc_signal()
-    except Exception as e:  # noqa: BLE001
-        log(f"  ! 비트코인 신호 실패: {e!r}")
-        btc = None
-    btc_prev = None
-    bf = state / "btc_on.txt"
-    if bf.exists():
-        btc_prev = bf.read_text().strip() == "1"
     rebalance = nd.month != last.month
-    plan["btc"] = btc
     plan["gold"] = gold
     plan["rebalance"] = rebalance
     plan["weights"] = WEIGHTS
     plan["etf"] = ETF
     plan["kr_idle"] = "GOLD" if gold and gold["hold"] else "BOND"
     plan["key"] = KEY
-    plan["btc_band"] = BTC_BAND
     plan["names"] = {s: D["names"].get(s, s) for s in [o["sym"] for o in plan["orders"] + plan["backups"]] + [p["sym"] for p in plan["positions"]]}
-    msg = build_message(plan, btc, D["names"], nd, rebalance, btc_prev, D.get("idx_lag"), gold)
+    msg = build_message(plan, D["names"], nd, rebalance, D.get("idx_lag"), gold)
     if late:
         msg = (f"⚠ 늦게 도착한 주문표({now:%H:%M}): 장전 동시호가가 지나서 매수는 건너뛰세요. "
                "시가 매도 항목이 있으면 지금 시장가로 정리하세요.\n\n") + msg
     # 공개 실행 기록에는 수만 남김(종목·비중은 텔레그램으로만)
     log(f"주문표 {plan['asof']} → {nd}: 매수 {len(plan['orders'])} · 매도 {sum(1 for p in plan['positions'] if p['exit'])}"
-        f" · 보유 {len(plan['positions'])} · 크기 ×{plan['ddm']:g} · BTC {'on' if btc and btc['on'] else 'off' if btc else '?'}"
+        f" · 보유 {len(plan['positions'])} · 크기 ×{plan['ddm']:g}"
         f" · 쉬는 돈 {plan['kr_idle']}"
         f" · 리밸런싱 {'예' if rebalance else '아니오'}{' · 늦음' if late else ''}")
     if a.out:
@@ -480,8 +436,6 @@ def main() -> int:
         log("주문표 전송 실패 → 다음 예약 시각에 다시 시도(이번 실행은 실패로 표시해 GitHub 알림이 가게 함)")
         return 1
     mark(f"sent_{last}")
-    if btc is not None:
-        mark("btc_on.txt", "1" if btc["on"] else "0")
     return 0
 
 
