@@ -1,0 +1,12 @@
+import sys; sys.path.insert(0, "research")
+import numpy as np, pandas as pd, alt_lib as A, flow as F
+a, b = "2022-02-01", "2024-06-30"; D = A.cutoff(F.load(), b); U = A.universe(D, 100, 5e6, 60); N = F.neutral(D, F.feats(D), U); f = lambda W, c=.002, l=1, a=a: (lambda s, x: f"{s['SR']:+.2f}/{s['CAGR']:.0f}%/{s['MDD']:.0f}% 회전{x.to[a:b].mean()*365:.0f}")(*(lambda x: (A.stat(x.net, a, b), x))(A.run(D, W, c, l)))
+P, _ = F.ml(D, N, U); print("== 결합 모형(2023-01~2024-06, 매달 재학습) 샤프/연/낙폭")
+for h in (3, 7, 14, 21): print(" 교체", h, "일 | 기본", f(F.book(D, P, h), a="2023-01-15"), "| 덜 바꾸기", f(F.book2(D, P, U, h), a="2023-01-15"), "| 비용0.1%", f(F.book2(D, P, U, h), .001, a="2023-01-15"), "| 하루 늦게", f(F.book2(D, P, U, h), .002, 2, a="2023-01-15"))
+for n, M in (("상위50", A.universe(D, 50, 5e6, 60)), ("상위30", A.universe(D, 30, 5e6, 60))): print(" 대상", n, f(F.book2(D, P.where(M), M, 7), a="2023-01-15"))
+for hh in (3, 14): Q, _ = F.ml(D, N, U, hh); print(" 예측 기간", hh, "일", f(F.book2(D, Q, U, 7), a="2023-01-15"))
+print("== 일반 투자자 쏠림 반대로(알트 바구니 방향)")
+for w in (45, 90, 180): print(" 기준 창", w, {h: f(F.crowd(D, U, w, h)) for h in (1, 3, 7)})
+print(" 앞·뒤 절반", [round(A.stat(A.run(D, F.crowd(D, U)).net, *p)["SR"], 2) for p in ((a, "2023-04-15"), ("2023-04-15", b))], "| 하루 늦게", f(F.crowd(D, U), .002, 2), "| 비용0.4%", f(F.crowd(D, U), .004))
+print(" 바구니 추세추종", f(F.basket_trend(D, U)), "| 추세 영향을 뺀 쏠림", f(F.crowd(D, U, neu=True)), {w: f(F.crowd(D, U, w, neu=True)) for w in (45, 180)})
+R = pd.DataFrame({"쏠림": A.run(D, F.crowd(D, U)).net, "추세뺀쏠림": A.run(D, F.crowd(D, U, neu=True)).net, "바구니추세": A.run(D, F.basket_trend(D, U)).net, "결합모형": A.run(D, F.book2(D, P, U, 7)).net})["2023-01-15":b]; print(R.corr().round(2).to_string())

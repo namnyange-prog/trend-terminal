@@ -57,3 +57,26 @@ def ml(D, N, U, h=7, start="2023-01-01"):
         r = Ridge(1000).fit(X[a], y[a]); g = G(max_depth=3, max_iter=150, learning_rate=.03, min_samples_leaf=2000, l2_regularization=50, random_state=0).fit(X[a], y[a])
         p1, p2 = r.predict(X[te]), g.predict(X[te]); P[te] = p1 / r.predict(X[a]).std() + p2 / g.predict(X[a]).std(); co[m] = r.coef_
     return pd.DataFrame(P, idx, D.C.columns), pd.DataFrame(co, ks).T
+def book2(D, score, U, h=7, qi=.2, qo=.45, cost=.002):
+    """교체 줄이기: 상·하위 20%에 들면 사고, 45% 밖으로 나가야 정리."""
+    r = score.rank(axis=1, pct=True).where(U); R_ = r.values; L = np.zeros(R_.shape, bool); S = L.copy()
+    for i in range(1, len(R_)):
+        x = R_[i]; L[i] = (x > 1 - qi) | (L[i - 1] & (x > 1 - qo)); S[i] = (x <= qi) | (S[i - 1] & (x <= qo))
+    f = lambda m: A.invvol(D, pd.DataFrame(m, r.index, r.columns), .1)
+    return A.voltarget(D, A.hedge(D, A.tranche(f(L) - f(S), h)), cost=cost)
+def crowd(D, U, win=90, h=3, neu=False):
+    """시장 방향: 일반 계정 롱숏비(대상 코인 중앙값)가 평소보다 높으면 알트 바구니 숏, 낮으면 롱. neu=True면 바구니 추세의 영향을 과거 자료로만 회귀해 뺌."""
+    x = np.log(D.m_glob_m.where(U)).median(axis=1).ffill(limit=3); z = (x - x.rolling(win, min_periods=win // 2).mean()) / x.rolling(win, min_periods=win // 2).std()
+    al = A.invvol(D, U, .05)
+    if neu:
+        c = np.log1p((al.shift() * D.R.fillna(0)).sum(axis=1)).cumsum(); P = [((c - c.shift(n)) / (c.diff().rolling(60, min_periods=30).std() * n ** .5)) for n in (7, 28, 84)]
+        Q = pd.concat(P, axis=1); y = z.copy() * np.nan; V = Q.values; Z = z.values
+        for i in range(200, len(z)):
+            j = slice(max(0, i - 365), i); ok = ~np.isnan(Z[j]) & ~np.isnan(V[j]).any(axis=1)
+            if ok.sum() > 120 and not np.isnan(V[i]).any():
+                B = np.linalg.lstsq(np.column_stack([np.ones(ok.sum()), V[j][ok]]), Z[j][ok], rcond=None)[0]; y.iloc[i] = Z[i] - B[0] - V[i] @ B[1:]
+        z = y
+    return A.voltarget(D, A.tranche(al.mul(-z.clip(-2, 2) / 2, axis=0).fillna(0), h))
+def basket_trend(D, U):
+    al = A.invvol(D, U, .05); c = np.log1p((al.shift() * D.R.fillna(0)).sum(axis=1)).cumsum(); s = sum(np.sign(c - c.shift(n)) for n in (7, 14, 28, 56)) / 4
+    return A.voltarget(D, A.tranche(al.mul(s, axis=0).fillna(0), 3))
