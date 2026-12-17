@@ -132,6 +132,7 @@ try {
     $ver = (& $py -c "import sys;print('%d.%d.%d' % sys.version_info[:3])")
     if ($ver -ne $PYVER) { throw "파이썬 확인 실패($ver)" }
   }
+  Run icacls.exe @($PYDIR, '/reset', '/T', '/C', '/Q') '파이썬 폴더 권한'     # 임시 폴더에서 옮겨 온 파일은 그 권한을 달고 오므로 C:\TrendTerminal 권한으로
   Run $py @('-m', 'pip', 'install', '-q', '--disable-pip-version-check', '--no-warn-script-location', '--upgrade', 'pip') 'pip 업데이트'
   Run $py @('-m', 'pip', 'install', '-q', '--disable-pip-version-check', '--no-warn-script-location', '-r', (Join-Path $APP 'requirements.txt')) '패키지 설치'
   Remove-Item (Join-Path $BASE 'venv') -Recurse -Force -ErrorAction SilentlyContinue
@@ -199,7 +200,15 @@ try {
     try { Invoke-WebRequest -Uri "http://127.0.0.1:$PORT/api/me" -UseBasicParsing -TimeoutSec 3 | Out-Null; $up = $true; break } catch {}
   }
   if ($up) { Ok '자동매매 로봇과 터미널이 켜졌습니다' }
-  else { Warn ('터미널이 아직 안 뜹니다. 기록: ' + (Join-Path $AH 'data\logs\svc-dashboard.log')) }
+  else {
+    $info = Get-ScheduledTaskInfo -TaskName $TASK -ErrorAction SilentlyContinue
+    Warn ("터미널이 아직 안 뜹니다(작업 결과 코드 $($info.LastTaskResult)). 아래 기록을 사진으로 보여 주세요.")
+    foreach ($n in 'svc-runner.log', 'svc-dashboard.log', 'svc-autotrade.log') {
+      $f = Join-Path $AH "data\logs\$n"
+      if (Test-Path $f) { Say "--- $n"; Get-Content $f -Tail 15 | ForEach-Object { Say $_ } }
+    }
+    if ($CI) { throw '터미널이 뜨지 않음' }
+  }
 
   # 7) 바로가기
   Step '7/8 바탕화면 바로가기'
