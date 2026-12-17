@@ -1,0 +1,319 @@
+# -*- coding: utf-8 -*-
+"""자동매매 실행기 시험(가짜 증권사·가짜 시계). 리눅스·윈도우 모두에서 돌림.
+
+  python tests/test_autotrade.py        → 실패가 있으면 종료 코드 1
+종목은 가짜 번호(111111 등)만 씁니다.
+"""
+import datetime as dt
+import json
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import time as _t
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fake_kis import A, make, plan_file           # noqa: E402
+
+REAL_SLEEP = _t.sleep
+REAL_TIME = _t.time
+TMP = Path(tempfile.mkdtemp(prefix="tt-test-"))
+FAIL = []
+W_ = {"KR": 0.7, "NDX": 0.3}
+ETFS = {"NDX": ["133690", "TIGER 미국나스닥100"], "BOND": ["153130", "KODEX 단기채권"], "GOLD": ["411060", "ACE KRX금현물"]}
+
+
+def check(name, ok, info=""):
+    print(("  ✓ " if ok else "  ✗ ") + name + (f"  ({info})" if info and not ok else ""), flush=True)
+    if not ok:
+        FAIL.append(name)
+
+
+def home(name):
+    p = TMP / name
+    shutil.rmtree(p, ignore_errors=True)
+    return str(p)
+
+
+def reset_time():
+    A.time.sleep = REAL_SLEEP
+    A.time.time = REAL_TIME
+
+
+def day_one():
+    print("\n[첫날] 매수·VI·손절·취소 재시도·리밸런싱·입금·재시작·마감")
+    clock = [dt.datetime(2026, 12, 17, 8, 35, tzinfo=A.KST)]
+    tr, msgs = make(home("h1"), clock)
+    F = tr.kis
+    d = clock[0].date()
+    asof = tr.prev_open(d)
+    plan = {"asof": str(asof), "next": str(d), "ddm": 1.0, "kr_idle": "BOND", "weights": W_, "etf": ETFS, "fund": {"key": True},
+            "names": {"111111.KS": "가나", "222222.KQ": "다라", "333333.KS": "마바", "444444.KS": "사아"},
+            "orders": [{"sym": "111111.KS", "g": "A", "limit": 50000, "stop": 46000, "w": 15.0, "close": 49000},
+                       {"sym": "222222.KQ", "g": "B", "limit": 9300, "stop": 8600, "w": 10.0, "close": 9100},
+                       {"sym": "444444.KS", "g": "A", "limit": 20100, "stop": 18500, "w": 12.0, "close": 19800}],
+            "backups": [{"sym": "333333.KS", "g": "B", "limit": 1050, "stop": 950, "w": 8.0, "close": 1000}], "positions": []}
+    F.px.update({"111111": 49800, "222222": 9500, "333333": 1000, "444444": 19900, "999999": 100000})
+    F.sd.update({"111111": 49000, "222222": 9100, "333333": 1000, "444444": 19800})
+    F.oprc.update({"111111": 49800, "222222": 9500, "333333": 1000})
+    F.hold["999999"] = 100
+    F.cash -= 10_000_000
+    plan_file(tr, asof, plan)
+    F.oprc.pop("444444", None)
+    calls = {"n": 0}
+    orig_price = F.price
+
+    def price_vi(c):
+        r = orig_price(c)
+        if c == "444444":
+            calls["n"] += 1
+            r["oprc"] = 0 if calls["n"] < 3 else 19950
+        return r
+    F.price = price_vi
+    clock[0] = dt.datetime(2026, 12, 17, 8, 35, tzinfo=A.KST)
+    tr.run_job("preopen", tr._jobs["preopen"])
+    clock[0] = dt.datetime(2026, 12, 17, 9, 0, 30, tzinfo=A.KST)
+    tr.run_job("buys", tr._jobs["buys"])
+    F.price = orig_price
+    check("시가>지정가 종목 대신 예비 종목 매수, VI 종목은 기다렸다 매수", sorted(tr.S.st["pending"]) == ["111111", "333333", "444444"],
+          str(list(tr.S.st["pending"])))
+    clock[0] = dt.datetime(2026, 12, 17, 9, 3, tzinfo=A.KST)
+    F.px["111111"] = 45900
+    tr.monitor_once()
+    check("09:06 전에도 손절", F.hold.get("111111") == 0, str(F.hold.get("111111")))
+    F.locked.add("444444")
+    for o in F.orders:
+        if o["code"] == "444444" and o["side"] == "buy" and not o["orig"]:
+            o["left"] = o["qty"]; o["filled"] = 0
+            F.hold["444444"] = F.hold.get("444444", 0) - o["qty"]; F.cash += o["qty"] * 19900
+            part = o["qty"] // 2; o["filled"] = part; o["left"] = o["qty"] - part; o["avg"] = 19900
+            F.hold["444444"] += part; F.cash -= part * 19900
+    F.cancel_fail.add("444444")
+    clock[0] = dt.datetime(2026, 12, 17, 9, 6, tzinfo=A.KST)
+    tr.run_job("cancel", tr._jobs["cancel"])
+    check("취소 실패 → 작업 실패로 남아 다시 시도", tr.S.job("cancel")["status"] == "fail" and list(tr.S.st["pending"]) == ["444444"])
+    F.cancel_fail.discard("444444")
+    clock[0] = dt.datetime(2026, 12, 17, 9, 7, 30, tzinfo=A.KST)
+    if tr.due("cancel"):
+        tr.run_job("cancel", tr._jobs["cancel"])
+    check("다시 시도해 취소 완료·일부 체결만 보유", tr.S.job("cancel")["status"] == "done" and not tr.S.st["pending"]
+          and tr.S.st["owned"].get("444444", {}).get("qty") == 188, str({k: v["qty"] for k, v in tr.S.st["owned"].items()}))
+    clock[0] = dt.datetime(2026, 12, 17, 9, 15, tzinfo=A.KST)
+    tr.run_job("rebalance", tr._jobs["rebalance"])
+    acct = tr.account(); B = tr.bases(acct, W_); H = acct["holdings"]
+    ndx = H["133690"]["value"] / B["total"] * 100
+    check("첫 리밸런싱: 나스닥 30%·사람이 산 종목 제외", 29 <= ndx <= 31 and acct["other"] == 10_000_000, f"{ndx:.1f} {acct['other']}")
+    F.cash += 20_000_000
+    clock[0] = dt.datetime(2026, 12, 17, 15, 5, tzinfo=A.KST)
+    tr.run_job("sweep_pm", tr._jobs["sweep_pm"])
+    acct = tr.account(); B = tr.bases(acct, W_); H = acct["holdings"]
+    ndx = H["133690"]["value"] / B["total"] * 100
+    check("입금 2천만 원 → 목표대로 나눠 삼", 29 <= ndx <= 31 and acct["cash"] < 0.02 * B["total"], f"{ndx:.1f} cash {acct['cash']}")
+    n0 = F.n
+    tr.S.st["jobs"] = {}
+    clock[0] = dt.datetime(2026, 12, 17, 8, 40, tzinfo=A.KST)
+    for j in ("preopen", "buys", "rebalance"):
+        tr.run_job(j, tr._jobs[j])
+    check("재시작해 오늘 작업을 다시 돌려도 새 주문 0", F.n == n0, str(F.n - n0))
+    clock[0] = dt.datetime(2026, 12, 17, 15, 40, tzinfo=A.KST)
+    tr.run_job("close", tr._jobs["close"])
+    check("마감 보고", tr.S.job("close")["status"] == "done" and any("마감" in m for m in msgs))
+
+
+def failures():
+    print("\n[사고 상황] 분할·오래된 손절가·하한가·끊긴 주문·오래된 계획·동시 실행·모의/실전 분리")
+    clock = [dt.datetime(2026, 12, 18, 8, 35, tzinfo=A.KST)]
+    tr, msgs = make(home("h2"), clock)
+    F = tr.kis
+    d = clock[0].date()
+    asof = tr.prev_open(d)
+    base = {"asof": str(asof), "next": str(d), "ddm": 1.0, "kr_idle": "BOND", "weights": W_, "etf": ETFS, "fund": {"key": True},
+            "names": {"111111.KS": "가나", "555555.KS": "자차"}, "orders": [], "backups": [], "positions": []}
+    tr.S.st["owned"]["111111"] = {"qty": 200, "stop": 46000, "since": "2026-12-10", "name": "가나"}
+    F.hold["111111"] = 200; F.px["111111"] = 10000; F.sd["111111"] = 9800; F.cash -= 2_000_000
+    plan_file(tr, asof, dict(base, positions=[{"sym": "111111.KS", "exit": None, "stop": 46000, "close": 49000, "ret": 0}]))
+    tr.run_job("preopen", tr._jobs["preopen"])
+    check("액면분할(5:1): 손절가 46,000 → 9,200", abs(tr.S.st["owned"]["111111"]["stop"] - 9200) < 1, str(tr.S.st["owned"]["111111"]["stop"]))
+    clock[0] = dt.datetime(2026, 12, 18, 9, 1, tzinfo=A.KST)
+    tr.monitor_once()
+    check("분할 날 잘못 손절 안 함", F.hold["111111"] == 200)
+    tr.S.st["owned"]["111111"]["stop"] = 46000
+    tr.monitor_once()
+    check("손절가가 어제 종가보다 높으면 자동 손절 멈춤", F.hold["111111"] == 200)
+    F.px["555555"] = 2000; F.sd["555555"] = 2000; F.oprc["555555"] = 2000
+    plan_file(tr, asof, dict(base, orders=[{"sym": "555555.KS", "g": "A", "limit": 10300, "stop": 9300, "w": 10.0, "close": 10000}]))
+    clock[0] = dt.datetime(2026, 12, 18, 9, 0, 30, tzinfo=A.KST)
+    tr.S.st["jobs"] = {}
+    tr.run_job("buys", tr._jobs["buys"])
+    check("신호 뒤 분할된 종목은 매수 안 함", F.hold.get("555555", 0) == 0)
+    tr.S.st["owned"]["111111"]["stop"] = 9500; F.px["111111"] = 9000; F.locked.add("111111")
+    clock[0] = dt.datetime(2026, 12, 18, 10, 0, tzinfo=A.KST)
+    for _ in range(3):
+        tr.monitor_once()
+    live = sum(1 for o in F.orders if o["code"] == "111111" and o["side"] == "sell" and not o["orig"])
+    check("하한가: 손절 주문이 살아 있으면 다시 안 냄", live == 1, str(live))
+    for o in F.orders:
+        if o["code"] == "111111" and o["left"]:
+            o["left"] = 0
+    F.reject.add("111111")
+    for _ in range(8):
+        tr.monitor_once()
+    check("거부되면 다시(하루 최대 5번)", tr.S.st["stop_n"].get("2026-12-18|111111") == 5, str(tr.S.st["stop_n"]))
+    F.reject.discard("111111"); F.locked.discard("111111")
+    tr.S.journal({"key": "sweep|153130|buy|남은 현금", "stage": "intent", "code": "153130", "side": "buy", "qty": 10})
+    F.orders.append({"odno": "X9", "orgno": "06010", "code": "153130", "side": "buy", "qty": 10, "filled": 10, "avg": 110000, "left": 0,
+                     "cancelled": False, "orig": "", "price": 110000})
+    n0 = F.n
+    r = tr.send("sweep", "153130", "buy", 10, 110005, why="남은 현금")
+    check("보내다 끊긴 주문은 증권사 목록에서 찾아 다시 안 냄", (r or {}).get("odno") == "X9" and F.n == n0)
+    for f in (tr.S.d / "plans").glob("*.json"):
+        f.unlink()
+    plan_file(tr, "2026-12-10", base)
+    check("오래된 계획은 쓰지 않음", tr.plan_for(d) is None)
+    A.time.sleep = lambda s: REAL_SLEEP(min(s, 0.05))
+    F.hold["111111"] = 200
+    tr.S.st["owned"]["111111"] = {"qty": 200, "stop": 9500, "since": "2026-12-10", "name": "가나"}
+    F.px["111111"] = 9900
+    tr.S.st["init_done"] = False; tr.S.st["stop_n"] = {}
+    errs = []
+
+    def mon():
+        for i in range(40):
+            try:
+                tr.monitor_once()
+            except Exception as e:                                # noqa: BLE001
+                errs.append(repr(e))
+            if i == 20:
+                F.px["111111"] = 9000
+            REAL_SLEEP(0.01)
+    t = threading.Thread(target=mon)
+    t.start()
+    tr.run_job("rebalance", tr._jobs["rebalance"])
+    t.join()
+    ok_state = bool(json.loads((tr.S.d / "state.json").read_text(encoding="utf-8")))
+    check("손절 감시와 리밸런싱이 동시에 돌아도 오류 없음·손절 체결", not errs and F.hold["111111"] == 0 and ok_state, str(errs[:2]))
+    A.time.sleep = lambda s: None
+    os.environ.update(KIS_ENV="real", ALLOW_REAL="yes", KIS_CANO="87654321")
+    tr2 = A.Trader()
+    check("모의·실전 기록 폴더가 따로", tr.S.d.name == "paper-5678" and tr2.S.d.name == "real-4321"
+          and tr2.S.st["init_done"] is False and not tr2.S.st["owned"], f"{tr.S.d.name} {tr2.S.d.name}")
+    os.environ.update(KIS_ENV="paper", KIS_CANO="12345678")
+    os.environ.pop("ALLOW_REAL", None)
+
+
+def days():
+    print("\n[하루 시간표] 보통 날·새해 첫날·수능일(감지/설정)·달력에 없는 휴장")
+
+    def run_day(name, day, actual_open, closed=False, override=None):
+        clock = [dt.datetime.combine(day, dt.time(6, 50), A.KST)]
+        if override:
+            os.environ["SESSION_OVERRIDES"] = override
+        else:
+            os.environ.pop("SESSION_OVERRIDES", None)
+        tr, msgs = make(home(name), clock)
+        A.time.sleep = lambda sec: clock.__setitem__(0, clock[0] + dt.timedelta(seconds=sec))
+        calls = []
+
+        def stub(n):
+            def f():
+                calls.append((clock[0].strftime("%H:%M:%S"), n))
+            return f
+        real_buys = tr.job_buys
+
+        def buys():
+            calls.append((clock[0].strftime("%H:%M:%S"), "buys"))
+            real_buys()
+        tr.market_opened = lambda: (not closed) and clock[0] >= actual_open
+        tr.plan_for = lambda d: None
+        tr._jobs = {k: stub(k) for k in tr._jobs}
+        tr._jobs["buys"] = buys
+        tr.start_plan = lambda deadline: tr.S.st.__setitem__("plan_try", clock[0].timestamp())
+        tr.plan_after_close = lambda d: None
+        mon = []
+        tr.monitor_once = lambda: mon.append(clock[0])
+        while clock[0].hour < 22:
+            tr.step()
+            n = clock[0]; d = n.date()
+            if tr.S.st["cal"].get(str(d), True) and "_day" in tr.S.st["jobs"].get(str(d), {}):
+                o, c = tr.session(d)
+                if o + dt.timedelta(seconds=40) <= n < c - dt.timedelta(seconds=30) and (not mon or (n - mon[-1]).total_seconds() >= 10):
+                    tr.monitor_once()
+            clock[0] += dt.timedelta(seconds=10)
+        o, c = tr.session(day)
+        os.environ.pop("SESSION_OVERRIDES", None)
+        return calls, mon, (o.strftime("%H:%M"), c.strftime("%H:%M")), tr.S.st["cal"].get(str(day))
+
+    normal = [("08:35:00", "preopen"), ("09:00:30", "buys"), ("09:06:00", "cancel"), ("09:10:00", "sweep"), ("09:15:00", "rebalance"),
+              ("15:05:00", "sweep_pm"), ("15:40:00", "close")]
+    calls, mon, ses, _ = run_day("d1", dt.date(2026, 12, 18), dt.datetime(2026, 12, 18, 9, 0, tzinfo=A.KST))
+    check("보통 날 작업 시각", calls == normal, str(calls))
+    check("보통 날 손절 감시 09:00:40~15:29:20", bool(mon) and mon[0].strftime("%H:%M:%S") == "09:00:40" and mon[-1].strftime("%H:%M:%S") == "15:29:20")
+    calls, mon, ses, _ = run_day("d2", dt.date(2027, 1, 4), dt.datetime(2027, 1, 4, 10, 0, tzinfo=A.KST))
+    check("새해 첫 거래일 10:00~15:30", ses == ("10:00", "15:30") and calls[0] == ("09:35:00", "preopen") and calls[-1] == ("15:40:00", "close"),
+          f"{ses} {calls}")
+    calls, mon, ses, _ = run_day("d3", dt.date(2027, 11, 18), dt.datetime(2027, 11, 18, 10, 0, tzinfo=A.KST))
+    check("수능일(모름): 감지해 1시간 미룸 10:00~16:30", ses == ("10:00", "16:30") and ("10:00:30", "buys") in calls and calls[-1] == ("16:40:00", "close"),
+          f"{ses} {calls}")
+    calls, mon, ses, _ = run_day("d4", dt.date(2027, 11, 18), dt.datetime(2027, 11, 18, 10, 0, tzinfo=A.KST), override="2027-11-18=10:00-16:30")
+    check("수능일(설정): 처음부터 10시 기준", calls[0] == ("09:35:00", "preopen") and ses == ("10:00", "16:30"), f"{ses} {calls}")
+    calls, mon, ses, cal = run_day("d5", dt.date(2027, 3, 3), None, closed=True)
+    check("달력에 없는 휴장 → 주문·감시 없음", cal is False and not mon and not any(n == "cancel" for _, n in calls), f"{cal} {calls}")
+
+
+def files():
+    print("\n[파일] 설정 BOM·원자적 교체(읽는 중에도)·중복 실행 잠금")
+    h = Path(home("f1"))
+    h.mkdir(parents=True)
+    A.HOME = h
+    (h / ".env").write_bytes("\ufeffTT_TEST_KEY=abc # 설명\r\nTT_TEST_2='x y'\r\n".encode("utf-8"))
+    os.environ.pop("TT_TEST_KEY", None); os.environ.pop("TT_TEST_2", None)
+    A.load_env()
+    check("메모장 BOM·CRLF·줄 끝 설명 처리", os.environ.get("TT_TEST_KEY") == "abc" and os.environ.get("TT_TEST_2") == "x y",
+          f"{os.environ.get('TT_TEST_KEY')!r} {os.environ.get('TT_TEST_2')!r}")
+    f = h / "s.json"
+    A.write_json(f, {"n": 0})
+    stop = threading.Event(); bad = []
+
+    def reader():
+        while not stop.is_set():
+            try:
+                with open(f, encoding="utf-8") as fh:
+                    json.loads(fh.read())
+            except (OSError, ValueError) as e:
+                bad.append(repr(e))
+    t = threading.Thread(target=reader); t.start()
+    errs = []
+    for i in range(1500):
+        try:
+            A.write_json(f, {"n": i, "pad": "x" * 2000})
+        except OSError as e:
+            errs.append(repr(e))
+    stop.set(); t.join()
+    check("읽는 중에 1500번 바꿔 써도 실패 0·깨진 읽기 0", not errs and not bad, f"{errs[:1]} {bad[:1]}")
+    l1 = A.single_instance()
+    import subprocess
+    code = ("import sys; sys.path.insert(0, r'%s'); import autotrade as A; from pathlib import Path; A.HOME = Path(r'%s'); "
+            "print('LOCK' if A.single_instance() else 'BUSY')") % (str(Path(A.__file__).parent), str(h))
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    check("실행기가 이미 돌면 두 번째는 못 뜸", l1 is not None and r.stdout.strip() == "BUSY", r.stdout + r.stderr[-300:])
+    l1.close()
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    check("먼저 것이 끝나면 다음 것이 뜸", r.stdout.strip() == "LOCK", r.stdout + r.stderr[-300:])
+
+
+if __name__ == "__main__":
+    print(f"시험 폴더: {TMP} · {sys.platform} · 파이썬 {sys.version.split()[0]}")
+    for fn in (files, day_one, failures, days):
+        try:
+            fn()
+        except Exception as e:                                       # noqa: BLE001
+            import traceback
+            traceback.print_exc()
+            check(f"{fn.__name__} 실행 중 예외", False, repr(e))
+        finally:
+            reset_time()
+    print(f"\n결과: 실패 {len(FAIL)}개" + (" → " + ", ".join(FAIL) if FAIL else " — 모두 통과"))
+    shutil.rmtree(TMP, ignore_errors=True)
+    sys.exit(1 if FAIL else 0)

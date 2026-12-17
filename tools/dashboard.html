@@ -127,7 +127,7 @@ pre.out{margin:8px 0 0;font:12px/1.5 var(--mono);white-space:pre-wrap;color:var(
       <button class="pri" type="submit">들어가기</button>
     </form>
     <p id="loginMsg" class="muted"></p>
-    <p class="dim">비밀번호를 잊었으면 서버에서 <code>.venv/bin/python tools/dashboard.py password</code></p>
+    <p class="dim" id="pwHint">비밀번호를 잊었으면 설치할 때 쓴 한 줄 명령을 다시 실행하세요(새 비밀번호를 물어봅니다).</p>
   </div>
 </div>
 
@@ -235,7 +235,7 @@ pre.out{margin:8px 0 0;font:12px/1.5 var(--mono);white-space:pre-wrap;color:var(
       </div>
     </div>
     <div class="card mtop">
-      <h3>키 입력 <span class="sp"></span><span class="dim">값은 서버의 설정 파일에만 저장되고 화면에는 다시 나오지 않습니다</span></h3>
+      <h3>키 입력 <span class="sp"></span><span class="dim">값은 설치한 컴퓨터의 설정 파일에만 저장되고 화면에는 다시 나오지 않습니다</span></h3>
       <form id="keyForm" class="form"></form>
       <div class="row mt"><button class="pri" id="saveKeys">저장</button><span class="dim">저장하면 실행기가 몇 초 안에 새 설정으로 다시 시작합니다.</span></div>
       <p class="dim">발급: <a href="https://apiportal.koreainvestment.com" target="_blank" rel="noopener noreferrer">KIS Developers(한국투자증권)</a> ·
@@ -305,11 +305,11 @@ function header() {
   if (st.state === "설정 필요" || age == null) hb.classList.add("hidden");
   else { hb.classList.remove("hidden"); hb.textContent = lv.halt ? "▶ 자동매매 시작" : "⏸ 멈춤"; hb.className = lv.halt ? "pri" : ""; }
   const B = [];
-  if (OV.demo) B.push(["", "예시 화면입니다(가짜 자료). 서버에 설치하면 실제 계좌 상태가 보입니다."]);
+  if (OV.demo) B.push(["", "예시 화면입니다(가짜 자료). 설치하면 실제 계좌 상태가 보입니다."]);
   if (st.state === "설정 필요") B.push(["warn", `실행기가 설정을 기다립니다: ${st.detail || ""} → '연결·설정' 탭에서 키를 넣으세요.`]);
   else if (lv.halt) B.push(["warn", `멈춤 상태 — 신규 매수·리밸런싱 안 함(손절·규칙 매도는 계속). ${lv.halt_reason || ""}`]);
   if (st.state && st.state.includes("실패")) B.push(["bad", `${st.state}: ${st.detail || ""}`]);
-  if (age != null && age > 120) B.push(["bad", "실행기가 2분 넘게 응답하지 않습니다. 서버에서 sudo systemctl status autotrade 로 확인하세요."]);
+  if (age != null && age > 120) B.push(["bad", OV.win ? "실행기가 2분 넘게 응답하지 않습니다. 컴퓨터를 다시 시작해 보세요(켜지면 저절로 다시 돕니다)." : "실행기가 2분 넘게 응답하지 않습니다. 서버에서 sudo systemctl status autotrade 로 확인하세요."]);
   if (lv.err >= 3) B.push(["bad", `작업 오류가 ${lv.err}번 이어졌습니다. '기록 → 오류·실패'를 보세요.`]);
   $("#banners").innerHTML = B.map(([c, t]) => `<div class="banner ${c}">${esc(t)}</div>`).join("");
 }
@@ -491,7 +491,7 @@ async function loadSettings() {
 function checklist() {
   const e = OV ? OV.env : {}, lv = OV ? (OV.live || {}) : {}, st = OV ? (OV.status || {}) : {};
   const items = [
-    ["ok", "서버·대시보드", "이 화면이 보이면 끝난 단계입니다.", []],
+    ["ok", "설치·대시보드", "이 화면이 보이면 끝난 단계입니다.", []],
     [(e.mode === "real" ? e.real_ready : e.paper_ready) ? "ok" : "warn", "한국투자증권 키", "아래 '키 입력'에 앱 키·시크릿·계좌번호를 넣고 저장 → [연결 점검]으로 잔고·현재가 조회까지 확인.", [["check", "연결 점검"]]],
     [e.telegram ? "ok" : "warn", "텔레그램", "봇 토큰 저장 → 텔레그램에서 봇에게 아무 말이나 보내기 → [채팅 번호 찾기](하나면 자동 저장) → [시험 메시지].", [["tg_find", "채팅 번호 찾기"], ["tg_test", "시험 메시지"]]],
     [e.dart ? "ok" : "warn", "DART 인증키", "실적 조건(최근 분기 영업이익 감소 종목 제외)에 씁니다.", [["dart_test", "인증키 시험"]]],

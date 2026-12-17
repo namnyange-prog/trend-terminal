@@ -77,10 +77,22 @@ def at(d: dt.date, t: dt.time, minutes: float = 0) -> dt.datetime:
     return dt.datetime.combine(d, t, KST) + dt.timedelta(minutes=minutes)
 
 
+def replace_file(tmp: Path, dst: Path) -> None:
+    """임시 파일을 원자적으로 바꿔 넣기. 윈도우에선 다른 프로세스가 그 파일을 읽는 순간 잠깐 막히므로 몇 번 다시 시도."""
+    for i in range(40):
+        try:
+            os.replace(tmp, dst)
+            return
+        except PermissionError:
+            if i == 39:
+                raise
+            time.sleep(0.05)
+
+
 def write_json(p: Path, obj) -> None:
     tmp = p.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text(json.dumps(obj, ensure_ascii=False, default=str))
-    tmp.replace(p)
+    tmp.write_text(json.dumps(obj, ensure_ascii=False, default=str), encoding="utf-8")
+    replace_file(tmp, p)
 
 
 def write_status(state: str, detail: str = "", folder: str = "", env: str = "") -> None:
@@ -102,7 +114,7 @@ def env_mtime() -> float:
 def load_env() -> None:
     f = HOME / ".env"
     if f.exists():
-        for line in f.read_text(encoding="utf-8").splitlines():
+        for line in f.read_text(encoding="utf-8-sig").splitlines():      # 메모장이 붙이는 BOM도 처리
             line = line.strip()
             if line and not line.startswith("#") and "=" in line:
                 k, v = line.split("=", 1)
@@ -122,7 +134,7 @@ class Store:
         self.sf = self.d / "state.json"
         self.lock = threading.RLock()
         fresh = not self.sf.exists()
-        self.st = json.loads(self.sf.read_text()) if not fresh else {}
+        self.st = json.loads(self.sf.read_text(encoding="utf-8")) if not fresh else {}
         if fresh:                                    # 새 계좌 폴더는 멈춤으로 시작 → 대시보드 [자동매매 시작]이나 텔레그램 /재개로 켬
             self.st["halt"], self.st["halt_reason"] = True, "시작 전 — 대시보드 [자동매매 시작] 또는 텔레그램 /재개"
         for k, v in (("halt", False), ("halt_reason", ""), ("tg_offset", 0), ("jobs", {}), ("owned", {}), ("eq_hist", {}),
@@ -133,8 +145,8 @@ class Store:
     def save(self) -> None:
         with self.lock:
             tmp = self.sf.with_suffix(f".{threading.get_ident()}.tmp")
-            tmp.write_text(json.dumps(self.st, ensure_ascii=False, indent=1))
-            tmp.replace(self.sf)
+            tmp.write_text(json.dumps(self.st, ensure_ascii=False, indent=1), encoding="utf-8")
+            replace_file(tmp, self.sf)
 
     def log(self, msg: str) -> None:
         line = f"{now_kst():%Y-%m-%d %H:%M:%S} {msg}"
@@ -338,7 +350,7 @@ class Trader:
                 self.alert_once("planerr", "⚠ 주문 계획 계산 중 오류가 났습니다. 다음 시각에 다시 시도합니다.")
             return False
         d = json.loads(tmp.read_text(encoding="utf-8"))
-        tmp.replace(self.S.d / "plans" / f"{d['asof']}.json")
+        replace_file(tmp, self.S.d / "plans" / f"{d['asof']}.json")
         if first:
             with self.S.lock:
                 self.S.st["live_start"] = start
@@ -457,7 +469,7 @@ class Trader:
         """대시보드 명령(cmd 폴더의 파일): halt, resume, plan, reload, snapshot."""
         for f in sorted((self.S.d / "cmd").glob("*.json")):
             try:
-                c = json.loads(f.read_text()).get("cmd", "")
+                c = json.loads(f.read_text(encoding="utf-8")).get("cmd", "")
             except ValueError:
                 c = ""
             f.unlink(missing_ok=True)
@@ -1226,7 +1238,25 @@ def wait_config(why: str) -> int:
         for _ in range(10):
             time.sleep(1)
             if env_mtime() != t0:
-                return 3                                       # systemd가 바로 다시 시작
+                return 3                                       # systemd·윈도우 감시기가 바로 다시 시작
+
+
+def single_instance():
+    """실행기는 한 번에 하나만(둘이 돌면 같은 주문이 두 번 나감). 잠금을 못 잡으면 None."""
+    (HOME / "data").mkdir(parents=True, exist_ok=True)
+    fh = open(HOME / "data" / "autotrade.lock", "a+")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return None
+    return fh
 
 
 def main() -> int:
@@ -1238,6 +1268,12 @@ def main() -> int:
     a = ap.parse_args()
     if a.cmd == "check":
         return check(a.order)
+    if a.cmd in ("run", "job"):
+        lock = single_instance()                               # noqa: F841 (프로세스가 끝날 때까지 쥐고 있음)
+        if lock is None:
+            print("다른 실행기가 이미 돌고 있습니다 — 30초 뒤 끝냄", flush=True)
+            time.sleep(30)
+            return 4
     if a.cmd == "run":
         load_env()
         c = env_config()

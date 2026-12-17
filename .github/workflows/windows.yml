@@ -1,0 +1,95 @@
+name: windows-install
+# 윈도우 PC 설치 시험: GitHub의 윈도우 컴퓨터에서 한 줄 설치를 실제로 돌리고, 자동 시작·터미널·재시작·계획 계산을 확인.
+# 공개 기록이므로 종목·키는 출력하지 않음(win_check.py가 개수·상태만 찍음).
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["deploy/windows/**", "tools/winrun.py", "tools/autotrade.py", "tools/dashboard.py", "tools/kis.py", "tests/**",
+            ".github/workflows/windows.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-install
+  cancel-in-progress: true
+
+jobs:
+  install:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 실행기 시험(가짜 증권사) — 윈도우
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m pip install -q -r requirements.txt
+          $env:PYTHONIOENCODING = 'utf-8'
+          python tests/test_autotrade.py
+          if ($LASTEXITCODE -ne 0) { throw '실행기 시험 실패' }
+
+      - name: 설치(파이썬도 새로 받아서) — 사용자와 같은 Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $env:TT_CI = '1'; $env:TT_SRC = (Get-Location).Path; $env:TT_FORCE_PYDL = '1'
+          Get-Content deploy/windows/install.ps1 -Raw -Encoding UTF8 | iex
+
+      - name: 설치 결과(작업·계정·권한)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $t = Get-ScheduledTask -TaskName TrendTerminal
+          "작업 상태: $($t.State) · 계정: $($t.Principal.UserId) · 트리거 $($t.Triggers.Count)개"
+          if ($t.State -ne 'Running') { throw '작업이 돌지 않음' }
+          $ps = Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Where-Object { $_.CommandLine -like '*TrendTerminal*' }
+          foreach ($p in $ps) { $o = Invoke-CimMethod -InputObject $p -MethodName GetOwner; "  프로세스 $($p.ProcessId) · $($o.Domain)\$($o.User) · $(($p.CommandLine -split ' ')[-2..-1] -join ' ')" }
+          if (($ps | Measure-Object).Count -lt 3) { throw '프로세스 수 부족' }
+          "설정 폴더 권한:"; icacls C:\TrendTerminal\autotrade
+          "코드 폴더 권한:"; icacls C:\TrendTerminal\app
+          Get-Content C:\TrendTerminal\autotrade\data\logs\svc-runner.log
+
+      - name: 터미널·재시작·계획 계산(LOCAL SERVICE)
+        shell: powershell
+        env:
+          DART_API_KEY: ${{ secrets.DART_API_KEY }}
+        run: |
+          $env:PYTHONIOENCODING = 'utf-8'
+          C:\TrendTerminal\venv\Scripts\python.exe -X utf8 tests/win_check.py C:\TrendTerminal
+          if ($LASTEXITCODE -ne 0) { throw '설치 점검 실패' }
+
+      - name: 작업을 끄면 자식까지 모두 꺼지고, 다시 켜면 돌아옴 / 같은 줄 다시 실행(업데이트)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Stop-ScheduledTask -TaskName TrendTerminal
+          Start-Sleep 8
+          $left = Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Where-Object { $_.CommandLine -like '*TrendTerminal*' }
+          "끈 뒤 남은 프로세스: $(($left | Measure-Object).Count)"
+          if ($left) { throw '자식 프로세스가 남음' }
+          Start-ScheduledTask -TaskName TrendTerminal
+          $ok = $false
+          for ($i = 0; $i -lt 40; $i++) { Start-Sleep 2; try { Invoke-WebRequest http://127.0.0.1:8787/api/me -UseBasicParsing -TimeoutSec 3 | Out-Null; $ok = $true; break } catch {} }
+          if (-not $ok) { throw '다시 켜지지 않음' }
+          '다시 켜짐'
+          $env:TT_CI = '1'; $env:TT_SRC = (Get-Location).Path; Remove-Item Env:TT_FORCE_PYDL -ErrorAction SilentlyContinue
+          Get-Content deploy/windows/install.ps1 -Raw -Encoding UTF8 | iex
+          if (-not (Select-String -Path C:\TrendTerminal\autotrade\.env -Pattern 'KIS_PAPER_CANO=00000000' -Quiet)) { throw '업데이트 때 설정이 지워짐' }
+          '업데이트 뒤에도 설정 유지'
+
+      - name: 한 줄 설치 주소가 한글을 제대로 받는지
+        shell: powershell
+        run: |
+          $t = irm https://raw.githubusercontent.com/namnyange-prog/trend-terminal/main/deploy/windows/install.ps1
+          if ($t -notmatch '추세추종 자동매매') { throw '한글이 깨짐' }
+          [void][scriptblock]::Create($t)
+          Write-Host 'OK: 받기·문법'
+
+      - name: 실패 시 기록
+        if: failure()
+        shell: powershell
+        run: |
+          Get-ChildItem C:\TrendTerminal\autotrade\data\logs -ErrorAction SilentlyContinue | ForEach-Object {
+            "===== $($_.Name)"; Get-Content $_.FullName -Tail 40 | ForEach-Object { $_ -replace '\d{6}', '######' } }

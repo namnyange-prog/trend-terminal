@@ -94,7 +94,7 @@ class KIS:
     def _read_token_file(self) -> bool:
         if self.token_file and self.token_file.exists():
             try:
-                d = json.loads(self.token_file.read_text())
+                d = json.loads(self.token_file.read_text(encoding="utf-8"))
                 if d.get("env") == self.env and d.get("key") == self.key[-6:] and time.time() < d["exp"] - 3600:
                     self._tok, self._exp = d["tok"], d["exp"]
                     return True
@@ -121,9 +121,16 @@ class KIS:
                     self._exp = time.time() + float(d.get("expires_in", 86400))
                     if self.token_file:
                         tmp = self.token_file.with_suffix(".tmp")
-                        tmp.write_text(json.dumps({"env": self.env, "key": self.key[-6:], "tok": self._tok, "exp": self._exp}))
+                        tmp.write_text(json.dumps({"env": self.env, "key": self.key[-6:], "tok": self._tok, "exp": self._exp}), encoding="utf-8")
                         os.chmod(tmp, 0o600)
-                        tmp.replace(self.token_file)
+                        for i in range(40):                  # 윈도우: 읽는 중이면 잠깐 막힘
+                            try:
+                                os.replace(tmp, self.token_file)
+                                break
+                            except PermissionError:
+                                if i == 39:
+                                    raise
+                                time.sleep(0.05)
                     return self._tok
                 code = str(d.get("error_code", r.status_code))
                 if code == "EGW00133" and attempt < 2:       # 1분에 1번 제한 → 기다렸다 다시(그사이 다른 곳이 받았으면 파일에서)

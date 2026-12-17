@@ -3,7 +3,7 @@
 연결 설정(키 입력)·점검을 버튼으로 합니다.
 
 보안
-  · 127.0.0.1에만 엽니다. 바깥에서는 Caddy가 HTTPS(서버IP.sslip.io)로 받아 넘겨 줍니다.
+  · 127.0.0.1에만 엽니다. 바깥에서는 Caddy가 HTTPS(서버IP.sslip.io)로, 윈도우 PC면 Tailscale Serve가(내 기기끼리만) 받아 넘겨 줍니다.
   · 비밀번호 로그인(PBKDF2-SHA256 20만 번) + 세션 쿠키(HttpOnly·SameSite=Strict, HTTPS면 Secure).
   · 바꾸는 요청(POST)은 같은 출처 + 전용 헤더가 있어야만 받음(다른 사이트가 대신 누르기 방지).
   · 로그인을 5번 틀리면 그 주소는 15분 잠금. 키 값은 화면으로 다시 보내지 않음(설정됨/없음만).
@@ -25,6 +25,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import tempfile
 import sys
 import threading
 import time
@@ -59,6 +60,18 @@ def now() -> dt.datetime:
     return dt.datetime.now(KST)
 
 
+def replace_file(tmp: Path, dst: Path) -> None:
+    """임시 파일을 원자적으로 바꿔 넣기. 윈도우에선 다른 프로세스가 그 파일을 읽는 순간 잠깐 막히므로 몇 번 다시 시도."""
+    for i in range(40):
+        try:
+            os.replace(tmp, dst)
+            return
+        except PermissionError:
+            if i == 39:
+                raise
+            time.sleep(0.05)
+
+
 def read_json(p: Path, default=None):
     try:
         return json.loads(p.read_text(encoding="utf-8"))
@@ -70,7 +83,7 @@ def write_json(p: Path, obj) -> None:
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(p)
+    replace_file(tmp, p)
 
 
 # ─────────────────────────────── .env ───────────────────────────────
@@ -81,7 +94,7 @@ def read_env() -> dict:
     out = {}
     f = HOME / ".env"
     if f.exists():
-        for line in f.read_text(encoding="utf-8").splitlines():
+        for line in f.read_text(encoding="utf-8-sig").splitlines():
             s = line.strip()
             if s and not s.startswith("#") and "=" in s:
                 k, v = s.split("=", 1)
@@ -103,7 +116,7 @@ def write_env(vals: dict) -> None:
         tmp = f.with_suffix(".tmp")
         tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
         os.chmod(tmp, 0o600)
-        tmp.replace(f)
+        replace_file(tmp, f)
 
 
 def env_cfg(e: dict) -> dict:
@@ -226,7 +239,7 @@ def overview() -> dict:
     alerts = [line[20:].replace("텔레그램: ", "", 1) for line in tail_lines(month_logs(fd), 3000) if "텔레그램: " in line][-40:]
     alert_t = [line[:19] for line in tail_lines(month_logs(fd), 3000) if "텔레그램: " in line][-40:]
     e = read_env()
-    return {"now": now().isoformat(timespec="seconds"), "demo": DEMO, "folder": fd.name, "folders": account_dirs(),
+    return {"now": now().isoformat(timespec="seconds"), "demo": DEMO, "win": os.name == "nt", "folder": fd.name, "folders": account_dirs(),
             "status": status, "age": age, "live": {k: v for k, v in live.items() if k != "snapshot"}, "snapshot": snap,
             "pnl": {k: v for k, v in P.items() if k != "points"}, "series": P["points"][-400:], "intraday": intra,
             "plan": plan_summary(fd), "flows": flows, "alerts": list(zip(alert_t, alerts))[::-1],
@@ -735,7 +748,7 @@ def main() -> int:
         return 0
     if a.cmd == "demo":
         DEMO = True
-        HOME = Path("/tmp/tt-demo")
+        HOME = Path(tempfile.gettempdir()) / "tt-demo"
         AUTH_F = HOME / "dashboard.json"
         make_demo(HOME)
         serve(a.port or 8788)
