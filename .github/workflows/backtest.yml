@@ -76,6 +76,7 @@ jobs:
           case "$O" in *,dartprobe,*) python tools/dart_hist.py probe; exit 0;; esac
           case "$O" in *,dca,*) python tools/dca.py QQQ SPY; exit 0;; esac
           case "$O" in *,longprobe,*) python tools/probe_long.py; exit 0;; esac
+          case "$O" in *,prices,*) python tools/fetch_prices.py "${{ inputs.keys }}"; exit 0;; esac
           case "$O" in *,livecheck,*)
             # 실거래 점검(공개 기록이라 수·비율만): 1) 서버 첫 실행 재현(빈 캐시) 2) 실거래 장부 vs 백테스트 3) 종가 출처
             pip install -q holidays
