@@ -49,7 +49,7 @@ import requests
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-from kis import KIS, KISError, ceil_tick, floor_tick, tick_etf  # noqa: E402
+from kis import KIS, KISError, ceil_tick, env_config, floor_tick, tick_etf  # noqa: E402
 
 KST = dt.timezone(dt.timedelta(hours=9))
 W = {"KR": 0.70, "NDX": 0.30}          # tools/live.py와 같음(계획 파일 값을 우선)
@@ -77,6 +77,27 @@ def at(d: dt.date, t: dt.time, minutes: float = 0) -> dt.datetime:
     return dt.datetime.combine(d, t, KST) + dt.timedelta(minutes=minutes)
 
 
+def write_json(p: Path, obj) -> None:
+    tmp = p.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp.write_text(json.dumps(obj, ensure_ascii=False, default=str))
+    tmp.replace(p)
+
+
+def write_status(state: str, detail: str = "", folder: str = "", env: str = "") -> None:
+    """대시보드가 보는 실행기 상태(모드·기록 폴더·살아 있는지)."""
+    try:
+        (HOME / "data").mkdir(parents=True, exist_ok=True)
+        write_json(HOME / "data" / "status.json", {"t": now_kst().isoformat(timespec="seconds"), "pid": os.getpid(), "state": state,
+                                                   "detail": detail, "folder": folder, "env": env or os.environ.get("KIS_ENV", "paper")})
+    except OSError:
+        pass
+
+
+def env_mtime() -> float:
+    f = HOME / ".env"
+    return f.stat().st_mtime if f.exists() else 0.0
+
+
 # ─────────────────────────────── 설정·기록 ───────────────────────────────
 def load_env() -> None:
     f = HOME / ".env"
@@ -100,7 +121,10 @@ class Store:
             p.mkdir(parents=True, exist_ok=True)
         self.sf = self.d / "state.json"
         self.lock = threading.RLock()
-        self.st = json.loads(self.sf.read_text()) if self.sf.exists() else {}
+        fresh = not self.sf.exists()
+        self.st = json.loads(self.sf.read_text()) if not fresh else {}
+        if fresh:                                    # 새 계좌 폴더는 멈춤으로 시작 → 대시보드 [자동매매 시작]이나 텔레그램 /재개로 켬
+            self.st["halt"], self.st["halt_reason"] = True, "시작 전 — 대시보드 [자동매매 시작] 또는 텔레그램 /재개"
         for k, v in (("halt", False), ("halt_reason", ""), ("tg_offset", 0), ("jobs", {}), ("owned", {}), ("eq_hist", {}),
                      ("err", 0), ("plan_try", 0.0), ("init_done", False), ("alerts", {}), ("cal", {}), ("pending", {}),
                      ("live_start", ""), ("orders_day", {}), ("session", {}), ("stop_n", {})):
@@ -148,11 +172,16 @@ class Trader:
         self.env = os.environ.get("KIS_ENV", "paper")
         if self.env == "real" and os.environ.get("ALLOW_REAL", "").lower() != "yes":
             raise SystemExit("실전(KIS_ENV=real)은 .env에 ALLOW_REAL=yes가 있어야 합니다.")
-        self.S = Store(HOME, self.env, os.environ.get("KIS_CANO", "").replace("-", "")[:8])
+        self.S = Store(HOME, self.env, env_config()["cano"])
         self.dry = dry
         self.kis = KIS.from_env(self.S.d / "kis_token.json")
         self._last_mon_alert = 0.0
         self._shrink: dict[str, tuple] = {}          # 보유 목록보다 잔고가 적게 보이는 종목: (수량, 이어진 횟수, 처음 본 시각)
+        self._env_t = env_mtime()
+        self._snap: dict = {}
+        self._snap_t = self._pub_t = self._intra_t = 0.0
+        (self.S.d / "cmd").mkdir(exist_ok=True)
+        (self.S.d / "intraday").mkdir(exist_ok=True)
         self._plan_thread: threading.Thread | None = None
         self._jobs = {"preopen": self.job_preopen, "buys": self.job_buys, "cancel": self.job_cancel, "sweep": self.job_sweep,
                       "rebalance": self.job_rebalance, "sweep_pm": self.job_sweep, "close": self.job_close}
@@ -357,12 +386,100 @@ class Trader:
 
     # ───── 금액 ─────
     def account(self) -> dict:
-        b = self.kis.balance()
+        return self.with_managed(self.kis.balance())
+
+    def with_managed(self, b: dict) -> dict:
         managed = set(self.S.st["owned"]) | set(self.S.st["pending"]) | set(ETF.values())
         other = sum(h["value"] for c, h in b["holdings"].items() if c not in managed)      # 사람이 직접 산 종목
         b["other"] = other
         b["managed"] = max(b["total"] - other, 0.0)
+        self.snapshot(b)
         return b
+
+    # ───── 대시보드용 상태 ─────
+    def snapshot(self, b: dict) -> None:
+        """잔고 스냅숏(대시보드). 장중이면 1분에 한 번 평가액을 장중 기록에 더함."""
+        try:
+            n = now_kst()
+            owned, pend = self.S.st["owned"], self.S.st["pending"]
+            hold = {}
+            for c, h in b["holdings"].items():
+                kind = "etf" if c in set(ETF.values()) else ("stock" if c in owned or c in pend else "other")
+                o = owned.get(c) or pend.get(c) or {}
+                hold[c] = {"name": ETF_NAME.get(c) or o.get("name") or h.get("name") or c, "qty": h["qty"], "avg": h["avg"], "price": h["price"],
+                           "value": h["value"], "kind": kind, "stop": o.get("stop"), "since": o.get("since")}
+            self._snap = {"t": n.isoformat(timespec="seconds"), "total": b.get("total"), "managed": b.get("managed", b.get("total")),
+                          "other": b.get("other", 0.0), "cash_d2": b.get("cash_d2"), "holdings": hold}
+            self._snap_t = time.time()
+            d = n.date()
+            if self.is_open(d):
+                o_t, c_t = self.session(d)
+                if o_t <= n <= c_t + dt.timedelta(minutes=1) and time.time() - self._intra_t > 55:
+                    self._intra_t = time.time()
+                    with self.S.lock, open(self.S.d / "intraday" / f"{d}.jsonl", "a", encoding="utf-8") as fh:
+                        fh.write(json.dumps({"t": n.strftime("%H:%M"), "v": round(self._snap["managed"] or 0)}) + "\n")
+            self.publish(force=True)
+        except Exception as e:  # noqa: BLE001
+            self.S.log(f"스냅숏 실패: {e!r}")
+
+    def publish(self, force: bool = False, state: str = "", detail: str = "") -> None:
+        """대시보드가 읽는 live.json(3초에 한 번까지)."""
+        if not force and time.time() - self._pub_t < 3:
+            return
+        self._pub_t = time.time()
+        try:
+            n = now_kst()
+            d = n.date()
+            op = self.is_open(d)
+            ses = self.session(d) if op else None
+            nxt = None
+            if op:
+                for name, t0, t1 in self.schedule(d):
+                    j = self.S.st["jobs"].get(str(d), {}).get(name, {})
+                    if j.get("status") != "done" and n < t1:
+                        nxt = {"name": name, "t": t0.strftime("%H:%M")}
+                        break
+            plans = sorted(p.stem for p in (self.S.d / "plans").glob("20*.json"))
+            st = state or ("멈춤" if self.S.st["halt"] else "작동 중")
+            write_json(self.S.d / "live.json", {
+                "t": n.isoformat(timespec="seconds"), "env": self.env, "state": st, "halt": self.S.st["halt"],
+                "halt_reason": self.S.st["halt_reason"], "is_open": op,
+                "session": [ses[0].strftime("%H:%M"), ses[1].strftime("%H:%M")] if ses else None,
+                "jobs": {k: v.get("status") for k, v in self.S.st["jobs"].get(str(d), {}).items() if not k.startswith("_")},
+                "next": nxt, "plans": plans[-5:], "live_start": self.S.st["live_start"], "init_done": self.S.st["init_done"],
+                "err": self.S.st["err"], "snapshot": self._snap, "owned": self.S.st["owned"], "pending": self.S.st["pending"],
+                "planning": bool(self._plan_thread and self._plan_thread.is_alive())})
+            write_status(st, detail or (self.S.st["halt_reason"] if self.S.st["halt"] else ""), self.S.d.name, self.env)
+        except Exception as e:  # noqa: BLE001
+            self.S.log(f"상태 기록 실패: {e!r}")
+
+    def commands(self) -> None:
+        """대시보드 명령(cmd 폴더의 파일): halt, resume, plan, reload, snapshot."""
+        for f in sorted((self.S.d / "cmd").glob("*.json")):
+            try:
+                c = json.loads(f.read_text()).get("cmd", "")
+            except ValueError:
+                c = ""
+            f.unlink(missing_ok=True)
+            self.S.log(f"대시보드 명령: {c}")
+            if c == "halt":
+                with self.S.lock:
+                    self.S.st["halt"], self.S.st["halt_reason"] = True, "대시보드에서 멈춤"
+                self.S.save()
+                self.tell("⏸ 대시보드에서 멈춤: 신규 매수·리밸런싱을 하지 않습니다. 손절·규칙 매도는 계속합니다.")
+            elif c == "resume":
+                with self.S.lock:
+                    self.S.st["halt"], self.S.st["halt_reason"], self.S.st["err"] = False, "", 0
+                self.S.save()
+                self.tell("▶ 대시보드에서 자동매매를 켰습니다.")
+            elif c == "plan":
+                self.start_plan(now_kst() + dt.timedelta(minutes=60))
+            elif c == "snapshot":
+                self.account()
+            elif c == "reload":
+                self.tell("🔄 설정을 다시 읽으려고 실행기를 다시 시작합니다.")
+                raise SystemExit(3)
+            self.publish(force=True)
 
     @staticmethod
     def bases(acct: dict, w: dict) -> dict:
@@ -772,7 +889,7 @@ class Trader:
         owned, pend = self.S.st["owned"], self.S.st["pending"]
         if not owned and not pend:
             return
-        H = self.kis.balance()["holdings"]
+        H = self.with_managed(self.kis.balance())["holdings"]
         self.sync_owned(H)
         d = str(today())
         with self.S.lock:
@@ -949,12 +1066,25 @@ class Trader:
         """상주 루프 한 번(시각에 맞는 작업 실행). 손절 감시는 따로 도는 스레드가 맡음."""
         if not hasattr(self, "_poll_t"):
             self._poll_t = 0.0
+        if env_mtime() != self._env_t:                         # 대시보드에서 설정을 바꿈 → 다시 시작해 새 설정으로
+            self.tell("🔄 설정이 바뀌어 실행기를 다시 시작합니다.")
+            raise SystemExit(3)
+        self.commands()
         n = now_kst()
         d = n.date()
         if time.time() - self._poll_t > 10:
             self._poll_t = time.time()
             self.poll_commands()
-        if not self.is_open(d):
+        op = self.is_open(d)
+        in_ses = op and self.session(d)[0] - dt.timedelta(minutes=30) <= n <= self.session(d)[1] + dt.timedelta(minutes=30)
+        if time.time() - self._snap_t > (60 if in_ses else 1800):
+            try:
+                self.account()
+            except Exception as e:  # noqa: BLE001
+                self._snap_t = time.time()
+                self.S.log(f"잔고 스냅숏 실패: {e!r}")
+        self.publish()
+        if not op:
             return
         self.S.job("_day")                                    # 감시 스레드에 '오늘은 개장일로 확인됨'을 알림
         for name, t0, t1 in self.schedule(d):
@@ -985,7 +1115,21 @@ class Trader:
             time.sleep(gap)
 
     def loop(self) -> None:
-        self.kis.token()                                       # 토큰을 먼저 받아 두고(1분 1회 제한) 감시 스레드와 같이 씀
+        while True:                                            # 토큰을 먼저 받아 두고(1분 1회 제한) 감시 스레드와 같이 씀
+            try:
+                self.kis.token()
+                break
+            except (KISError, requests.RequestException) as e:
+                self.S.log(f"증권사 연결 실패: {e}")
+                self.publish(force=True, state="증권사 연결 실패", detail=str(e)[:200])
+                for _ in range(60):
+                    time.sleep(1)
+                    if env_mtime() != self._env_t:
+                        raise SystemExit(3)
+                    try:
+                        self.commands()                        # 멈춤·재개 같은 명령은 이 동안에도 받음
+                    except (KISError, requests.RequestException):
+                        pass
         self.tell(f"🤖 자동매매 시작 · {'모의투자' if self.env == 'paper' else '⚠ 실전'} · 관리 자산 전부를 비중대로 운용 · 기록 {self.S.d.name}")
         threading.Thread(target=self.monitor_loop, name="monitor", daemon=True).start()
         while True:
@@ -1024,9 +1168,11 @@ def check(order_test: bool = False) -> int:
     """연결 점검. order_test=True(모의투자에서만): 단기채 ETF 1주를 현재가보다 10% 낮게 주문했다가 바로 취소해 주문·취소 API를 확인."""
     load_env()
     ok = True
-    env = os.environ.get("KIS_ENV", "paper")
+    c = env_config()
+    env = c["env"]
     print(f"설정 폴더 {HOME} · 모드 {'모의투자' if env == 'paper' else '실전'}")
-    for k in ("KIS_APP_KEY", "KIS_APP_SECRET", "KIS_CANO", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "DART_API_KEY"):
+    print(f"  한국투자증권 {'모의' if env == 'paper' else '실전'} 키: {'있음' if not c['missing'] else '없음 ⚠ ' + ', '.join(c['missing'])}")
+    for k in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "DART_API_KEY"):
         print(f"  {k}: {'있음' if os.environ.get(k) else '없음 ⚠'}")
     try:
         tr = Trader()
@@ -1071,6 +1217,18 @@ def check(order_test: bool = False) -> int:
     return 0 if ok else 1
 
 
+def wait_config(why: str) -> int:
+    """키가 아직 없으면 기다림(대시보드 '연결·설정'에서 넣으면 다시 시작)."""
+    t0 = env_mtime()
+    print(f"설정 기다림: {why}", flush=True)
+    while True:
+        write_status("설정 필요", why)
+        for _ in range(10):
+            time.sleep(1)
+            if env_mtime() != t0:
+                return 3                                       # systemd가 바로 다시 시작
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["check", "plan", "job", "run"])
@@ -1080,6 +1238,14 @@ def main() -> int:
     a = ap.parse_args()
     if a.cmd == "check":
         return check(a.order)
+    if a.cmd == "run":
+        load_env()
+        c = env_config()
+        why = ("키 없음: " + ", ".join(c["missing"])) if c["missing"] else ""
+        if not why and c["env"] == "real" and os.environ.get("ALLOW_REAL", "").lower() != "yes":
+            why = "실전은 ALLOW_REAL=yes 필요"
+        if why:
+            return wait_config(why)
     tr = Trader(dry=a.dry)
     if a.cmd == "plan":
         return 0 if tr.make_plan() else 1

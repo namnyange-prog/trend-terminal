@@ -31,6 +31,21 @@ TR = {  # (실전, 모의)
 }
 
 
+def env_config() -> dict:
+    """모의/실전 키 두 벌 중 KIS_ENV에 맞는 것(KIS_PAPER_* / KIS_REAL_*, 예전 이름 KIS_APP_KEY 등도 받음)."""
+    e = os.environ
+    env = e.get("KIS_ENV", "paper").strip() or "paper"
+    p = "KIS_REAL_" if env == "real" else "KIS_PAPER_"
+    g = lambda k, d="": (e.get(p + k) or e.get("KIS_" + k) or d).strip()  # noqa: E731
+    cano = g("CANO").replace("-", "")
+    prdt = g("PRDT", "01")
+    if len(cano) == 10 and not e.get(p + "PRDT"):
+        cano, prdt = cano[:8], cano[8:]
+    c = {"env": env, "key": g("APP_KEY"), "secret": g("APP_SECRET"), "cano": cano[:8], "prdt": prdt or "01"}
+    c["missing"] = [n for n, v in ((p + "APP_KEY", c["key"]), (p + "APP_SECRET", c["secret"]), (p + "CANO", c["cano"])) if not v]
+    return c
+
+
 _RATE_LOCK = threading.Lock()          # 같은 프로세스의 모든 연결(주 작업·손절 감시)이 호출 간격을 함께 지킴
 _RATE_LAST = [0.0]
 _TOKEN_LOCK = threading.Lock()
@@ -70,8 +85,10 @@ class KIS:
 
     @classmethod
     def from_env(cls, token_file: Path | None = None) -> "KIS":
-        e = os.environ
-        return cls(e.get("KIS_ENV", "paper"), e["KIS_APP_KEY"], e["KIS_APP_SECRET"], e["KIS_CANO"], e.get("KIS_PRDT", "01"), token_file)
+        c = env_config()
+        if c["missing"]:
+            raise KISError("CONFIG", "설정 없음: " + ", ".join(c["missing"]), "config")
+        return cls(c["env"], c["key"], c["secret"], c["cano"], c["prdt"], token_file)
 
     # ───────────── 인증 ─────────────
     def _read_token_file(self) -> bool:

@@ -1,5 +1,5 @@
 [Unit]
-Description=B 균형형 자동매매 실행기
+Description=자동매매 실행기(한국 돌파 70 · 나스닥100 30)
 After=network-online.target
 Wants=network-online.target
 
@@ -11,7 +11,7 @@ Environment=PYTHONUTF8=1
 Environment=AUTOTRADE_HOME=__HOME__/autotrade
 ExecStart=__REPO__/.venv/bin/python tools/autotrade.py run
 Restart=always
-RestartSec=30
+RestartSec=5
 
 [Install]
 WantedBy=multi-user.target
