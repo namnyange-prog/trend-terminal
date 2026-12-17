@@ -1921,6 +1921,11 @@ def prepare_idle(S: dict, D: dict, market: str) -> None:
                 alt["GLD"] = (rg, 0.0, 0.003)
                 alt["UG"] = ((ru + rg) / 2, 0.077, 0.002)
                 alt["GLE"] = (rg, 0.154, 0.0015)   # 금 ETF(예: KRX금현물 ETF): 매매차익 15.4%, 수수료·호가 0.15%
+            for nm_, tk_ in (("NDX", "QQQ"), ("IEF", "IEF"), ("TLT", "TLT")):     # 원화 환산 미국 자산 ≈ 국내 상장 ETF(과세 15.4%)
+                if tk_ in A_:
+                    alt[nm_] = ((1 + r_of(A_[tk_])) * (1 + rk) - 1, 0.154, 0.001)
+        if "148070.KS" in A_:              # 한국 국고채 10년 ETF
+            alt["KTB"] = (r_of(A_["148070.KS"]), 0.154, 0.001)
             if "SPY" in A_:                # S&P500(원화 환산) ≈ 국내 상장 미국S&P500 ETF: 매도 차익 15.4%
                 alt["SPX"] = ((1 + r_of(A_["SPY"])) * (1 + rk) - 1, 0.154, 0.001)
         if "114800.KS" in A_:              # 절반 인버스 + 절반 단기채
@@ -1990,7 +1995,8 @@ def prepare_idle(S: dict, D: dict, market: str) -> None:
                 say(f"  여유 자산 {nm_}: 보유 비율 {upa.mean() * 100:.0f}%")
         # 한 달에 한 번(월말 종가)만 판단: 200일선 위면 다음 달 보유, 아니면 단기채 — GLDM·SPXM·USDM, GSM = 금·S&P 반반
         mend = np.r_[np.asarray(dates[1:].month != dates[:-1].month), True]
-        for an in ("GLD", "GLE", "SPX", "USD"):
+        hold_m = {}
+        for an in ("GLD", "GLE", "SPX", "USD", "NDX", "IEF", "TLT", "KTB"):
             if an not in alt:
                 continue
             ra, tx, sw = alt[an]
@@ -2019,6 +2025,7 @@ def prepare_idle(S: dict, D: dict, market: str) -> None:
                         out[t] = (1 - (tx * g / acc if g > 0 else 0.0) - sw) * (1 + kbr[t]) - 1
                     else:
                         out[t] = kbr[t]
+            hold_m[an] = hold
             S["ia_ret"][f"{an}M"] = out
             S["ia_up"][f"{an}M"] = ones
             S["ia_up_n"][f"{an}M"] = {"50": ones, "100": ones, "200": ones}
@@ -2027,6 +2034,53 @@ def prepare_idle(S: dict, D: dict, market: str) -> None:
             S["ia_ret"]["GSM"] = (S["ia_ret"]["GLDM"] + S["ia_ret"]["SPXM"]) / 2
             S["ia_up"]["GSM"] = ones
             S["ia_up_n"]["GSM"] = {"50": ones, "100": ones, "200": ones}
+        # 여러 자산 섞기(각자 월 1회 200일선 판단, 같은 비중)
+        baskets = {"GSUM": ("GLE", "SPX", "USD"), "GSNM": ("GLE", "SPX", "NDX"), "GBM": ("GLE", "IEF"),
+                   "GSBM": ("GLE", "SPX", "IEF"), "GUBM": ("GLE", "USD", "IEF"), "GNUM": ("GLE", "NDX", "USD"),
+                   "ALLM": ("GLE", "SPX", "NDX", "IEF", "TLT", "USD", "KTB")}
+        for bn, mem in baskets.items():
+            if all(f"{m}M" in S["ia_ret"] for m in mem):
+                S["ia_ret"][bn] = sum(S["ia_ret"][f"{m}M"] for m in mem) / len(mem)
+                S["ia_up"][bn] = ones
+                S["ia_up_n"][bn] = {"50": ones, "100": ones, "200": ones}
+        # 듀얼 모멘텀: 매월 말 6개월 수익 상위 K개(수익 > 0)만 보유, 나머지 몫은 단기채
+        pool = [a_ for a_ in ("GLE", "SPX", "NDX", "IEF", "TLT", "USD") if a_ in alt]
+        if len(pool) >= 4:
+            pxs = {a_: pd.Series(np.cumprod(1 + alt[a_][0]), index=dates) for a_ in pool}
+            mom = pd.DataFrame({a_: pxs[a_] / pxs[a_].shift(126) - 1 for a_ in pool})
+            for K_ in (2, 3):
+                outs = []
+                for a_ in pool:
+                    ra, tx, sw = alt[a_]
+                    hold = np.zeros(n_, dtype=bool); cur = False
+                    for t in range(n_):
+                        hold[t] = cur
+                        if mend[t]:
+                            row = mom.iloc[t]
+                            if row.notna().sum() >= K_:
+                                top = row.dropna().sort_values(ascending=False).index[:K_]
+                                cur = bool(a_ in top and row[a_] > 0)
+                    out = np.zeros(n_); acc, inside = 1.0, False
+                    for t in range(1, n_):
+                        if hold[t]:
+                            if not inside:
+                                inside, acc = True, 1.0
+                                out[t] = (1 - sw) * (1 + ra[t]) - 1
+                            else:
+                                out[t] = ra[t]
+                            acc *= 1 + ra[t]
+                        else:
+                            if inside:
+                                inside = False
+                                g = acc - 1
+                                out[t] = (1 - (tx * g / acc if g > 0 else 0.0) - sw) * (1 + kbr[t]) - 1
+                            else:
+                                out[t] = kbr[t]
+                    outs.append(out)
+                S["ia_ret"][f"DM{K_}"] = sum(outs) / K_ - (len(pool) - K_) / K_ * kbr
+                S["ia_up"][f"DM{K_}"] = ones
+                S["ia_up_n"][f"DM{K_}"] = {"50": ones, "100": ones, "200": ones}
+            say(f"  여유 자산 바구니: {sorted(k for k in S['ia_ret'] if k.endswith('M') or k.startswith('DM'))}")
         for nn in (100, 200):
             if f"GLDO{nn}" in S["ia_ret"] and f"SPXO{nn}" in S["ia_ret"]:
                 S["ia_ret"][f"GSO{nn}"] = (S["ia_ret"][f"GLDO{nn}"] + S["ia_ret"][f"SPXO{nn}"]) / 2
