@@ -531,7 +531,7 @@ def _gr(cur, base):
     return cur / base - 1
 
 
-def prepare_fund(S: dict, cache: Path, market: str = "kr", es: set | None = None) -> None:
+def prepare_fund(S: dict, cache: Path, market: str = "kr", es: set | None = None, first_year: int = 2015) -> None:
     """후보마다 신호일 이전에 공시된 최신 분기 실적의 전년 동기 대비 증가율을 붙입니다(공시일 다음 날부터 사용)."""
     sys.path.insert(0, str(ROOT / "tools"))
     syms = [str(x) for x in S["syms"]]
@@ -545,7 +545,7 @@ def prepare_fund(S: dict, cache: Path, market: str = "kr", es: set | None = None
         hist = sec_hist.load(cache, [code[j] for j in used])
     else:
         import dart_hist
-        hist = dart_hist.load(cache, [code[j] for j in used])
+        hist = dart_hist.load(cache, [code[j] for j in used], first_year=first_year)
     per = {}
     for j, c in enumerate(code):
         recs = hist.get(c)
@@ -1192,6 +1192,9 @@ def _next_day_plan(cfg, S, bk, pending_exit, eq_prev, ddm_parts, yr_eq0, i0, n, 
             continue
         if c["g"] not in G:
             skipped.append((sym, f"{c['g']}등급"))
+            continue
+        if SEL and not SEL(c):                      # 시뮬레이션과 같은 고르기 규칙(예: EN0 = 최근 분기 영업이익 감소 제외)
+            skipped.append((sym, "실적 조건"))
             continue
         if (c["mm"] if M else 1.0) <= 0:
             skipped.append((sym, "시장 조정"))
@@ -2026,6 +2029,7 @@ def prepare_idle(S: dict, D: dict, market: str) -> None:
                     else:
                         out[t] = kbr[t]
             hold_m[an] = hold
+            S.setdefault("idle_sig", {})[an] = (hold, up200)       # 실거래용: 이번 달 보유 여부, 마지막 날 200일선 위 여부
             S["ia_ret"][f"{an}M"] = out
             S["ia_up"][f"{an}M"] = ones
             S["ia_up_n"][f"{an}M"] = {"50": ones, "100": ones, "200": ones}

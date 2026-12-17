@@ -1,8 +1,8 @@
 name: live-signals
-# 자동매매 1단계(신호 전용): 한국장 마감 뒤 '다음 거래일 주문표'를 텔레그램으로 보냅니다. 주문은 내지 않습니다.
+# 한국장 마감 뒤 '다음 거래일 주문표'를 텔레그램으로 보냅니다(사람이 읽는 용도). 주문은 클라우드 서버의 tools/autotrade.py가 냅니다.
 # 필요한 설정(Settings → Secrets and variables → Actions):
-#   Secrets  TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
-#   Variables LIVE_START(모델 장부 시작일 = 첫 주문일, 예: 2026-12-10)
+#   Secrets  TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, DART_API_KEY(실적 조건)
+#   Variables LIVE_START_B(B 균형형 모델 장부 시작일 = 자동매매 첫 주문일, 비우면 2026-12-21)
 # 실행 기록은 공개라서 종목·비중은 남기지 않고 수만 찍습니다. 금액·증권사 키는 이 저장소에 두지 않습니다.
 on:
   # GitHub 예약 실행은 수십 분~수 시간 늦거나 빠질 수 있어 여러 번 시도하고, 같은 시세로는 한 번만 보냄
@@ -21,8 +21,12 @@ on:
         type: boolean
         default: false
       start:
-        description: "모델 장부 시작일(비우면 LIVE_START 변수)"
+        description: "모델 장부 시작일(비우면 LIVE_START_B 변수)"
         default: ""
+      check:
+        description: "점검만(계산하고 보내지 않음, 기록에는 수만)"
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -37,7 +41,8 @@ jobs:
       PYTHONUTF8: "1"
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-      LIVE_START: ${{ inputs.start || vars.LIVE_START }}
+      DART_API_KEY: ${{ secrets.DART_API_KEY }}
+      LIVE_START: ${{ inputs.start || vars.LIVE_START_B || '2026-12-21' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -58,7 +63,7 @@ jobs:
           key: live-state-${{ github.run_id }}
           restore-keys: live-state-
       - name: 주문표 만들고 보내기
-        run: python tools/live.py ${{ inputs.force && '--force' || '' }}
+        run: python tools/live.py ${{ inputs.force && '--force' || '' }} ${{ inputs.check && '--check' || '' }}
       - name: 보낸 기록 저장
         if: always()
         uses: actions/cache/save@v4
