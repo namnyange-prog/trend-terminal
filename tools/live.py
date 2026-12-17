@@ -54,8 +54,13 @@ def kr_holidays(years) -> set:
     except Exception:  # noqa: BLE001
         pass
     for y in years:
+        for m, dd in ((1, 1), (3, 1), (5, 5), (6, 6), (8, 15), (10, 3), (10, 9), (12, 25)):   # 라이브러리가 없어도 양력 고정 공휴일
+            out.add(dt.date(y, m, dd))
         out.add(dt.date(y, 12, 31))          # 한국거래소 연말 휴장
         out.add(dt.date(y, 5, 1))            # 근로자의 날(한국거래소 휴장)
+        if y >= 2026:
+            out.add(dt.date(y, 7, 17))       # 제헌절(2026년부터 다시 공휴일)
+    out.add(dt.date(2026, 6, 3))             # 2026 지방선거
     return out
 
 

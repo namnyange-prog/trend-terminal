@@ -82,8 +82,8 @@ jobs:
             set +e
             /usr/bin/time -v python tools/live.py --check --cache /tmp/fresh --state /tmp/st1 > /tmp/o1.txt 2>&1; echo "종료 코드 $?"
             grep -E "주문표 |\[점검\]|Maximum resident|Elapsed \(wall" /tmp/o1.txt; grep -A 12 "Traceback" /tmp/o1.txt
-            echo "== 2) 실거래 장부(2025-01-02 시작) 몫 수익"
-            python tools/live.py --check --start 2025-01-02 --state /tmp/st2 > /tmp/o2.txt 2>&1; echo "종료 코드 $?"
+            echo "== 2) 실거래 장부(2025-01-02 시작, 2026-12-08 종가까지) 몫 수익 — 백테스트와 같은 기간"
+            python tools/live.py --check --start 2025-01-02 --now 2026-12-08T18:00 --state /tmp/st2 > /tmp/o2.txt 2>&1; echo "종료 코드 $?"
             grep -E "주문표 |\[점검\]" /tmp/o2.txt; grep -A 12 "Traceback" /tmp/o2.txt
             echo "== 3) 종가 출처(공식 종가인지)"
             python tools/price_check.py > /tmp/o3.txt 2>&1; echo "종료 코드 $?"

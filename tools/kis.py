@@ -30,6 +30,11 @@ TR = {  # (실전, 모의)
 }
 
 
+_RATE_LOCK = threading.Lock()          # 같은 프로세스의 모든 연결(주 작업·손절 감시)이 호출 간격을 함께 지킴
+_RATE_LAST = [0.0]
+_TOKEN_LOCK = threading.Lock()
+
+
 class KISError(RuntimeError):
     def __init__(self, code: str, msg: str, tr: str = ""):
         super().__init__(f"{tr} {code} {msg}".strip())
@@ -46,9 +51,13 @@ class KIS:
         self.gap = 0.55 if env == "paper" else 0.08          # 초당 호출 한도(모의 약 2회, 실전 약 20회)보다 여유 있게
         self.token_file = token_file
         self._tok, self._exp = "", 0.0
-        self._last = 0.0
-        self._lock = threading.Lock()
-        self.s = requests.Session()
+        self._tls = threading.local()          # 스레드마다 따로 연결(requests.Session은 스레드 간 공유가 안전하지 않음)
+
+    @property
+    def s(self) -> requests.Session:
+        if not hasattr(self._tls, "s"):
+            self._tls.s = requests.Session()
+        return self._tls.s
 
     @classmethod
     def from_env(cls, token_file: Path | None = None) -> "KIS":
@@ -56,40 +65,59 @@ class KIS:
         return cls(e.get("KIS_ENV", "paper"), e["KIS_APP_KEY"], e["KIS_APP_SECRET"], e["KIS_CANO"], e.get("KIS_PRDT", "01"), token_file)
 
     # ───────────── 인증 ─────────────
-    def token(self) -> str:
-        now = time.time()
-        if self._tok and now < self._exp - 3600:
-            return self._tok
+    def _read_token_file(self) -> bool:
         if self.token_file and self.token_file.exists():
             try:
                 d = json.loads(self.token_file.read_text())
-                if d.get("env") == self.env and now < d["exp"] - 3600:
+                if d.get("env") == self.env and d.get("key") == self.key[-6:] and time.time() < d["exp"] - 3600:
                     self._tok, self._exp = d["tok"], d["exp"]
-                    return self._tok
+                    return True
             except (ValueError, KeyError):
                 pass
-        r = self.s.post(self.base + "/oauth2/tokenP", json={"grant_type": "client_credentials", "appkey": self.key, "appsecret": self.secret},
-                        timeout=15)
-        d = r.json()
-        if "access_token" not in d:
-            raise KISError(str(d.get("error_code", r.status_code)), str(d.get("error_description", "토큰 발급 실패")), "token")
-        self._tok = d["access_token"]
-        self._exp = now + float(d.get("expires_in", 86400))
-        if self.token_file:
-            self.token_file.write_text(json.dumps({"env": self.env, "tok": self._tok, "exp": self._exp}))
-            os.chmod(self.token_file, 0o600)
-        return self._tok
+        return False
+
+    def token(self) -> str:
+        """접근 토큰(24시간). 파일에 두고 같이 씀 — 증권사는 발급을 1분에 1번으로 제한."""
+        with _TOKEN_LOCK:
+            if self._tok and time.time() < self._exp - 3600:
+                return self._tok
+            if self._read_token_file():
+                return self._tok
+            for attempt in range(3):
+                r = self.s.post(self.base + "/oauth2/tokenP",
+                                json={"grant_type": "client_credentials", "appkey": self.key, "appsecret": self.secret}, timeout=15)
+                try:
+                    d = r.json()
+                except ValueError:
+                    d = {}
+                if "access_token" in d:
+                    self._tok = d["access_token"]
+                    self._exp = time.time() + float(d.get("expires_in", 86400))
+                    if self.token_file:
+                        tmp = self.token_file.with_suffix(".tmp")
+                        tmp.write_text(json.dumps({"env": self.env, "key": self.key[-6:], "tok": self._tok, "exp": self._exp}))
+                        os.chmod(tmp, 0o600)
+                        tmp.replace(self.token_file)
+                    return self._tok
+                code = str(d.get("error_code", r.status_code))
+                if code == "EGW00133" and attempt < 2:       # 1분에 1번 제한 → 기다렸다 다시(그사이 다른 곳이 받았으면 파일에서)
+                    time.sleep(61)
+                    if self._read_token_file():
+                        return self._tok
+                    continue
+                raise KISError(code, str(d.get("error_description", "토큰 발급 실패")), "token")
+            raise KISError("TOKEN", "토큰 발급 재시도 초과", "token")
 
     def _tr(self, name: str) -> str:
         return TR[name][0 if self.env == "real" else 1]
 
     def _req(self, method: str, path: str, tr: str, params: dict | None = None, body: dict | None = None, tr_cont: str = "") -> tuple[dict, dict]:
         for attempt in range(4):
-            with self._lock:
-                w = self._last + self.gap - time.time()
+            with _RATE_LOCK:
+                w = _RATE_LAST[0] + self.gap - time.time()
                 if w > 0:
                     time.sleep(w)
-                self._last = time.time()
+                _RATE_LAST[0] = time.time()
             h = {"content-type": "application/json; charset=utf-8", "authorization": f"Bearer {self.token()}",
                  "appkey": self.key, "appsecret": self.secret, "tr_id": self._tr(tr), "custtype": "P", "tr_cont": tr_cont}
             try:
@@ -111,9 +139,10 @@ class KIS:
                 time.sleep(1.0 + attempt)
                 continue
             if code in ("EGW00123", "EGW00121"):      # 토큰 만료·무효 → 새로 받기
-                self._tok, self._exp = "", 0.0
-                if self.token_file and self.token_file.exists():
-                    self.token_file.unlink()
+                with _TOKEN_LOCK:
+                    self._tok, self._exp = "", 0.0
+                    if self.token_file and self.token_file.exists():
+                        self.token_file.unlink(missing_ok=True)
                 continue
             if str(d.get("rt_cd")) != "0":
                 raise KISError(code, str(d.get("msg1", "")).strip(), tr)
@@ -204,7 +233,8 @@ class KIS:
                 out.append({"odno": r.get("odno", ""), "orgno": r.get("ord_gno_brno", ""), "code": r.get("pdno", ""),
                             "side": "sell" if r.get("sll_buy_dvsn_cd") == "01" else "buy", "qty": int(float(r.get("ord_qty") or 0)),
                             "filled": int(float(r.get("tot_ccld_qty") or 0)), "avg": float(r.get("avg_prvs") or 0),
-                            "left": int(float(r.get("rmn_qty") or 0)), "cancelled": r.get("cncl_yn") == "Y"})
+                            "left": int(float(r.get("rmn_qty") or 0)), "cancelled": r.get("cncl_yn") == "Y",
+                            "orig": str(r.get("orgn_odno") or "").strip("0")})      # 정정·취소 주문이면 원주문 번호
             if hd.get("tr_cont") in ("F", "M"):
                 fk, nk, cont = d.get("ctx_area_fk100", ""), d.get("ctx_area_nk100", ""), "N"
                 continue
