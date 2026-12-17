@@ -152,6 +152,7 @@ class Trader:
         self.dry = dry
         self.kis = KIS.from_env(self.S.d / "kis_token.json")
         self._last_mon_alert = 0.0
+        self._shrink: dict[str, tuple] = {}          # 보유 목록보다 잔고가 적게 보이는 종목: (수량, 이어진 횟수, 처음 본 시각)
         self._plan_thread: threading.Thread | None = None
         self._jobs = {"preopen": self.job_preopen, "buys": self.job_buys, "cancel": self.job_cancel, "sweep": self.job_sweep,
                       "rebalance": self.job_rebalance, "sweep_pm": self.job_sweep, "close": self.job_close}
@@ -468,21 +469,36 @@ class Trader:
         o = self.S.st["owned"].get(code) or self.S.st["pending"].get(code) or {}
         return o.get("name", code)
 
-    def sync_owned(self, H: dict) -> None:
-        """자동매매 보유 목록을 실제 잔고에 맞춤(팔린 만큼 줄이고, 다 팔리면 지움)."""
+    def sync_owned(self, H: dict) -> bool:
+        """자동매매 보유 목록을 실제 잔고에 맞춤(팔린 만큼 줄이고, 다 팔리면 지움).
+        잔고 응답이 한 번 비거나 방금 체결이 늦게 반영돼도 손절 감시가 풀리지 않게, 20초 넘게 3번 이상 이어서 같을 때만 반영.
+        돌려주는 값: 아직 확인 중인 차이가 있으면 True."""
         ch = False
         with self.S.lock:
             owned = self.S.st["owned"]
             for code in list(owned):
-                q = H.get(code, {}).get("qty", 0)
+                q = max(H.get(code, {}).get("qty", 0), 0)
+                if q >= owned[code]["qty"]:
+                    self._shrink.pop(code, None)
+                    continue
+                q0, n, t0 = self._shrink.get(code, (q, 0, time.time()))
+                if q0 != q:
+                    n, t0 = 0, time.time()
+                self._shrink[code] = (q, n + 1, t0)
+                if n + 1 < 3 or time.time() - t0 < 20:
+                    continue
+                del self._shrink[code]
                 if q <= 0:
                     del owned[code]
-                    ch = True
-                elif q < owned[code]["qty"]:
+                else:
                     owned[code]["qty"] = q
-                    ch = True
+                ch = True
+            for code in [c for c in self._shrink if c not in owned]:
+                del self._shrink[code]
+            wait = bool(self._shrink)
         if ch:
             self.S.save()
+        return wait
 
     def buy_toward(self, job: str, acct: dict, tgt: dict, budget: float, B: dict, tag: str) -> list[str]:
         """현금 budget을 목표에 모자란 ETF에 모자란 만큼 비례해 나눠 사기(매도 없음)."""
@@ -809,7 +825,12 @@ class Trader:
         acct = self.account()
         B = self.bases(acct, w)
         H = acct["holdings"]
-        self.sync_owned(H)
+        for _ in range(3):                                     # 마감 무렵 팔린 종목을 오늘 안에 정리(잔고를 몇 번 더 확인)
+            if not self.sync_owned(H):
+                break
+            time.sleep(11)
+            acct = self.account()
+            B, H = self.bases(acct, w), acct["holdings"]
         owned = self.S.st["owned"]
         with self.S.lock:
             eqh = self.S.st["eq_hist"]
