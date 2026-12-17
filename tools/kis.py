@@ -26,6 +26,7 @@ TR = {  # (실전, 모의)
     "fills": ("TTTC0081R", "VTTC0081R"),
     "psbl": ("TTTC8908R", "VTTC8908R"),
     "price": ("FHKST01010100", "FHKST01010100"),
+    "holiday": ("CTCA0903R", "CTCA0903R"),      # 국내휴장일조회(모의투자 미지원 — 실패하면 실행기가 달력 라이브러리로 대신)
 }
 
 
@@ -128,6 +129,17 @@ class KIS:
         return {"prpr": f("stck_prpr"), "oprc": f("stck_oprc"), "hgpr": f("stck_hgpr"), "lwpr": f("stck_lwpr"),
                 "sdpr": f("stck_sdpr"), "name": o.get("hts_kor_isnm", "")}
 
+    def holidays(self, day: dt.date) -> dict:
+        """{'YYYY-MM-DD': 개장일 여부} — 기준일부터 약 한 달. 하루 한 번만 부르기(증권사 권장)."""
+        d, _ = self._req("GET", "/uapi/domestic-stock/v1/quotations/chk-holiday", "holiday",
+                         params={"BASS_DT": day.strftime("%Y%m%d"), "CTX_AREA_NK": "", "CTX_AREA_FK": ""})
+        out = {}
+        for r in d.get("output") or []:
+            b = str(r.get("bass_dt", ""))
+            if len(b) == 8:
+                out[f"{b[:4]}-{b[4:6]}-{b[6:]}"] = r.get("opnd_yn") == "Y"
+        return out
+
     # ───────────── 계좌 ─────────────
     def balance(self) -> dict:
         hold, tot = {}, {}
@@ -154,8 +166,8 @@ class KIS:
         return {"holdings": hold, "cash": f("dnca_tot_amt"), "cash_d2": f("prvs_rcdl_excc_amt"), "stocks": stocks,
                 "total": f("tot_evlu_amt") or (stocks + f("prvs_rcdl_excc_amt"))}
 
-    def buyable(self, code: str = "", price: float = 0) -> float:
-        """미수 없이 살 수 있는 금액(매도 체결 대금 포함)."""
+    def buyable(self, code: str = "153130", price: float = 0) -> float:
+        """미수 없이 살 수 있는 금액(매도 체결 대금 포함). 종목코드가 필요해 기본은 단기채 ETF로 조회."""
         d, _ = self._req("GET", "/uapi/domestic-stock/v1/trading/inquire-psbl-order", "psbl", params={
             "CANO": self.cano, "ACNT_PRDT_CD": self.prdt, "PDNO": code, "ORD_UNPR": str(int(price)) if price else "",
             "ORD_DVSN": "00" if price else "01", "CMA_EVLU_AMT_ICLD_YN": "N", "OVRS_ICLD_YN": "N"})

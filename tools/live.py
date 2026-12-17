@@ -218,6 +218,8 @@ def build_message(plan: dict, names: dict, next_day: dt.date, rebalance: bool, i
     wk = WEIGHTS["KR"]
     L = []
     L.append(f"📋 {next_day:%m-%d}({WD[next_day.weekday()]}) 주문표 · {plan['asof']} 종가 기준")
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        L.append("(참고용 · 실제 자동 주문은 서버의 🗓 메시지 기준 — 장부 시작일이 달라 종목·비중이 다를 수 있음)")
     L.append(f"모델 장부 시작 {plan['live_start']} · 돌파 몫 누적 {plan['since']:+.1f}% · 올해 {plan['ytd']:+.1f}%")
     L.append("")
     mk = plan["market"]

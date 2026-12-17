@@ -5,6 +5,11 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 sudo apt-get update -y
 sudo apt-get install -y python3 python3-venv python3-pip git tzdata
 sudo timedatectl set-timezone Asia/Seoul || true
+sudo timedatectl set-ntp true || true                      # 시계 자동 맞춤(주문 시각이 정확해야 함)
+if [ ! -f /swapfile ]; then                                # 계획 계산 때 메모리 여유(2GB 스왑)
+  sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile >/dev/null && sudo swapon /swapfile
+  echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab >/dev/null
+fi
 python3 -m venv "$REPO/.venv"
 "$REPO/.venv/bin/pip" install -q --upgrade pip
 "$REPO/.venv/bin/pip" install -q -r "$REPO/requirements.txt" holidays
