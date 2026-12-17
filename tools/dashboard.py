@@ -72,9 +72,21 @@ def replace_file(tmp: Path, dst: Path) -> None:
             time.sleep(0.05)
 
 
+def read_text(p: Path, encoding: str = "utf-8") -> str:
+    """읽기. 윈도우에선 다른 프로세스가 그 파일을 막 바꿔 넣는 순간 잠깐 '권한 없음'이 나므로 몇 번 다시 시도."""
+    for i in range(40):
+        try:
+            return p.read_text(encoding=encoding)
+        except PermissionError:
+            if i == 39:
+                raise
+            time.sleep(0.05)
+    return ""
+
+
 def read_json(p: Path, default=None):
     try:
-        return json.loads(p.read_text(encoding="utf-8"))
+        return json.loads(read_text(p))
     except (OSError, ValueError):
         return default
 
@@ -94,7 +106,7 @@ def read_env() -> dict:
     out = {}
     f = HOME / ".env"
     if f.exists():
-        for line in f.read_text(encoding="utf-8-sig").splitlines():
+        for line in read_text(f, "utf-8-sig").splitlines():
             s = line.strip()
             if s and not s.startswith("#") and "=" in s:
                 k, v = s.split("=", 1)

@@ -89,6 +89,18 @@ def replace_file(tmp: Path, dst: Path) -> None:
             time.sleep(0.05)
 
 
+def read_text(p: Path, encoding: str = "utf-8") -> str:
+    """읽기. 윈도우에선 다른 프로세스가 그 파일을 막 바꿔 넣는 순간 잠깐 '권한 없음'이 나므로 몇 번 다시 시도."""
+    for i in range(40):
+        try:
+            return p.read_text(encoding=encoding)
+        except PermissionError:
+            if i == 39:
+                raise
+            time.sleep(0.05)
+    return ""
+
+
 def write_json(p: Path, obj) -> None:
     tmp = p.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(json.dumps(obj, ensure_ascii=False, default=str), encoding="utf-8")
@@ -114,7 +126,7 @@ def env_mtime() -> float:
 def load_env() -> None:
     f = HOME / ".env"
     if f.exists():
-        for line in f.read_text(encoding="utf-8-sig").splitlines():      # 메모장이 붙이는 BOM도 처리
+        for line in read_text(f, "utf-8-sig").splitlines():      # 메모장이 붙이는 BOM도 처리
             line = line.strip()
             if line and not line.startswith("#") and "=" in line:
                 k, v = line.split("=", 1)
@@ -134,7 +146,7 @@ class Store:
         self.sf = self.d / "state.json"
         self.lock = threading.RLock()
         fresh = not self.sf.exists()
-        self.st = json.loads(self.sf.read_text(encoding="utf-8")) if not fresh else {}
+        self.st = json.loads(read_text(self.sf)) if not fresh else {}
         if fresh:                                    # 새 계좌 폴더는 멈춤으로 시작 → 대시보드 [자동매매 시작]이나 텔레그램 /재개로 켬
             self.st["halt"], self.st["halt_reason"] = True, "시작 전 — 대시보드 [자동매매 시작] 또는 텔레그램 /재개"
         for k, v in (("halt", False), ("halt_reason", ""), ("tg_offset", 0), ("jobs", {}), ("owned", {}), ("eq_hist", {}),
@@ -310,11 +322,11 @@ class Trader:
         p = self.S.d / "plans" / f"{self.prev_open(d)}.json"
         if not p.exists():
             return None
-        return json.loads(p.read_text(encoding="utf-8"))
+        return json.loads(read_text(p))
 
     def plan_after_close(self, d: dt.date) -> dict | None:
         p = self.S.d / "plans" / f"{d}.json"
-        return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
+        return json.loads(read_text(p)) if p.exists() else None
 
     def weights(self, plan: dict | None) -> dict:
         w = dict(plan["weights"]) if plan and plan.get("weights") else dict(W)
@@ -469,7 +481,7 @@ class Trader:
         """대시보드 명령(cmd 폴더의 파일): halt, resume, plan, reload, snapshot."""
         for f in sorted((self.S.d / "cmd").glob("*.json")):
             try:
-                c = json.loads(f.read_text(encoding="utf-8")).get("cmd", "")
+                c = json.loads(read_text(f)).get("cmd", "")
             except ValueError:
                 c = ""
             f.unlink(missing_ok=True)

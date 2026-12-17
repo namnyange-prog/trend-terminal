@@ -279,8 +279,7 @@ def files():
     def reader():
         while not stop.is_set():
             try:
-                with open(f, encoding="utf-8") as fh:
-                    json.loads(fh.read())
+                json.loads(A.read_text(f))                     # 실제 코드가 쓰는 읽기
             except (OSError, ValueError) as e:
                 bad.append(repr(e))
     t = threading.Thread(target=reader); t.start()

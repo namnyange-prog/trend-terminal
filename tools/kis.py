@@ -94,7 +94,15 @@ class KIS:
     def _read_token_file(self) -> bool:
         if self.token_file and self.token_file.exists():
             try:
-                d = json.loads(self.token_file.read_text(encoding="utf-8"))
+                for i in range(40):                          # 윈도우: 다른 프로세스가 막 바꿔 넣는 중이면 잠깐 막힘
+                    try:
+                        txt = self.token_file.read_text(encoding="utf-8")
+                        break
+                    except PermissionError:
+                        if i == 39:
+                            return False
+                        time.sleep(0.05)
+                d = json.loads(txt)
                 if d.get("env") == self.env and d.get("key") == self.key[-6:] and time.time() < d["exp"] - 3600:
                     self._tok, self._exp = d["tok"], d["exp"]
                     return True
