@@ -1,9 +1,9 @@
 """매일 장 마감 뒤 '다음 거래일 주문표'를 만들어 텔레그램으로 보냅니다(이 파일은 주문을 내지 않음 — 주문은 tools/autotrade.py).
 
 전략(한 계좌 균형형, 2026-12 확정 — 한국투자증권 계좌 하나, 모두 원화·국내 상장):
-  · 한국 돌파 몫 45% — B:E1|ABC|M|XTM|1|V|L4|I:GLEM|S:EN0|DDT|RG:BS2|YB7H|NOM
+  · 한국 돌파 몫 70% — B:E1|ABC|M|XTM|1|V|L4|I:GLEM|S:EN0|DDT|RG:BS2|YB7H|NOM
       (신용 없이 · 최근 분기 영업이익이 전년보다 줄어든 종목 제외 · 쉬는 돈은 월말에 금이 200일선 위면 금 ETF, 아니면 단기채 ETF)
-  · S&P500 ETF 35% · 금현물 ETF 15% · 미국달러선물 ETF 5% — 매월 첫 거래일 목표 비중으로 리밸런싱
+  · 나스닥100 ETF 30% — 매월 첫 거래일 목표 비중으로 리밸런싱
   모든 비중은 그날 계좌 총평가액 대비(자본 크기는 매일 실제 잔고로 새로 잡음).
 비중은 모두 '계좌 총액 대비 %'로만 냅니다(금액·계좌 정보는 이 저장소에 두지 않음). 실제 수량 = 계좌 총액 × 비중 ÷ 가격.
 
@@ -33,7 +33,7 @@ import trend_screener as ts  # noqa: E402
 import backtest as bt  # noqa: E402
 
 KEY = "B:E1|ABC|M|XTM|1|V|L4|I:GLEM|S:EN0|DDT|RG:BS2|YB7H|NOM"
-WEIGHTS = {"KR": 0.45, "SPX": 0.35, "GOLD": 0.15, "USD": 0.05}
+WEIGHTS = {"KR": 0.70, "NDX": 0.30}
 ETF = {"SPX": ("360750", "TIGER 미국S&P500"), "GOLD": ("411060", "ACE KRX금현물"), "USD": ("261240", "KODEX 미국달러선물"),
        "NDX": ("133690", "TIGER 미국나스닥100"), "KTB": ("148070", "국고채10년 ETF"), "BOND": ("153130", "KODEX 단기채권")}
 KST = dt.timezone(dt.timedelta(hours=9))
