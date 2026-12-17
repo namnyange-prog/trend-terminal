@@ -506,7 +506,8 @@ ENTRY = {"E1": "돌파+거래량 확인 → 다음 날 시가", "E2": "피벗 �
          "E3": "돌파+거래량 확인 → 그날 종가", "E4": "돌파(거래량 무관) → 다음 날 시가"}
 EXIT = {"XA": "앱 규칙(2R 본전·+20% 절반·8주 규칙·50일선 대량 이탈)", "X50": "50일선 종가 이탈", "X21": "21일 지수이평 종가 이탈",
         "XT20": "+20% 전량 익절(8주 규칙)", "XTR": "고점 대비 −10% 종가 추적", "XH2R": "2R에 절반 익절·본전·50일선",
-        "XTM": "10일 안에 +5% 못 가면 정리·50일선", "XTR20": "고점 대비 −20% 종가 추적", "X150": "150일선 종가 이탈",
+        "XTM": "10일 안에 +5% 못 가면 정리·50일선", "XMM": "주봉 MA of MA(20,20) 적색이면 청산(손절 없음)",
+        "XMMT": "주봉 MA of MA(20,20) 초록→적색 전환 시 청산(손절 없음)", "XTR20": "고점 대비 −20% 종가 추적", "X150": "150일선 종가 이탈",
         "XTM150": "10일 안에 +5% 못 가면 정리·150일선", "XTMR": "10일 안에 +5% 못 가면 정리·고점 −20%",
         "XTM20": "10일 안에 +5% 못 가면 정리·20일선", "XTM21E": "10일 안에 +5% 못 가면 정리·21일 지수이평"}
 GRADES = {"A": {"A"}, "AB": {"A", "B"}, "ABC": {"A", "B", "C"}}
@@ -945,7 +946,7 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
             o, h, lo_ = px(O, i, j), H[i, j], L[i, j]
             if lo_ != lo_:
                 continue
-            if lo_ <= p["stop"]:
+            if lo_ <= p["stop"] and X not in ("XMM", "XMMT"):
                 sell(j, i, min(o, p["stop"]) if p["i_in"] < i else p["stop"], p["qty"], "손절" if not p["be"] else "본전 손절")
                 continue
             if p["adds"] and i - p["i_in"] <= 15:
@@ -1041,6 +1042,12 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
             elif X == "X150":
                 if c_ < sma150[i, j]:
                     why = "150일선 이탈"
+            elif X in ("XMM", "XMMT"):
+                cd_ = A["mmc"][i, j]
+                if cd_ == 0:
+                    p["mmg"] = True
+                elif cd_ == 1 and (X == "XMM" or p.get("mmg")):
+                    why = "주봉 MA of MA 적색"
             elif X in ("XTM", "XTM150", "XTMR", "XTME", "XTMB", "XTMP", "XTM20", "XTM21E"):
                 if i - p["i_in"] == TD and c_ < avg * (1 + TP):
                     why = "10일 시간 손절"
@@ -1697,6 +1704,18 @@ def prepare(S: dict, start_cash: float, market: str) -> None:
                 den[tt_] += 1
                 num[tt_] += cc >= pv
     S["bs"] = np.where(den >= 5, num / np.maximum(den, 1), 1.0)
+    # 주봉 MA of MA(20, 20): 주 마지막 거래일 종가 → 20주 평균 → 그 20주 평균. 적색 = 지난주보다 낮아짐(마감봉 기준)
+    wk = pd.Series(dates).dt.to_period("W")
+    wend = (wk != wk.shift(-1)).values
+    Cw = pd.DataFrame(Ca).ffill(limit=5).values[wend]
+    ma_ = pd.DataFrame(Cw).rolling(20, min_periods=20).mean()
+    mm_ = ma_.rolling(20, min_periods=20).mean()
+    red_ = (mm_ < mm_.shift(1)).values
+    okk = (mm_.notna() & mm_.shift(1).notna()).values
+    code = np.full(Ca.shape, -1, dtype=np.int8)
+    code[wend] = np.where(okk, red_.astype(np.int8), -1)
+    S["arr"]["mmc"] = code
+    S["wend"] = wend
     say(f"  돌파 성공률(20일): 평균 {float(np.mean(S['bs'][S['i0']:])):.2f}, 50% 미만인 날 {float(np.mean(S['bs'][S['i0']:] < 0.5)) * 100:.0f}%")
 
 
