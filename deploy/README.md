@@ -30,8 +30,8 @@ journalctl -u autotrade -f                          # 기록 보기
 
 ## 단계
 1. **모의투자 2~4주**: `KIS_ENV=paper`. 매일 텔레그램의 계획·체결·마감 보고가 모델과 맞는지 봅니다.
-2. **소액 실전**: 실전 앱 키·계좌로 바꾸고 `KIS_ENV=real`, `ALLOW_REAL=yes`. 계좌에 소액만 넣거나 `CAPITAL_LIMIT=`(예: 5000000).
-3. **전액**: `CAPITAL_LIMIT=0`.
+2. **소액 실전**: 실전 앱 키·계좌로 바꾸고 `KIS_ENV=real`, `ALLOW_REAL=yes`. 계좌에 소액만 넣습니다(운용 금액 = 계좌 총평가액).
+3. **전액**: 계좌에 나머지 금액을 넣으면 다음 주문부터 그 크기로 운용.
 설정을 바꾼 뒤에는 `sudo systemctl restart autotrade`.
 
 ## 텔레그램 명령
