@@ -52,6 +52,13 @@ def call(path, body=None):
         return e.code, {}
 
 
+def read(p):
+    try:
+        return Path(p).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
 def wait(fn, sec, step=2):
     t = time.time()
     while time.time() - t < sec:
@@ -90,25 +97,52 @@ check("실행기를 강제로 끄면 감시기가 다시 켬", bool(s3), f"{pid1
 
 folder = (status().get("folder") or "")
 check("계좌 기록 폴더", folder.startswith("paper-"), folder)
+# 계획은 '마지막으로 완성된 거래일 저녁'인 것처럼 계산(장 마감 직후엔 오늘 시세가 아직이라 계획 대신 지연 알림이 정상이므로)
+import datetime as dt                                           # noqa: E402
+import holidays                                                 # noqa: E402
+d = dt.date.today() - dt.timedelta(days=1)
+kr = holidays.KR(years=[d.year - 1, d.year])
+while d.weekday() >= 5 or d in kr or (d.month, d.day) in ((12, 31), (5, 1)):
+    d -= dt.timedelta(days=1)
+pid2 = status().get("pid")
+with open(AH / ".env", "a", encoding="utf-8") as fh:
+    fh.write(f"LIVE_NOW={d}T18:00\n")
+wait(lambda: (lambda s: s if s.get("pid") not in (pid2, None) else None)(status()), 120)
 c, r = call("/api/action", {"name": "plan"})
 check("계획 만들기 버튼", c == 200 and r.get("ok"), r.get("msg", ""))
 pdir = AH / "data" / folder / "plans"
+svc = AH / "data" / "logs" / "svc-autotrade.log"
+n0 = len(read(svc).splitlines()) if svc.exists() else 0
+
+
+def done():
+    p = sorted(pdir.glob("20*.json")) if pdir.exists() else []
+    if p:
+        return ("plan", p)
+    tail = read(svc).splitlines()[n0:] if svc.exists() else []
+    if any("계획 없음" in x for x in tail):
+        return ("none", [])
+    return None
+
+
 t0 = time.time()
-plan = wait(lambda: sorted(p for p in pdir.glob("20*.json")) if pdir.exists() else None, 2400, 15)
-check("LOCAL SERVICE 계정으로 계획 계산 끝", bool(plan), f"{time.time() - t0:.0f}초")
+res = wait(done, 1800, 10)
+kind, plan = res if res else ("timeout", [])
+check("LOCAL SERVICE 계정으로 계획 계산(시세·실적·모델) 끝", kind == "plan", f"{kind} · {time.time() - t0:.0f}초 · 기준 {d}")
 if plan:
-    d = json.loads(plan[-1].read_text(encoding="utf-8"))
-    print(f"    기준일 {d.get('asof')} · 다음 {d.get('next')} · 매수 후보 {len(d.get('orders') or [])} · 예비 {len(d.get('backups') or [])}"
-          f" · 보유 {len(d.get('positions') or [])} · 쉬는 돈 {d.get('kr_idle')} · 실적 자료 {'있음' if d.get('fund') else '없음'}")
-    check("계획 내용", bool(d.get("asof")) and isinstance(d.get("orders"), list))
+    d2 = json.loads(plan[-1].read_text(encoding="utf-8"))
+    print(f"    기준일 {d2.get('asof')} · 다음 {d2.get('next')} · 매수 후보 {len(d2.get('orders') or [])} · 예비 {len(d2.get('backups') or [])}"
+          f" · 보유 {len(d2.get('positions') or [])} · 쉬는 돈 {d2.get('kr_idle')} · 실적 자료 {(d2.get('fund') or {}).get('with')}/{(d2.get('fund') or {}).get('cands')}")
+    check("계획 내용", d2.get("asof") == str(d) and isinstance(d2.get("orders"), list), str(d2.get("asof")))
 logs = sorted((AH / "data" / folder / "logs").glob("plan_*.log"))
 if logs:
     txt = logs[-1].read_text(encoding="utf-8", errors="replace")
     n_tb = txt.count("Traceback")
     print(f"    계획 기록: {len(txt.splitlines())}줄 · 오류 흔적 {n_tb}개")
     if n_tb or not plan:
-        for line in txt.splitlines()[-25:]:
-            print("    | " + re.sub(r"\d{6}", "######", line)[:200])
+        for line in txt.splitlines()[-60:]:              # 공개 기록: 오류·상태 줄만(종목이 든 주문표 글은 빼고)
+            if re.search(r'Traceback|Error|File "|^\s*!|^\s*·|지연|없음', line):
+                print("    | " + re.sub(r"\d{6}", "######", line)[:200])
 c, lg = call("/api/logs?kind=error&n=50")
 print(f"    터미널 '오류' 기록 {len((lg or {}).get('lines') or [])}줄")
 print(f"\n결과: 실패 {len(FAIL)}개" + (" → " + ", ".join(FAIL) if FAIL else " — 모두 통과"))

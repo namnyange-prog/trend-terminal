@@ -94,5 +94,6 @@ jobs:
         run: |
           Get-ScheduledTaskInfo -TaskName TrendTerminal -ErrorAction SilentlyContinue | Format-List LastRunTime, LastTaskResult
           icacls C:\TrendTerminal\python\python.exe
-          Get-ChildItem C:\TrendTerminal\autotrade\data\logs -ErrorAction SilentlyContinue | ForEach-Object {
-            "===== $($_.Name)"; Get-Content $_.FullName -Tail 40 -Encoding UTF8 | ForEach-Object { $_ -replace '\d{6}', '######' } }
+          Get-ChildItem C:\TrendTerminal\autotrade\data\logs -Filter 'svc-*.log' -ErrorAction SilentlyContinue | ForEach-Object {
+            "===== $($_.Name)"
+            Get-Content $_.FullName -Tail 60 -Encoding UTF8 | Where-Object { $_ -match 'Traceback|Error|File |exit|code|=====|[\uC2E4][\uD328]' } | ForEach-Object { $_ -replace '\d{6}', '######' } }

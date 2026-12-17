@@ -348,6 +348,8 @@ class Trader:
             start = str(d if (self.is_open(d) and n < self.session(d)[0]) else self.next_open(d))
         cmd = [sys.executable, str(ROOT / "tools" / "live.py"), "--dry", "--out", str(tmp), "--cache", str(self.S.cache),
                "--state", str(self.S.d / "live_state"), "--start", start]
+        if os.environ.get("LIVE_NOW"):                # 시험용(설치 점검): 그 시각에 있었을 시세까지만으로 계산
+            cmd += ["--now", os.environ["LIVE_NOW"]]
         limit = 3600.0 if deadline is None else max(60.0, (deadline - now_kst()).total_seconds())
         self.S.log(f"계획 만들기 시작(장부 시작 {start}, 제한 {limit / 60:.0f}분)")
         try:
