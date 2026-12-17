@@ -507,7 +507,9 @@ ENTRY = {"E1": "돌파+거래량 확인 → 다음 날 시가", "E2": "피벗 �
 EXIT = {"XA": "앱 규칙(2R 본전·+20% 절반·8주 규칙·50일선 대량 이탈)", "X50": "50일선 종가 이탈", "X21": "21일 지수이평 종가 이탈",
         "XT20": "+20% 전량 익절(8주 규칙)", "XTR": "고점 대비 −10% 종가 추적", "XH2R": "2R에 절반 익절·본전·50일선",
         "XTM": "10일 안에 +5% 못 가면 정리·50일선", "XMM": "주봉 MA of MA(20,20) 적색이면 청산(손절 없음)",
-        "XMMT": "주봉 MA of MA(20,20) 초록→적색 전환 시 청산(손절 없음)", "XTR20": "고점 대비 −20% 종가 추적", "X150": "150일선 종가 이탈",
+        "XMMT": "주봉 MA of MA(20,20) 초록→적색 전환 시 청산(손절 없음)",
+        "XTMM": "XTM, +20% 넘으면 주봉 MA of MA 전환까지 보유", "XTMMB": "XTMM + 끌고 가기부터 본전 손절",
+        "XTMM30": "XTM, +30% 넘으면 주봉 MA of MA 전환까지 보유", "X50M": "50일선, +20% 넘으면 주봉 MA of MA 전환까지 보유", "XTR20": "고점 대비 −20% 종가 추적", "X150": "150일선 종가 이탈",
         "XTM150": "10일 안에 +5% 못 가면 정리·150일선", "XTMR": "10일 안에 +5% 못 가면 정리·고점 −20%",
         "XTM20": "10일 안에 +5% 못 가면 정리·20일선", "XTM21E": "10일 안에 +5% 못 가면 정리·21일 지수이평"}
 GRADES = {"A": {"A"}, "AB": {"A", "B"}, "ABC": {"A", "B", "C"}}
@@ -1042,6 +1044,22 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
             elif X == "X150":
                 if c_ < sma150[i, j]:
                     why = "150일선 이탈"
+            elif X in ("XTMM", "XTMMB", "XTMM30", "X50M"):
+                thr_ = 1.30 if X == "XTMM30" else 1.20
+                if not p.get("run") and p["peak"] >= avg * thr_:
+                    p["run"] = True                     # 끌고 가기 시작: 50일선·시간 손절 끔
+                    if X == "XTMMB":
+                        p["stop"], p["be"] = max(p["stop"], avg), True
+                if p.get("run"):
+                    cd_ = A["mmc"][i, j]
+                    if cd_ == 0:
+                        p["mmg"] = True
+                    elif cd_ == 1 and p.get("mmg"):
+                        why = "주봉 MA of MA 적색(수익 후)"
+                elif X != "X50M" and i - p["i_in"] == TD and c_ < avg * (1 + TP):
+                    why = "10일 시간 손절"
+                elif c_ < sma50[i, j]:
+                    why = "50일선 이탈"
             elif X in ("XMM", "XMMT"):
                 cd_ = A["mmc"][i, j]
                 if cd_ == 0:
