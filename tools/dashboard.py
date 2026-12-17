@@ -52,6 +52,7 @@ SCHEMA = [
     ("TELEGRAM_CHAT_ID", "텔레그램 채팅 번호", False),
     ("DART_API_KEY", "DART 인증키(실적 조건)", True),
     ("SESSION_OVERRIDES", "늦은 개장일(예: 2027-11-18=10:00-16:30)", False),
+    ("HEARTBEAT_URL", "컴퓨터가 꺼지면 알려 줄 주소(선택, 예: https://hc-ping.com/…)", True),
 ]
 KEYS = {k for k, _, _ in SCHEMA}
 
@@ -333,6 +334,8 @@ def clean(k: str, v: str) -> str:
         raise ValueError("텔레그램 채팅 번호는 숫자")
     if k == "SESSION_OVERRIDES" and v and not re.fullmatch(r"(\d{4}-\d{2}-\d{2}=\d{2}:\d{2}-\d{2}:\d{2})(,\d{4}-\d{2}-\d{2}=\d{2}:\d{2}-\d{2}:\d{2})*", v):
         raise ValueError("늦은 개장일 형식: 2027-11-18=10:00-16:30 (여러 개는 쉼표)")
+    if k == "HEARTBEAT_URL" and v and not re.fullmatch(r"https://[A-Za-z0-9.-]+(/[A-Za-z0-9._~/-]*)?", v):
+        raise ValueError("살아 있음 알림 주소는 https://로 시작하는 주소")
     return v
 
 

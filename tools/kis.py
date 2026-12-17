@@ -65,6 +65,16 @@ def _not_sent(e: Exception) -> bool:
     return isinstance(why, NewConnectionError)
 
 
+def transient(e: Exception) -> bool:
+    """잠깐의 장애(통신·호출 한도·토큰·증권사 서버)인가 → 다시 시도하면 되는 오류. 아니면 증권사가 내용을 보고 거절한 것."""
+    if isinstance(e, requests.RequestException):
+        return True
+    if not isinstance(e, KISError):
+        return False
+    c = str(e.code)
+    return c in ("NET", "RETRY", "TOKEN") or c.startswith("EGW") or (c.isdigit() and len(c) == 3)
+
+
 class KIS:
     def __init__(self, env: str, appkey: str, appsecret: str, cano: str, prdt: str = "01", token_file: Path | None = None):
         if env not in BASE:
@@ -117,13 +127,25 @@ class KIS:
                 return self._tok
             if self._read_token_file():
                 return self._tok
+            return self._issue()
+
+    def renew(self) -> None:
+        """장 시작 전에 새 토큰을 받아 둠(장중에 만료·재발급으로 주문이 늦지 않게). 실패하면 쓰던 토큰을 그대로 둠."""
+        with _TOKEN_LOCK:
+            self._issue(wait=False)
+
+    def _issue(self, wait: bool = True) -> str:
+            old, old_exp = self._tok, self._exp
             for attempt in range(3):
-                r = self.s.post(self.base + "/oauth2/tokenP",
-                                json={"grant_type": "client_credentials", "appkey": self.key, "appsecret": self.secret}, timeout=15)
                 try:
+                    r = self.s.post(self.base + "/oauth2/tokenP",
+                                    json={"grant_type": "client_credentials", "appkey": self.key, "appsecret": self.secret}, timeout=15)
                     d = r.json()
+                    st = r.status_code
                 except ValueError:
-                    d = {}
+                    d, st = {}, r.status_code
+                except requests.RequestException as e:
+                    d, st = {"error_description": f"토큰 발급 통신 오류 {type(e).__name__}"}, "TOKEN"
                 if "access_token" in d:
                     self._tok = d["access_token"]
                     self._exp = time.time() + float(d.get("expires_in", 86400))
@@ -140,8 +162,10 @@ class KIS:
                                     raise
                                 time.sleep(0.05)
                     return self._tok
-                code = str(d.get("error_code", r.status_code))
-                if code == "EGW00133" and attempt < 2:       # 1분에 1번 제한 → 기다렸다 다시(그사이 다른 곳이 받았으면 파일에서)
+                code = str(d.get("error_code", st))
+                if old and time.time() < old_exp - 60 and wait:      # 새로 못 받아도 쓰던 토큰이 아직 살아 있으면 계속 씀
+                    return old
+                if code == "EGW00133" and attempt < 2 and wait:       # 1분에 1번 제한 → 기다렸다 다시(그사이 다른 곳이 받았으면 파일에서)
                     time.sleep(61)
                     if self._read_token_file():
                         return self._tok
@@ -164,7 +188,7 @@ class KIS:
                  "appkey": self.key, "appsecret": self.secret, "tr_id": self._tr(tr), "custtype": "P", "tr_cont": tr_cont}
             try:
                 if method == "GET":
-                    r = self.s.get(self.base + path, headers=h, params=params, timeout=10)
+                    r = self.s.get(self.base + path, headers=h, params=params, timeout=(4, 8))
                 else:
                     r = self.s.post(self.base + path, headers=h, data=json.dumps(body), timeout=10)
             except requests.RequestException as e:
@@ -175,6 +199,9 @@ class KIS:
             try:
                 d = r.json()
             except ValueError:
+                if not order and attempt < 3:         # 증권사 서버 오류 화면(502 등) → 조회·취소는 다시
+                    time.sleep(1 + attempt)
+                    continue
                 d = {"rt_cd": "9", "msg_cd": "NET" if order else str(r.status_code), "msg1": f"응답 해석 실패(HTTP {r.status_code})"}
             code = str(d.get("msg_cd", ""))
             if code == "EGW00201":                    # 초당 거래건수 초과 → 잠시 뒤 다시

@@ -12,6 +12,7 @@ class FakeKIS:
         s.px = {"133690": 150000, "411060": 30000, "153130": 110000, "069500": 40000}
         s.sd = {}; s.oprc = {}; s.orders = []; s.n = 0; s.locked = set(); s.reject = set(); s.cancel_fail = set(); s.open = True
     def token(s): return "t"
+    def renew(s): return None
     def price(s, c):
         p = s.px.get(c, 1000)
         op = s.oprc.get(c, p) if s.open else 0

@@ -10,6 +10,7 @@
   07:10~O-10분        계획이 없으면 다시 시도(끝내 없으면 그날 신규 매수 쉼, 손절 감시는 계속)
   O-25분              규칙 매도(장전 동시호가 시장가) · 장부에 없는 자동매매 종목 정리 · 매수 자금 마련(쉬는 돈 ETF 매도)
   O+30초              시가 확인 → 매수(시가 ≤ 지정가, 시가 > 손절가일 때만 지정가. 빠진 수만큼 예비 종목. VI로 시가가 늦으면 몇 분 기다림)
+  O~C-10분            장전 작업을 못 한 날(꺼짐·장애)이면 지금이라도 손절가·팔 종목을 장부대로 맞춤
   O+6분               미체결 매수 취소 · 체결분 기록(취소가 확인될 때까지 다시)
   O+10분              남은 현금 → 목표 비중에 모자란 곳(나스닥 ETF·한국 몫 쉬는 돈)부터 채움(입금도 이렇게 반영)
   O+15분              (매월 첫 거래일·처음 시작한 날) 리밸런싱: 나스닥100 ETF 30 · 한국 몫 70(주식+쉬는 돈)
@@ -20,14 +21,14 @@
 가격 기준: 액면분할·권리락 등으로 모델 종가와 증권사 기준가가 다르면 그 비율로 손절가를 맞춤(신호 뒤 바뀐 종목은 사지 않음).
 
 안전장치: 모의투자 기본(KIS_ENV=paper) · 실전은 ALLOW_REAL=yes 필요 · 텔레그램 /멈춤(신규 매수·리밸런싱 중지, 손절·규칙 매도는 계속)
-· 작업은 하루 한 번(실패하면 시간 안에서 1분 간격 최대 3번) · 주문 전에 '보내는 중' 기록 → 재시작·끊김에도 같은 주문 두 번 안 냄
+· 작업은 하루 한 번(증권사·통신 장애면 시간 안에서 될 때까지, 그 밖의 오류는 최대 3번) · 주문 전에 '보내는 중' 기록 → 재시작·끊김에도 같은 주문 두 번 안 냄
 · 주문 하나·하루 주문 수 한도 · 작업 오류 5번 연속이면 자동 멈춤 · 휴장일은 증권사 휴장일 조회(실전) + 개장 확인
 · 오래된 계획(전 개장일 종가 기준이 아닌 것)으로는 주문하지 않음 · 모의투자와 실전은 기록을 따로 둠(계좌별 폴더)
 
 사용:
   python tools/autotrade.py check [--order]   # 연결 점검(주문 없음). --order: 모의투자에서 1주 주문·취소 시험(장 시간)
   python tools/autotrade.py plan              # 주문 계획 만들기(주문 없음)
-  python tools/autotrade.py job 이름 [--dry]   # 작업 하나만(preopen, buys, cancel, sweep, rebalance, monitor, close)
+  python tools/autotrade.py job 이름 [--dry]   # 작업 하나만(preopen, catchup, buys, cancel, sweep, rebalance, monitor, close)
   python tools/autotrade.py run               # 상주 실행(서버)
 설정: $AUTOTRADE_HOME/.env (기본 ~/autotrade/.env) — 키·계좌번호는 여기에만. 이 저장소(공개)에는 절대 넣지 않음.
 """
@@ -38,6 +39,7 @@ import datetime as dt
 import json
 import math
 import os
+import queue
 import subprocess
 import sys
 import threading
@@ -49,7 +51,7 @@ import requests
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-from kis import KIS, KISError, ceil_tick, env_config, floor_tick, tick_etf  # noqa: E402
+from kis import KIS, KISError, ceil_tick, env_config, floor_tick, tick_etf, transient  # noqa: E402
 
 KST = dt.timezone(dt.timedelta(hours=9))
 W = {"KR": 0.70, "NDX": 0.30}          # tools/live.py와 같음(계획 파일 값을 우선)
@@ -59,7 +61,8 @@ ETF_NAME = {"360750": "S&P500 ETF", "411060": "금현물 ETF", "261240": "달러
 PROBE = "069500"              # 개장 확인용(KODEX 200)
 MAX_STOCK_PCT = 0.16          # 종목 하나 매수 한도: 관리 자산의 16%(모델 최대 = 한국 몫 70% × 20% = 14%)
 MAX_ETF_PCT = 0.80            # ETF 주문 하나 한도: 관리 자산의 80%(처음 시작한 날 쉬는 돈 약 70%를 한 번에 사는 경우)
-MAX_ORDERS_DAY = 60
+MAX_ORDERS_DAY = 60            # 매수·ETF 주문 한도(손절·규칙 매도는 이 한도에 걸리지 않음)
+SELL_WAIT = (3, 3, 10, 30, 60, 120)   # 팔아야 할 종목이 안 팔리면 이 간격(초)으로 팔릴 때까지 계속
 HOME = Path(os.environ.get("AUTOTRADE_HOME", str(Path.home() / "autotrade")))
 EXTRA_CLOSED = {dt.date(2026, 6, 3)}          # 달력 라이브러리가 모를 수 있는 휴장(실전은 증권사 휴장일 조회가 우선)
 FIXED_CLOSED = ((1, 1), (3, 1), (5, 1), (5, 5), (6, 6), (8, 15), (10, 3), (10, 9), (12, 25), (12, 31))   # 양력 고정 휴장일
@@ -145,26 +148,52 @@ class Store:
             p.mkdir(parents=True, exist_ok=True)
         self.sf = self.d / "state.json"
         self.lock = threading.RLock()
-        fresh = not self.sf.exists()
-        self.st = json.loads(read_text(self.sf)) if not fresh else {}
-        if fresh:                                    # 새 계좌 폴더는 멈춤으로 시작 → 대시보드 [자동매매 시작]이나 텔레그램 /재개로 켬
+        self._bak_t = 0.0
+        self.st = self._load()
+        if not self.st:                              # 새 계좌 폴더는 멈춤으로 시작 → 대시보드 [자동매매 시작]이나 텔레그램 /재개로 켬
             self.st["halt"], self.st["halt_reason"] = True, "시작 전 — 대시보드 [자동매매 시작] 또는 텔레그램 /재개"
         for k, v in (("halt", False), ("halt_reason", ""), ("tg_offset", 0), ("jobs", {}), ("owned", {}), ("eq_hist", {}),
                      ("err", 0), ("plan_try", 0.0), ("init_done", False), ("alerts", {}), ("cal", {}), ("pending", {}),
-                     ("live_start", ""), ("orders_day", {}), ("session", {}), ("stop_n", {})):
+                     ("live_start", ""), ("orders_day", {}), ("session", {}), ("must_sell", {}), ("booked", {}), ("tok_day", "")):
             self.st.setdefault(k, v)
+
+    def _load(self) -> dict:
+        """기록 읽기. 파일이 깨졌으면(정전 등) 바로 앞 저장본을 씀."""
+        bak = self.sf.with_suffix(".bak")
+        for f in (self.sf, bak):
+            try:
+                if f.exists():
+                    return json.loads(read_text(f))
+            except (ValueError, OSError) as e:
+                print(f"기록 파일 {f.name} 읽기 실패: {e!r}", flush=True)
+        if self.sf.exists() or bak.exists():
+            raise SystemExit("기록 파일과 예비본이 모두 깨졌습니다. 보유 목록을 알 수 없어 멈춥니다(새로 시작하면 손절 감시가 빠짐).")
+        return {}
 
     def save(self) -> None:
         with self.lock:
             tmp = self.sf.with_suffix(f".{threading.get_ident()}.tmp")
-            tmp.write_text(json.dumps(self.st, ensure_ascii=False, indent=1), encoding="utf-8")
-            replace_file(tmp, self.sf)
+            txt = json.dumps(self.st, ensure_ascii=False, indent=1)
+            try:
+                for dst in [self.sf] + ([self.sf.with_suffix(".bak")] if time.time() - self._bak_t > 60 else []):     # 예비본은 1분에 한 번
+                    with open(tmp, "w", encoding="utf-8") as fh:
+                        fh.write(txt)
+                        fh.flush()
+                        os.fsync(fh.fileno())
+                    replace_file(tmp, dst)
+                    if dst != self.sf:
+                        self._bak_t = time.time()
+            except OSError as e:                             # 디스크가 가득 차도 손절·매도는 계속(메모리의 기록으로)
+                print(f"기록 저장 실패: {e!r}", flush=True)
 
     def log(self, msg: str) -> None:
         line = f"{now_kst():%Y-%m-%d %H:%M:%S} {msg}"
         print(line, flush=True)
-        with self.lock, open(self.d / "logs" / f"{now_kst():%Y-%m}.log", "a", encoding="utf-8") as fh:
-            fh.write(line + "\n")
+        try:
+            with self.lock, open(self.d / "logs" / f"{now_kst():%Y-%m}.log", "a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+        except OSError:
+            pass
 
     def journal(self, rec: dict) -> None:
         rec = dict(rec, t=now_kst().isoformat(timespec="seconds"))
@@ -178,7 +207,13 @@ class Store:
         if not f.exists():
             return []
         with self.lock:
-            return [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines() if x.strip()]
+            out = []
+            for x in f.read_text(encoding="utf-8", errors="replace").splitlines():
+                try:
+                    out.append(json.loads(x))
+                except ValueError:                            # 쓰다 끊긴 줄·빈 줄
+                    continue
+            return out
 
     def job(self, name: str) -> dict:
         with self.lock:
@@ -207,12 +242,36 @@ class Trader:
         (self.S.d / "cmd").mkdir(exist_ok=True)
         (self.S.d / "intraday").mkdir(exist_ok=True)
         self._plan_thread: threading.Thread | None = None
-        self._jobs = {"preopen": self.job_preopen, "buys": self.job_buys, "cancel": self.job_cancel, "sweep": self.job_sweep,
+        self._sell_try: dict[str, list] = {}          # 팔아야 할 종목: [날짜, 시도 횟수, 다음 시도 시각]
+        self._beat = {"main": time.time(), "mon": time.time()}
+        self._tq: queue.Queue = queue.Queue()
+        threading.Thread(target=self._tell_loop, name="telegram", daemon=True).start()
+        self._jobs = {"preopen": self.job_preopen, "catchup": self.job_catchup, "buys": self.job_buys, "cancel": self.job_cancel, "sweep": self.job_sweep,
                       "rebalance": self.job_rebalance, "sweep_pm": self.job_sweep, "close": self.job_close}
 
     # ───── 알림 ─────
     def tell(self, text: str) -> None:
+        """알림은 따로 도는 스레드가 보냄(텔레그램이 느리거나 끊겨도 주문·손절 감시가 기다리지 않게)."""
         self.S.log("텔레그램: " + text.replace("\n", " / ")[:300])
+        self._tq.put(text)
+
+    def _tell_loop(self) -> None:
+        while True:
+            text = self._tq.get()
+            try:
+                self._tell_now(text)
+            except Exception as e:  # noqa: BLE001
+                self.S.log(f"텔레그램 오류 {type(e).__name__}")
+            finally:
+                self._tq.task_done()
+
+    def flush(self, sec: float = 60) -> None:
+        """한 번만 실행하는 명령(check, plan, job)이 끝나기 전에 알림을 마저 보냄."""
+        t = time.time() + sec
+        while self._tq.unfinished_tasks and time.time() < t:
+            time.sleep(0.2)
+
+    def _tell_now(self, text: str) -> None:
         tok, chat = os.environ.get("TELEGRAM_BOT_TOKEN", ""), os.environ.get("TELEGRAM_CHAT_ID", "")
         if not tok or not chat:
             return
@@ -293,7 +352,7 @@ class Trader:
     def schedule(self, d: dt.date) -> list[tuple[str, dt.datetime, dt.datetime]]:
         o, c = self.session(d)
         m = lambda base, a: base + dt.timedelta(minutes=a)  # noqa: E731
-        return [("preopen", m(o, -25), m(o, -2)), ("buys", m(o, 0.5), m(o, 5)), ("cancel", m(o, 6), m(o, 40)),
+        return [("preopen", m(o, -25), m(o, -2)), ("catchup", m(o, 0), m(c, -10)), ("buys", m(o, 0.5), m(o, 5)), ("cancel", m(o, 6), m(o, 40)),
                 ("sweep", m(o, 10), m(o, 60)), ("rebalance", m(o, 15), m(o, 120)), ("sweep_pm", m(c, -25), m(c, -15)),
                 ("close", m(c, 10), m(c, 150))]
 
@@ -305,7 +364,7 @@ class Trader:
             for k in sorted(self.S.st["session"])[:-20]:
                 del self.S.st["session"][k]
             js = self.S.st["jobs"].setdefault(str(d), {})
-            for name in ("preopen", "buys", "cancel", "sweep", "rebalance"):   # 이미 낸 주문은 기록으로 막히고, 거절된 것만 다시
+            for name in ("preopen", "catchup", "buys", "cancel", "sweep", "rebalance"):   # 이미 낸 주문은 기록으로 막히고, 거절된 것만 다시
                 js[name] = {"status": "", "n": 0, "t": 0.0}
         self.S.save()
         self.tell(f"⏰ {d} 개장이 늦어 1시간 늦은 개장으로 봅니다({why}). 오늘 작업 시각을 모두 1시간 미룹니다.")
@@ -323,6 +382,16 @@ class Trader:
         if not p.exists():
             return None
         return json.loads(read_text(p))
+
+    def idle_key(self, plan: dict | None) -> str:
+        """쉬는 돈 ETF. 오늘 계획이 없으면 가장 최근 계획의 판단을 이어 씀(계획이 빠진 날 금↔단기채를 잘못 바꾸지 않게)."""
+        if plan is None:
+            fs = sorted(x for x in (self.S.d / "plans").glob("20*.json"))
+            try:
+                plan = json.loads(fs[-1].read_text(encoding="utf-8")) if fs else None
+            except (ValueError, OSError):
+                plan = None
+        return (plan or {}).get("kr_idle", "BOND")
 
     def plan_after_close(self, d: dt.date) -> dict | None:
         p = self.S.d / "plans" / f"{d}.json"
@@ -412,7 +481,13 @@ class Trader:
 
     # ───── 금액 ─────
     def account(self) -> dict:
-        return self.with_managed(self.kis.balance())
+        b = self.kis.balance()
+        for _ in range(3):                                     # 보유가 있는데 잔고가 통째로 빈 응답이면 다시(주문 크기를 0으로 잘못 잡지 않게)
+            if b["total"] > 0 and (b["holdings"] or not self.S.st["owned"]):
+                break
+            time.sleep(2)
+            b = self.kis.balance()
+        return self.with_managed(b)
 
     def with_managed(self, b: dict) -> dict:
         managed = set(self.S.st["owned"]) | set(self.S.st["pending"]) | set(ETF.values())
@@ -462,7 +537,7 @@ class Trader:
             if op:
                 for name, t0, t1 in self.schedule(d):
                     j = self.S.st["jobs"].get(str(d), {}).get(name, {})
-                    if j.get("status") != "done" and n < t1:
+                    if name != "catchup" and j.get("status") != "done" and n < t1:
                         nxt = {"name": name, "t": t0.strftime("%H:%M")}
                         break
             plans = sorted(p.stem for p in (self.S.d / "plans").glob("20*.json"))
@@ -537,21 +612,26 @@ class Trader:
     # ───── 주문(기록·한도·중복 방지) ─────
     def find_sent(self, key: str, code: str, side: str, qty: int) -> dict | None:
         """보냈지만 응답을 못 받은 주문을 증권사 오늘 주문 목록에서 찾아 기록(우리가 아는 주문 번호는 뺌)."""
-        known = {r.get("odno") for r in self.S.today_journal() if r.get("odno")}
+        J = self.S.today_journal()
+        known = {r.get("odno") for r in J if r.get("odno")}
+        qtys = {int(qty)} | {int(r["qty"]) for r in J if r.get("key") == key and r.get("stage") == "intent"}     # 다시 시도하며 수량이 바뀌었을 수 있음
         for f in self.kis.fills(today()):
-            if f["code"] == code and f["side"] == side and f["qty"] == int(qty) and f["odno"] not in known and not f["orig"]:
+            if f["code"] == code and f["side"] == side and f["qty"] in qtys and f["odno"] not in known and not f["orig"]:
                 self.S.journal({"key": key, "ok": True, "odno": f["odno"], "orgno": f["orgno"], "recovered": True})
                 self.S.log(f"끊겼던 주문 확인: {key} → {f['odno']}")
                 return {"odno": f["odno"], "orgno": f["orgno"]}
         return None
 
     def send(self, job: str, code: str, side: str, qty: int, price: float = 0, market: bool = False, why: str = "",
-             cap_value: float | None = None) -> dict | None:
+             cap_value: float | None = None, meta: dict | None = None, fail: list | None = None) -> dict | None:
+        """주문 하나. 실패하면 None(까닭은 fail 목록에 넣어 줌 — 여러 스레드가 함께 쓰므로 공용 변수에 두지 않음). 같은 key로 다시 불러도 이미 들어간 주문은 다시 내지 않음."""
+        fail = [] if fail is None else fail
         key = f"{job}|{code}|{side}|{why}"
         J = self.S.today_journal()
         done = [r for r in J if r.get("key") == key and "ok" in r]
         if any(r["ok"] for r in done):
             self.S.log(f"이미 낸 주문: {key}")
+            fail.append(KISError("DUP", "이미 낸 주문"))
             return None
         if any(r.get("key") == key and r.get("stage") == "intent" for r in J) and not done and not self.dry:
             got = self.find_sent(key, code, side, qty)                # 보내다 끊긴 주문: 증권사 주문 목록에서 찾기
@@ -559,24 +639,34 @@ class Trader:
                 return got
         with self.S.lock:
             n_day = self.S.st["orders_day"].get(str(today()), 0)
-            over = n_day >= MAX_ORDERS_DAY
-            if not over:
+            must = side == "sell" and job in ("monitor", "preopen")    # 꼭 팔아야 하는 주문은 한도로 막지 않음
+            over = n_day >= MAX_ORDERS_DAY and not must
+            if not over and not must:
                 self.S.st["orders_day"] = {str(today()): n_day + 1}
         if over:
+            fail.append(KISError("CAP", "하루 주문 수 한도"))
             self.alert_once("maxorders", "⚠ 하루 주문 수 한도에 닿아 오늘 남은 주문을 내지 않습니다.")
             return None
-        est = qty * (price or self.kis.price(code)["prpr"])
+        est = qty * (price or self.kis.price(code)["prpr"]) if side == "buy" and cap_value is not None else 0
         if side == "buy" and cap_value is not None and est > cap_value * 1.001:
+            fail.append(KISError("CAP", "금액 한도 초과"))
             self.alert_once(f"cap{code}", f"⚠ {code} 매수 금액 {est:,.0f}원이 한도 {cap_value:,.0f}원을 넘어 주문하지 않았습니다.")
             return None
-        rec = {"key": key, "job": job, "code": code, "side": side, "qty": int(qty), "price": price, "market": market, "why": why}
+        rec = {"key": key, "job": job, "code": code, "side": side, "qty": int(qty), "price": price, "market": market, "why": why, **(meta or {})}
         if self.dry:
             self.S.log(f"[시험] 주문 안 냄: {rec}")
             return {"odno": "DRY", "orgno": ""}
-        self.S.journal(dict(rec, stage="intent"))
+        try:
+            self.S.journal(dict(rec, stage="intent"))
+        except OSError as e:
+            if side == "buy":                                         # 기록을 못 남기면 중복을 막을 수 없으니 사지 않음. 매도는 계속
+                fail.append(KISError("DISK", "기록을 남길 수 없음"))
+                self.alert_once("disk", f"⚠ 서버 디스크에 기록을 남길 수 없어 매수하지 않습니다({e.strerror}). 손절·매도는 계속합니다.")
+                return None
         try:
             r = self.kis.order(code, side, int(qty), price, market)
         except KISError as e:
+            fail.append(e)
             if e.code == "NET":                                       # 응답이 끊김 → 접수됐을 수 있으니 다시 보내지 않고 주문 목록에서 확인
                 seen = False
                 for _ in range(3):
@@ -587,20 +677,26 @@ class Trader:
                     except KISError:
                         continue
                     if got:
+                        fail.clear()
                         return got
-                self.alert_once(f"net{job}{code}{side}", f"⚠ {'매수' if side == 'buy' else '매도'} {self.name(None, code)} {qty}주 주문 중 연결이 끊겼고"
-                                                         " 접수를 확인하지 못했습니다. 증권사 앱에서 주문 내역을 확인해 주세요.")
                 if not seen:                                          # 조회도 안 됨 → '보내는 중'으로 남겨 다음 시도 때 먼저 찾아봄
                     self.S.log(f"주문 접수 확인 못 함 {side} {code}: {e}")
                     return None
-            self.S.journal(dict(rec, ok=False, err=str(e)))
+            self._note(dict(rec, ok=False, err=str(e)))
             self.S.log(f"주문 실패 {side} {code}: {e}")
-            self.alert_once(f"fail{job}{code}{side}", f"⚠ 주문 실패: {'매수' if side == 'buy' else '매도'} {self.name(None, code)} {qty}주 — {e.msg or e.code}")
+            if not transient(e):                                      # 잠깐의 장애는 부른 쪽이 다시 시도하고, 끝내 안 되면 거기서 알림
+                self.alert_once(f"fail{job}{code}{side}", f"⚠ 주문 실패: {'매수' if side == 'buy' else '매도'} {self.name(None, code)} {qty}주 — {e.msg or e.code}")
             return None
+        self._note(dict(rec, ok=True, odno=r["odno"], orgno=r["orgno"]))
         self.S.save()
-        self.S.journal(dict(rec, ok=True, odno=r["odno"], orgno=r["orgno"]))
         self.S.log(f"주문 {side} {code} {qty}주 {'시장가' if market else f'{price:,.0f}'} ({why}) → {r['odno']}")
         return r
+
+    def _note(self, rec: dict) -> None:
+        try:
+            self.S.journal(rec)
+        except OSError as e:
+            self.S.log(f"주문 기록 실패: {e!r} {rec.get('key')}")
 
     def name(self, plan: dict | None, code: str) -> str:
         if code in ETF_NAME:
@@ -664,6 +760,42 @@ class Trader:
         return out
 
     # ─────────────────────────────── 작업 ───────────────────────────────
+    def mark_book(self, plan: dict, d: dt.date) -> tuple[list[tuple[str, str]], KISError | None]:
+        """모델 장부대로 손절가를 맞추고, 팔아야 할 종목을 '꼭 팔 목록'에 적음. 여기 적히면 손절 감시가 팔릴 때까지 계속 팖.
+        돌려주는 값: 팔 종목, 손절가를 못 맞춘 종목이 있으면 그 오류(부른 쪽이 할 일을 다 한 뒤 다시 시도)."""
+        owned, pos, out, bad = self.S.st["owned"], {p["sym"].split(".")[0]: p for p in plan["positions"]}, [], None
+        for code in list(owned):
+            p = pos.get(code)
+            if p is None and owned[code].get("since", "") >= str(d):
+                continue                                   # 오늘 산 종목은 어제 계획에 없는 게 정상
+            why = "모델 장부에 없음" if p is None else p["exit"]
+            if why:
+                with self.S.lock:
+                    self.S.st["must_sell"].setdefault(code, {"why": str(why), "day": str(d)})
+                out.append((code, str(why)))
+                continue
+            try:                                           # 손절가: 매일 모델 장부 값 × 가격 기준 비율
+                r, _ = self.basis(code, p.get("close") or 0)
+                with self.S.lock:
+                    owned[code]["stop"] = float(floor_tick(p["stop"] * r))
+            except KISError as e:                          # 한 종목의 조회 오류가 다른 종목을 막지 않게
+                bad = e
+        self.S.save()
+        return out, bad
+
+    def job_catchup(self) -> None:
+        """장전 작업이 끝나지 못한 날(서버 꺼짐·증권사 장애): 개장 뒤에라도 손절가와 팔 종목을 장부대로 맞춤."""
+        if self.S.job("preopen")["status"] == "done":
+            return
+        plan = self.plan_for(today())
+        if plan is None:
+            self.alert_once("noplan", "⚠ 오늘 쓸 주문 계획(전 거래일 종가 기준)이 없습니다 → 신규 매수는 쉬고, 보유 종목 손절 감시만 합니다.")
+            return
+        out, bad = self.mark_book(plan, today())
+        if bad is not None:
+            raise bad
+        self.tell("↺ 장전 작업을 제때 못 해 개장 뒤에 맞췄습니다" + (": " + ", ".join(f"{self.name(plan, c)} 매도({w})" for c, w in out) if out else "(팔 종목 없음)."))
+
     def job_preopen(self) -> None:
         d = today()
         if now_kst() >= self.session(d)[0]:                 # 개장 뒤에는 장전 작업을 하지 않음(오늘 산 종목을 '장부에 없음'으로 팔지 않게)
@@ -678,29 +810,25 @@ class Trader:
         H = acct["holdings"]
         self.sync_owned(H)
         owned = self.S.st["owned"]
-        pos = {p["sym"].split(".")[0]: p for p in plan["positions"]}
-        for code, p in pos.items():                       # 손절가: 매일 모델 장부 값 × 가격 기준 비율
-            if code in owned and not p["exit"]:
-                r, _ = self.basis(code, p.get("close") or 0)
-                with self.S.lock:
-                    owned[code]["stop"] = float(floor_tick(p["stop"] * r))
-        self.S.save()
         proceeds = 0.0
-        for code in list(owned):
+        out, bad = self.mark_book(plan, d)
+        for code, why in out:
             h = H.get(code)
-            if not h:
-                continue
-            p = pos.get(code)
-            if p is None and owned[code].get("since", "") >= str(d):
-                continue                                   # 오늘 산 종목은 어제 계획에 없는 게 정상
-            why = "모델 장부에 없음" if p is None else p["exit"]
-            if why:
-                q = min(owned[code]["qty"], h["sellable"])
-                if q > 0 and self.send("preopen", code, "sell", q, market=True, why=str(why)):
-                    proceeds += q * h["price"]
-                    self.tell(f"📤 시가 매도 주문: {self.name(plan, code)} {q}주 ({why})")
-        if self.S.st["halt"] or not plan["orders"]:
-            return
+            q = min(owned[code]["qty"], h["sellable"]) if h else 0
+            fail: list = []
+            if q > 0 and self.send("preopen", code, "sell", q, market=True, why=why, fail=fail):
+                proceeds += q * h["price"]
+                self.tell(f"📤 시가 매도 주문: {self.name(plan, code)} {q}주 ({why})")
+            elif fail and transient(fail[-1]):
+                bad = fail[-1]                                 # 통신 장애로 못 냄 → 작업을 다시(개장 뒤에도 남으면 손절 감시가 팖)
+        if plan["orders"] and not self.S.st["halt"]:
+            self.fund_buys(plan, w, B, H, proceeds)
+        if bad is not None:
+            raise bad                                          # 손절가를 못 맞춘 종목이 있음 → 다시(이미 낸 주문은 기록으로 막힘)
+
+    def fund_buys(self, plan: dict, w: dict, B: dict, H: dict, proceeds: float) -> None:
+        """장전: 오늘 매수할 돈이 모자라면 쉬는 돈 ETF를 동시호가에 팖."""
+        owned = self.S.st["owned"]
         if any(r.get("job") == "buys" and r.get("ok") for r in self.S.today_journal()):
             return                                         # 오늘 매수가 이미 나갔으면 자금 마련도 끝난 것
         held = set(H) | set(owned) | set(self.S.st["pending"])
@@ -747,19 +875,30 @@ class Trader:
         acct = self.account()
         B = self.bases(acct, w)
         backups = list(plan.get("backups") or [])
-        queue = [(o, 0) for o in plan["orders"]]
+        self.adopt_orphans()                                       # 앞서 보내다 끊긴 매수부터 찾아 둠
+        until = o_t + dt.timedelta(minutes=4, seconds=45)
+        sent = {r["code"] for r in self.S.today_journal() if r.get("job") == "buys" and r.get("side") == "buy" and r.get("ok")}     # 오늘 이미 산(팔았어도) 종목
+        todo = [(o, 0) for o in plan["orders"]]
         bought = []
-        while queue:
-            o, tries = queue.pop(0)
+        while todo:
+            o, tries = todo.pop(0)
             code = o["sym"].split(".")[0]
-            if code in acct["holdings"] or code in self.S.st["owned"] or code in self.S.st["pending"]:
+            if code in acct["holdings"] or code in self.S.st["owned"] or code in self.S.st["pending"] or code in sent:
                 continue
-            r, px = self.basis(code, o.get("close") or 0)
+            try:
+                r, px = self.basis(code, o.get("close") or 0)
+            except KISError as e:
+                if transient(e) and now_kst() < until:
+                    todo.append((o, tries))                        # 조회 장애 → 다른 종목 먼저 하고 다시
+                    time.sleep(2)
+                else:
+                    self.tell(f"⚠ 매수 못 함: {self.name(plan, code)} — 시세 조회 실패({e.msg or e.code})")
+                continue
             lim, stp = floor_tick(o["limit"] * r), floor_tick(o["stop"] * r)
             op = px["oprc"] if px.get("vol", 1) > 0 else 0.0         # 오늘 거래가 없으면 아직 시가 없음(VI·거래 정지)
             if op <= 0 and tries < 9 and now_kst() < o_t + dt.timedelta(minutes=4):
-                queue.append((o, tries + 1))                       # VI 등으로 이 종목만 시가가 늦음 → 뒤로 미뤄 다시
-                if all(t > 0 for _, t in queue):
+                todo.append((o, tries + 1))                        # VI 등으로 이 종목만 시가가 늦음 → 뒤로 미뤄 다시
+                if all(t > 0 for _, t in todo):
                     time.sleep(20)
                 continue
             skip = None
@@ -774,26 +913,117 @@ class Trader:
             if skip:
                 self.tell(f"↪ 매수 건너뜀: {self.name(plan, code)} — {skip}")
                 if backups:                                # 모델과 같음: 시가 조건으로 빠진 수만큼 예비 종목을 순서대로
-                    queue.append((backups.pop(0), 0))
+                    todo.append((backups.pop(0), 0))
                 continue
-            val = B["kr"] * o["w"] / 100
-            cash = self.kis.buyable(code, lim)
-            qty = int(min(val, cash * 0.995) // lim)
-            if qty < 1:
-                self.tell(f"↪ 매수 못 함: {self.name(plan, code)} — 살 돈 부족(필요 {val:,.0f}원, 가능 {cash:,.0f}원)")
-                continue
-            res = self.send("buys", code, "buy", qty, lim, why=f"돌파 {o['g']}", cap_value=B["total"] * MAX_STOCK_PCT)
+            self.ensure_cash(B["kr"] * o["w"] / 100 * 1.006, plan, w, B, until - dt.timedelta(minutes=1))
+            res, qty, msg = self.buy_sure(code, lim, stp, B["kr"] * o["w"] / 100, B["total"] * MAX_STOCK_PCT, f"돌파 {o['g']}", self.name(plan, code), until)
             if res:
                 bought.append(f"{self.name(plan, code)} {qty}주 @{lim:,}(손절 {stp:,})")
-                with self.S.lock:
-                    self.S.st["pending"][code] = {"stop": stp, "name": self.name(plan, code), "odno": res["odno"], "orgno": res["orgno"],
-                                                  "rec": 0, "day": str(d)}
-                self.S.save()
+                self.book(code, res, stp, self.name(plan, code))
+            elif msg:
+                self.tell(f"⚠ 매수 못 함: {self.name(plan, code)} — {msg}")
         if bought:
             self.tell("📥 매수 주문(지정가, 6분 뒤 미체결 취소):\n  " + "\n  ".join(bought))
 
+    def ensure_cash(self, need: float, plan: dict, w: dict, B: dict, until: dt.datetime) -> None:
+        """매수할 돈이 들어올 때까지 확인. 장전 ETF 매도가 안 나갔거나 모자라면 지금 쉬는 돈 ETF를 팔아 마련."""
+        n = sum(1 for r in self.S.today_journal() if r.get("ok") and str(r.get("why", "")).startswith("매수 자금 보충"))
+        n0 = n
+        while need > 0:
+            try:
+                cash = self.kis.buyable() * 0.995
+                if cash >= need:
+                    return
+                fills = self.kis.fills(today())
+                if not any(f["side"] == "sell" and f["left"] > 0 and not f["orig"] for f in fills):     # 팔리는 중인 게 없음 → 더 팔아야 함
+                    idle = ETF[plan.get("kr_idle", "BOND")]
+                    h = self.account()["holdings"].get(idle)
+                    fixed = sum(B["total"] * v for k, v in w.items() if k != "KR" and ETF.get(k) == idle)
+                    q = min(h["sellable"], math.ceil(min((need - cash) * 1.01, max(h["value"] - fixed, 0.0)) / h["price"])) if h and h["price"] > 0 else 0
+                    if q <= 0 or n - n0 >= 3:
+                        self.S.log(f"매수 자금 {cash:,.0f}원 < 필요 {need:,.0f}원, 더 팔 쉬는 돈 없음 → 있는 돈에 맞춤")
+                        return
+                    n += 1
+                    self.send("buys", idle, "sell", q, market=True, why=f"매수 자금 보충{n}")
+            except KISError as e:
+                self.S.log(f"매수 자금 확인 실패: {e}")
+            if now_kst() >= until:
+                return
+            time.sleep(3)
+
+    def buy_sure(self, code: str, lim: int, stp: int, val: float, cap: float, why: str, name: str, until: dt.datetime) -> tuple[dict | None, int, str]:
+        """매수 하나를 될 때까지(개장 5분 안). 통신 장애는 접수 여부를 확인하고 다시, 돈이 모자란다고 거절되면 1%씩 줄여 다시."""
+        less, msg = 1.0, ""
+        while True:
+            fail: list = []
+            try:
+                cash = self.kis.buyable(code, lim)
+                qty = int(min(val, cash * 0.995) * less // lim)
+                if qty < 1:
+                    return None, 0, f"살 돈 부족(필요 {val:,.0f}원, 가능 {cash:,.0f}원)"
+                res = self.send("buys", code, "buy", qty, lim, why=why, cap_value=cap, meta={"stop": stp, "name": name}, fail=fail)
+                e = fail[-1] if fail else None
+            except KISError as x:
+                res, e, qty = None, x, 0
+            if res:
+                return res, qty, ""
+            if e is None or e.code in ("CAP", "DUP", "DISK"):
+                if e is not None and e.code == "DUP":
+                    self.adopt_orphans()
+                return None, 0, ""
+            msg = e.msg or e.code
+            if "금액" in msg and not transient(e):
+                less *= 0.99
+                if less < 0.9:
+                    return None, 0, msg
+            elif not transient(e):
+                return None, 0, f"증권사 거절: {msg}"
+            if now_kst() >= until:
+                return None, 0, f"개장 5분 안에 주문이 들어가지 않음({msg})"
+            time.sleep(2)
+
+    def book(self, code: str, res: dict, stop: float, name: str) -> None:
+        """나간 매수를 추적 목록에(여기서부터 손절 감시 대상)."""
+        d = str(today())
+        with self.S.lock:
+            self.S.st["pending"][code] = {"stop": stop, "name": name, "odno": res["odno"], "orgno": res["orgno"], "rec": 0, "day": d}
+            self.S.st["booked"] = {d: self.S.st["booked"].get(d, []) + [res["odno"]]}
+        self.S.save()
+
+    def adopt_orphans(self) -> None:
+        """증권사에는 있는데 추적 목록에 없는 우리 매수(응답이 늦게 나타났거나 기록 전에 꺼짐)를 찾아 손절 감시에 넣음. 겹친 주문은 취소."""
+        if self.dry:
+            return
+        want: dict[str, dict] = {}
+        for r in self.S.today_journal():
+            if r.get("job") == "buys" and r.get("side") == "buy" and r.get("stage") == "intent" and r.get("stop"):
+                want.setdefault(r["code"], {"stop": r["stop"], "name": r.get("name", r["code"]), "qty": set()})["qty"].add(int(r["qty"]))
+        if not want:
+            return
+        d = str(today())
+        for f in self.kis.fills(today()):
+            m = want.get(f["code"])
+            if m is None or f["side"] != "buy" or f["orig"] or f["qty"] not in m["qty"] or f["odno"] in self.S.st["booked"].get(d, []):
+                continue
+            if f["code"] not in self.S.st["pending"] and f["code"] not in self.S.st["owned"]:
+                self.book(f["code"], f, m["stop"], m["name"])
+                self.tell(f"🔎 응답이 끊겼던 매수를 찾아 손절 감시에 넣었습니다: {m['name']} {f['qty']}주")
+                continue
+            if f["left"] > 0:                                      # 이미 같은 종목 주문이 있음 → 겹친 것은 취소
+                self.kis.cancel(f["odno"], f["orgno"])
+                time.sleep(2)
+                f = next((x for x in self.kis.fills(today()) if x["odno"] == f["odno"]), f)
+            with self.S.lock:
+                if f["filled"] > 0:
+                    o = self.S.st["owned"].setdefault(f["code"], {"qty": 0, "stop": m["stop"], "since": d, "name": m["name"]})
+                    o["qty"] += f["filled"]
+                self.S.st["booked"] = {d: self.S.st["booked"].get(d, []) + [f["odno"]]}
+            self.S.save()
+            self.tell(f"⚠ 겹친 매수 주문을 정리했습니다: {m['name']} (취소, 이미 체결된 {f['filled']}주는 손절 감시에 포함)")
+
     def settle_pending(self, cancel: bool) -> None:
         """매수 주문 정리: (cancel이면) 남은 수량 취소 → 체결분을 자동매매 보유 목록에 기록. 주문이 끝날 때까지 목록에 남겨 둠."""
+        self.adopt_orphans()
         pend = self.S.st["pending"]
         if not pend:
             return
@@ -850,7 +1080,7 @@ class Trader:
         excess = self.kis.buyable() - max(100_000, B["total"] * 0.003)
         if excess < max(300_000, B["total"] * 0.005):
             return
-        tgt = self.targets(acct, w, (plan or {}).get("kr_idle", "BOND"))
+        tgt = self.targets(acct, w, self.idle_key(plan))
         done = self.buy_toward("sweep" if now_kst().hour < 12 else "sweep_pm", acct, tgt, excess, B, "남은 현금")
         if done:
             self.S.log("남은 현금 배분: " + ", ".join(done))
@@ -864,7 +1094,7 @@ class Trader:
             return
         plan = self.plan_for(d)
         w = self.weights(plan)
-        idle_key = (plan or {}).get("kr_idle", "BOND")
+        idle_key = self.idle_key(plan)
         acct = self.account()
         B = self.bases(acct, w)
         tgt = self.targets(acct, w, idle_key)
@@ -911,51 +1141,73 @@ class Trader:
         self.tell(f"⚖ 리밸런싱(관리 자산 {B['total'] / 1e4:,.0f}만원 기준): " + (" · ".join(done_txt) if done_txt else "차이가 작아 매매 없음"))
 
     def monitor_once(self) -> None:
-        """손절 감시 한 번: 보유(owned)와 오늘 체결 중인 매수(pending) 모두."""
+        """손절 감시 한 번: 보유(owned)·오늘 체결 중인 매수(pending)·꼭 팔 목록(must_sell). 한 종목의 오류가 다른 종목을 막지 않음."""
         owned, pend = self.S.st["owned"], self.S.st["pending"]
         if not owned and not pend:
             return
-        H = self.with_managed(self.kis.balance())["holdings"]
-        self.sync_owned(H)
-        d = str(today())
+        err: Exception | None = None
+        try:
+            H = self.with_managed(self.kis.balance())["holdings"]
+            self.sync_owned(H)
+        except (KISError, requests.RequestException) as e:     # 잔고 조회가 안 돼도 우리 기록의 수량으로 감시·손절은 계속
+            H, err = None, e
         with self.S.lock:
-            watch = {c: (o["stop"], o["qty"], o.get("name", c)) for c, o in owned.items() if o.get("stop", 0) > 0}
+            must = self.S.st["must_sell"]
+            for c in [c for c in must if c not in owned and c not in pend]:
+                del must[c]                                    # 다 팔림
+            watch = {c: (o.get("stop", 0), o["qty"], o.get("name", c)) for c, o in owned.items()}
             for c, p in pend.items():                          # 오늘 산 것(취소 정리 전): 잔고에 들어온 만큼
-                if c not in watch and H.get(c, {}).get("qty", 0) > 0 and p.get("stop", 0) > 0:
-                    watch[c] = (p["stop"], H[c]["qty"], p.get("name", c))
+                if c not in watch and H and H.get(c, {}).get("qty", 0) > 0:
+                    watch[c] = (p.get("stop", 0), H[c]["qty"], p.get("name", c))
+        ok = 0
         for code, (stop, qty, nm) in watch.items():
+            try:
+                self._watch_one(code, stop, qty, nm, H)
+                ok += 1
+            except Exception as e:  # noqa: BLE001
+                err = e
+                self.S.log(f"감시 오류 {code}: {e!r}")
+        if err is not None and (H is None or not ok):
+            raise err
+
+    def _watch_one(self, code: str, stop: float, qty: int, nm: str, H: dict | None) -> None:
+        owned, pend, must, d = self.S.st["owned"], self.S.st["pending"], self.S.st["must_sell"], str(today())
+        if code not in must:
+            if stop <= 0:
+                return
             pq = self.kis.price(code)
-            px = pq["prpr"]
-            if not 0 < px <= stop:
-                continue
+            if not 0 < pq["prpr"] <= stop:
+                return
             if pq["sdpr"] > 0 and stop > pq["sdpr"] and code in owned and owned[code].get("since") != d:
                 # 어제 종가가 손절가보다 낮을 수 없음 → 손절가 자료가 어긋남(분할 등). 오늘 산 종목은 예외
                 self.alert_once(f"stopodd{code}", f"⚠ {nm} 손절가 {stop:,.0f}가 어제 종가 {pq['sdpr']:,.0f}보다 높아"
                                                   " 자료가 어긋난 것으로 보고 자동 손절을 멈췄습니다. 확인해 주세요.")
-                continue
-            if code in pend and not self.dry:                  # 아직 남은 매수 주문부터 취소
-                p = pend[code]
-                try:
-                    self.kis.cancel(p["odno"], p.get("orgno", ""))
-                except KISError:
-                    pass
-            h = H.get(code)
-            q = min(qty, h["sellable"]) if h else 0             # 이미 낸 매도 주문 수량은 주문 가능 수량에서 빠짐 → 안 팔린 것만 다시
-            if q <= 0:
-                continue
-            k = f"{d}|{code}"
+                return
             with self.S.lock:
-                n = self.S.st["stop_n"].get(k, 0)
-                if n < 5:
-                    self.S.st["stop_n"][k] = n + 1
-                for x in [x for x in self.S.st["stop_n"] if not x.startswith(d)]:
-                    del self.S.st["stop_n"][x]
+                must[code] = {"why": "손절", "day": d}          # 한 번 닿으면 다 팔릴 때까지(재시작·다음 날에도) 계속 팖
             self.S.save()
-            if n >= 5:
-                self.alert_once(f"stopfail{code}", f"⚠ {nm} 손절 매도가 5번 넘게 체결되지 않았습니다(하한가·거래 정지?). 확인해 주세요.")
-                continue
-            if self.send("monitor", code, "sell", q, market=True, why=f"손절{n}"):
-                self.alert_once(f"stop{code}", f"🛑 손절 매도: {nm} {q}주 (현재가 {px:,.0f} ≤ 손절가 {stop:,.0f})")
+            self.alert_once(f"stop{code}", f"🛑 손절: {nm} {qty}주 매도 (현재가 {pq['prpr']:,.0f} ≤ 손절가 {stop:,.0f})")
+        if code in pend and not self.dry:                      # 아직 남은 매수 주문부터 취소
+            try:
+                self.kis.cancel(pend[code]["odno"], pend[code].get("orgno", ""))
+            except KISError:
+                pass
+        h = H.get(code) if H is not None else None
+        q = qty if H is None else (min(qty, h["sellable"]) if h else 0)      # 이미 낸 매도 수량은 주문 가능 수량에서 빠짐 → 안 팔린 것만 다시
+        if q <= 0:
+            return
+        t = self._sell_try.get(code)
+        if t is None or t[0] != d:
+            t = self._sell_try[code] = [d, 0, 0.0]
+        if time.time() < t[2]:
+            return
+        t[1] += 1
+        t[2] = time.time() + SELL_WAIT[min(t[1], len(SELL_WAIT)) - 1]
+        why = must.get(code, {}).get("why", "손절")
+        if self.send("monitor", code, "sell", q, market=True, why=f"{why}#{now_kst():%H%M%S}"):
+            self.S.log(f"매도 주문 {nm} {q}주 ({why}, {t[1]}번째)")
+        elif t[1] >= 5:
+            self.alert_once(f"stopfail{code}", f"⚠ {nm} 매도({why})가 {t[1]}번 실패했습니다(하한가·거래 정지·증권사 장애?). 팔릴 때까지 2분마다 계속 시도합니다.")
 
     def job_close(self) -> None:
         d = today()
@@ -1071,12 +1323,13 @@ class Trader:
                     j["status"] = "done"
                 self.S.st["err"] = 0
         except Exception as e:  # noqa: BLE001
+            soft = transient(e)                                  # 증권사·통신 장애는 시간 안에서 계속 다시, 멈춤 횟수에도 안 셈
             with self.S.lock:
-                j["status"] = "fail"
-                self.S.st["err"] += 1
+                j["status"], j["soft"] = "fail", soft
+                self.S.st["err"] += 0 if soft else 1
                 err = self.S.st["err"]
             self.S.log(f"작업 {name} 오류({j['n']}번째): {e!r}\n{traceback.format_exc()}")
-            self.alert_once(f"job{name}", f"⚠ {name} 작업 오류: {type(e).__name__}: {str(e)[:200]} — 1분 뒤 다시 시도(최대 3번)")
+            self.alert_once(f"job{name}", f"⚠ {name} 작업 오류: {type(e).__name__}: {str(e)[:200]} — {'될 때까지 20초마다 다시 시도' if soft else '1분 뒤 다시 시도(최대 3번)'}")
             if err >= 5 and not self.S.st["halt"]:
                 with self.S.lock:
                     self.S.st["halt"], self.S.st["halt_reason"] = True, "작업 오류 5번 연속"
@@ -1086,6 +1339,10 @@ class Trader:
 
     def due(self, name: str) -> bool:
         j = self.S.job(name)
+        if name == "catchup" and self.S.job("preopen")["status"] == "done":
+            return False
+        if j["status"] == "fail" and j.get("soft"):
+            return time.time() - j["t"] > 20
         return j["status"] != "done" and j["n"] < 3 and time.time() - j["t"] > 60
 
     def step(self) -> None:
@@ -1118,6 +1375,14 @@ class Trader:
                 self.run_job(name, self._jobs[name])
                 n = now_kst()
         o, c = self.session(d)
+        if at(d, dt.time(7, 0)) <= n < o - dt.timedelta(minutes=30) and self.S.st["tok_day"] != str(d) and time.time() - getattr(self, "_tok_t", 0) > 300:
+            self._tok_t = time.time()                            # 장 시작 전에 토큰을 새로 받아 장중에 만료되지 않게
+            try:
+                self.kis.renew()
+                self.S.st["tok_day"] = str(d)
+                self.S.save()
+            except KISError as e:
+                self.S.log(f"아침 토큰 갱신 실패(쓰던 토큰으로 계속): {e}")
         evening = c + dt.timedelta(minutes=50) <= n < at(d, dt.time(21, 0)) and self.plan_after_close(d) is None
         morning = at(d, dt.time(7, 10)) <= n < o - dt.timedelta(minutes=10) and self.plan_for(d) is None
         if (evening or morning) and time.time() - self.S.st["plan_try"] > 40 * 60:
@@ -1126,6 +1391,7 @@ class Trader:
     def monitor_loop(self) -> None:
         gap = 3 if self.env == "real" else 10
         while True:
+            self._beat["mon"] = time.time()
             try:
                 n = now_kst()
                 d = n.date()
@@ -1140,7 +1406,26 @@ class Trader:
                     self.tell(f"⚠ 손절 감시 오류(계속 다시 시도): {type(e).__name__}: {str(e)[:150]}")
             time.sleep(gap)
 
+    def watchdog(self) -> None:
+        """주 작업이나 손절 감시가 멈춰 버리면(오류가 아니라 얼어붙음) 프로그램을 끝냄 → systemd·윈도우 감시기가 몇 초 안에 다시 띄움.
+        HEARTBEAT_URL(예: healthchecks.io 주소)을 넣으면 5분마다 불러, 컴퓨터가 통째로 꺼져도 그쪽에서 알림이 오게 함."""
+        url, last, bad = os.environ.get("HEARTBEAT_URL", "").strip(), 0.0, 0
+        while True:
+            time.sleep(20)
+            t = time.time()
+            bad = 0 if t - self._beat["main"] < 1200 and t - self._beat["mon"] < 300 else bad + 1
+            if bad >= 3:
+                self.S.log("주 작업 또는 손절 감시가 멈춰 있어 프로그램을 다시 시작합니다")
+                os._exit(5)
+            if not bad and url.startswith("https://") and t - last > 300:
+                last = t
+                try:
+                    requests.get(url, timeout=10)
+                except requests.RequestException:
+                    pass
+
     def loop(self) -> None:
+        threading.Thread(target=self.watchdog, name="watchdog", daemon=True).start()
         while True:                                            # 토큰을 먼저 받아 두고(1분 1회 제한) 감시 스레드와 같이 씀
             try:
                 self.kis.token()
@@ -1150,6 +1435,7 @@ class Trader:
                 self.publish(force=True, state="증권사 연결 실패", detail=str(e)[:200])
                 for _ in range(60):
                     time.sleep(1)
+                    self._beat["main"] = self._beat["mon"] = time.time()
                     if env_mtime() != self._env_t:
                         raise SystemExit(3)
                     try:
@@ -1159,8 +1445,12 @@ class Trader:
         self.tell(f"🤖 자동매매 시작 · {'모의투자' if self.env == 'paper' else '⚠ 실전'} · 관리 자산 전부를 비중대로 운용 · 기록 {self.S.d.name}")
         threading.Thread(target=self.monitor_loop, name="monitor", daemon=True).start()
         while True:
+            self._beat["main"] = time.time()
             try:
                 self.step()
+            except SystemExit:
+                self.flush(15)                                  # 다시 시작하기 전에 남은 알림을 보냄
+                raise
             except Exception as e:  # noqa: BLE001
                 self.S.log(f"루프 오류: {e!r}\n{traceback.format_exc()}")
                 self.alert_once("loop", f"⚠ 실행기 루프 오류: {type(e).__name__}: {str(e)[:150]} — 계속 돕니다")
@@ -1239,6 +1529,7 @@ def check(order_test: bool = False) -> int:
                 ok = False
                 print(f"  ✗ 주문·취소 시험: {e} (장 시간 09:00~15:20에 다시)")
     tr.tell("🔧 연결 점검 메시지입니다. 이 메시지가 보이면 텔레그램 연결은 정상입니다.")
+    tr.flush()
     print("  ✓ 텔레그램 점검 메시지 보냄(안 오면 토큰·채팅 번호 확인)")
     return 0 if ok else 1
 
@@ -1298,13 +1589,16 @@ def main() -> int:
             return wait_config(why)
     tr = Trader(dry=a.dry)
     if a.cmd == "plan":
-        return 0 if tr.make_plan() else 1
+        ok = tr.make_plan()
+        tr.flush()
+        return 0 if ok else 1
     if a.cmd == "job":
         fn = dict(tr._jobs, monitor=tr.monitor_once).get(a.name)
         if not fn:
-            print("작업 이름: preopen, buys, cancel, sweep, rebalance, monitor, close")
+            print("작업 이름: preopen, catchup, buys, cancel, sweep, rebalance, monitor, close")
             return 2
         fn()
+        tr.flush()
         return 0
     tr.loop()
     return 0

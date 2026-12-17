@@ -158,10 +158,16 @@ def failures():
         if o["code"] == "111111" and o["left"]:
             o["left"] = 0
     F.reject.add("111111")
-    for _ in range(8):
+    t0 = clock[0]
+    for k in range(400):                                          # 20분 동안 계속 거부 → 포기하지 않고 간격을 늘려 계속 시도
+        clock[0] = t0 + dt.timedelta(seconds=3 * (k + 1))
         tr.monitor_once()
-    check("거부되면 다시(하루 최대 5번)", tr.S.st["stop_n"].get("2026-12-18|111111") == 5, str(tr.S.st["stop_n"]))
-    F.reject.discard("111111"); F.locked.discard("111111")
+    n_try = tr._sell_try["111111"][1]
+    check("거부돼도 포기하지 않음(간격은 최대 2분)", 10 <= n_try <= 20 and any("실패했습니다" in m for m in msgs), str(n_try))
+    F.reject.discard("111111"); F.locked.discard("111111"); F.px["111111"] = 9700      # 손절가 위로 되돌아와도 한 번 닿은 손절은 끝까지
+    clock[0] += dt.timedelta(seconds=130)
+    tr.monitor_once()
+    check("거부가 풀리면 바로 팔림", F.hold["111111"] == 0, str(F.hold["111111"]))
     tr.S.journal({"key": "sweep|153130|buy|남은 현금", "stage": "intent", "code": "153130", "side": "buy", "qty": 10})
     F.orders.append({"odno": "X9", "orgno": "06010", "code": "153130", "side": "buy", "qty": 10, "filled": 10, "avg": 110000, "left": 0,
                      "cancelled": False, "orig": "", "price": 110000})
@@ -175,8 +181,9 @@ def failures():
     A.time.sleep = lambda s: REAL_SLEEP(min(s, 0.05))
     F.hold["111111"] = 200
     tr.S.st["owned"]["111111"] = {"qty": 200, "stop": 9500, "since": "2026-12-10", "name": "가나"}
+    clock[0] += dt.timedelta(minutes=5)
     F.px["111111"] = 9900
-    tr.S.st["init_done"] = False; tr.S.st["stop_n"] = {}
+    tr.S.st["init_done"] = False; tr.S.st["must_sell"] = {}; tr._sell_try = {}
     errs = []
 
     def mon():

@@ -261,7 +261,7 @@ function won(v, sign) {
 }
 const pct = (v, d = 2) => (v == null || isNaN(v)) ? "—" : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v * 100).toFixed(d) + "%";
 const arrow = v => v > 0 ? '<span class="ar up" aria-label="상승">▲</span>' : v < 0 ? '<span class="ar down" aria-label="하락">▼</span>' : "";
-const JOBN = {preopen:"장전 매도·자금", buys:"시가 매수", cancel:"미체결 정리", sweep:"남은 현금 배분", rebalance:"월초 리밸런싱", sweep_pm:"오후 현금 배분", close:"마감 보고"};
+const JOBN = {preopen:"장전 매도·자금", catchup:"장전 작업 따라잡기", buys:"시가 매수", cancel:"미체결 정리", sweep:"남은 현금 배분", rebalance:"월초 리밸런싱", sweep_pm:"오후 현금 배분", close:"마감 보고"};
 
 let OV = null, TAB = "ov", RANGE = "3m", LOGK = "all";
 async function api(path, body) {
@@ -473,7 +473,7 @@ async function loadLogs() {
 // ───── 연결·설정 ─────
 let SET = null;
 const GROUPS = [["모의투자(한국투자증권)", ["KIS_PAPER_APP_KEY", "KIS_PAPER_APP_SECRET", "KIS_PAPER_CANO"]], ["실전(나중에)", ["KIS_REAL_APP_KEY", "KIS_REAL_APP_SECRET", "KIS_REAL_CANO"]],
-  ["알림·실적", ["TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "DART_API_KEY"]], ["기타", ["SESSION_OVERRIDES"]]];
+  ["알림·실적", ["TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "DART_API_KEY"]], ["기타", ["SESSION_OVERRIDES", "HEARTBEAT_URL"]]];
 async function loadSettings() {
   SET = await api("/api/settings");
   const by = Object.fromEntries(SET.items.map(i => [i.key, i]));

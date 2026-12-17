@@ -31,6 +31,8 @@ jobs:
           $env:PYTHONIOENCODING = 'utf-8'
           python tests/test_autotrade.py
           if ($LASTEXITCODE -ne 0) { throw 'executor tests failed' }
+          python tests/test_chaos.py 60
+          if ($LASTEXITCODE -ne 0) { throw 'chaos tests failed' }
 
       - name: install (Windows PowerShell 5.1, same as users)
         shell: powershell
