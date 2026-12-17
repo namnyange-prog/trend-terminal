@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# 우분투 서버에서 한 번 실행: bash deploy/setup.sh
+set -euo pipefail
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+sudo apt-get update -y
+sudo apt-get install -y python3 python3-venv python3-pip git tzdata
+sudo timedatectl set-timezone Asia/Seoul || true
+python3 -m venv "$REPO/.venv"
+"$REPO/.venv/bin/pip" install -q --upgrade pip
+"$REPO/.venv/bin/pip" install -q -r "$REPO/requirements.txt" holidays
+mkdir -p "$HOME/autotrade"
+if [ ! -f "$HOME/autotrade/.env" ]; then
+  cp "$REPO/deploy/autotrade.env.example" "$HOME/autotrade/.env"
+fi
+chmod 700 "$HOME/autotrade"; chmod 600 "$HOME/autotrade/.env"
+sed -e "s#__USER__#$USER#g" -e "s#__REPO__#$REPO#g" -e "s#__HOME__#$HOME#g" "$REPO/deploy/autotrade.service" | sudo tee /etc/systemd/system/autotrade.service >/dev/null
+sudo systemctl daemon-reload
+echo
+echo "설치 끝. 다음 순서:"
+echo "  1) nano ~/autotrade/.env  로 키를 채우기"
+echo "  2) cd $REPO && .venv/bin/python tools/autotrade.py check --order   (연결·주문 시험)"
+echo "  3) .venv/bin/python tools/autotrade.py plan                       (첫 계획, 10~20분)"
+echo "  4) sudo systemctl enable --now autotrade                          (상주 시작)"
+echo "  상태: sudo systemctl status autotrade · 기록: journalctl -u autotrade -f"

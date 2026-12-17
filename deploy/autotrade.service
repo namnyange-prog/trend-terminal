@@ -1,0 +1,17 @@
+[Unit]
+Description=B 균형형 자동매매 실행기
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__USER__
+WorkingDirectory=__REPO__
+Environment=PYTHONUTF8=1
+Environment=AUTOTRADE_HOME=__HOME__/autotrade
+ExecStart=__REPO__/.venv/bin/python tools/autotrade.py run
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

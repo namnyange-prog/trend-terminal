@@ -1,0 +1,222 @@
+# -*- coding: utf-8 -*-
+"""한국투자증권 Open API(국내 주식) 최소 클라이언트 — 자동매매 실행기(tools/autotrade.py)용.
+
+키·계좌번호는 서버의 .env에서만 읽고, 기록에 찍지 않습니다(이 저장소는 공개).
+모의투자(paper)와 실전(real)은 주소·거래 코드(tr_id)·앱 키가 모두 다릅니다.
+거래 코드는 2026년 공식 예제 기준(현금 매수 TTTC0012U · 매도 TTTC0011U · 정정취소 TTTC0013U, 모의는 앞 글자 V).
+증권사가 바꿀 수 있으니 처음에는 반드시 모의투자에서 `python tools/autotrade.py check`로 확인합니다.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import threading
+import time
+from pathlib import Path
+
+import requests
+
+BASE = {"paper": "https://openapivts.koreainvestment.com:29443", "real": "https://openapi.koreainvestment.com:9443"}
+TR = {  # (실전, 모의)
+    "buy": ("TTTC0012U", "VTTC0012U"),
+    "sell": ("TTTC0011U", "VTTC0011U"),
+    "cancel": ("TTTC0013U", "VTTC0013U"),
+    "balance": ("TTTC8434R", "VTTC8434R"),
+    "fills": ("TTTC0081R", "VTTC0081R"),
+    "psbl": ("TTTC8908R", "VTTC8908R"),
+    "price": ("FHKST01010100", "FHKST01010100"),
+}
+
+
+class KISError(RuntimeError):
+    def __init__(self, code: str, msg: str, tr: str = ""):
+        super().__init__(f"{tr} {code} {msg}".strip())
+        self.code, self.msg, self.tr = code, msg, tr
+
+
+class KIS:
+    def __init__(self, env: str, appkey: str, appsecret: str, cano: str, prdt: str = "01", token_file: Path | None = None):
+        if env not in BASE:
+            raise ValueError("KIS_ENV는 paper 또는 real")
+        self.env, self.key, self.secret = env, appkey, appsecret
+        self.cano, self.prdt = cano.replace("-", "")[:8], (prdt or "01")
+        self.base = BASE[env]
+        self.gap = 0.55 if env == "paper" else 0.08          # 초당 호출 한도(모의 약 2회, 실전 약 20회)보다 여유 있게
+        self.token_file = token_file
+        self._tok, self._exp = "", 0.0
+        self._last = 0.0
+        self._lock = threading.Lock()
+        self.s = requests.Session()
+
+    @classmethod
+    def from_env(cls, token_file: Path | None = None) -> "KIS":
+        e = os.environ
+        return cls(e.get("KIS_ENV", "paper"), e["KIS_APP_KEY"], e["KIS_APP_SECRET"], e["KIS_CANO"], e.get("KIS_PRDT", "01"), token_file)
+
+    # ───────────── 인증 ─────────────
+    def token(self) -> str:
+        now = time.time()
+        if self._tok and now < self._exp - 3600:
+            return self._tok
+        if self.token_file and self.token_file.exists():
+            try:
+                d = json.loads(self.token_file.read_text())
+                if d.get("env") == self.env and now < d["exp"] - 3600:
+                    self._tok, self._exp = d["tok"], d["exp"]
+                    return self._tok
+            except (ValueError, KeyError):
+                pass
+        r = self.s.post(self.base + "/oauth2/tokenP", json={"grant_type": "client_credentials", "appkey": self.key, "appsecret": self.secret},
+                        timeout=15)
+        d = r.json()
+        if "access_token" not in d:
+            raise KISError(str(d.get("error_code", r.status_code)), str(d.get("error_description", "토큰 발급 실패")), "token")
+        self._tok = d["access_token"]
+        self._exp = now + float(d.get("expires_in", 86400))
+        if self.token_file:
+            self.token_file.write_text(json.dumps({"env": self.env, "tok": self._tok, "exp": self._exp}))
+            os.chmod(self.token_file, 0o600)
+        return self._tok
+
+    def _tr(self, name: str) -> str:
+        return TR[name][0 if self.env == "real" else 1]
+
+    def _req(self, method: str, path: str, tr: str, params: dict | None = None, body: dict | None = None, tr_cont: str = "") -> tuple[dict, dict]:
+        for attempt in range(4):
+            with self._lock:
+                w = self._last + self.gap - time.time()
+                if w > 0:
+                    time.sleep(w)
+                self._last = time.time()
+            h = {"content-type": "application/json; charset=utf-8", "authorization": f"Bearer {self.token()}",
+                 "appkey": self.key, "appsecret": self.secret, "tr_id": self._tr(tr), "custtype": "P", "tr_cont": tr_cont}
+            try:
+                if method == "GET":
+                    r = self.s.get(self.base + path, headers=h, params=params, timeout=10)
+                else:
+                    r = self.s.post(self.base + path, headers=h, data=json.dumps(body), timeout=10)
+            except requests.RequestException as e:
+                if attempt == 3:
+                    raise KISError("NET", type(e).__name__, tr) from e
+                time.sleep(1 + attempt)
+                continue
+            try:
+                d = r.json()
+            except ValueError:
+                d = {"rt_cd": "9", "msg_cd": str(r.status_code), "msg1": "응답 해석 실패"}
+            code = str(d.get("msg_cd", ""))
+            if code == "EGW00201":                    # 초당 거래건수 초과 → 잠시 뒤 다시
+                time.sleep(1.0 + attempt)
+                continue
+            if code in ("EGW00123", "EGW00121"):      # 토큰 만료·무효 → 새로 받기
+                self._tok, self._exp = "", 0.0
+                if self.token_file and self.token_file.exists():
+                    self.token_file.unlink()
+                continue
+            if str(d.get("rt_cd")) != "0":
+                raise KISError(code, str(d.get("msg1", "")).strip(), tr)
+            return d, dict(r.headers)
+        raise KISError("RETRY", "재시도 초과", tr)
+
+    # ───────────── 시세 ─────────────
+    def price(self, code: str) -> dict:
+        d, _ = self._req("GET", "/uapi/domestic-stock/v1/quotations/inquire-price", "price",
+                         params={"FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": code})
+        o = d.get("output") or {}
+        f = lambda k: float(o.get(k) or 0)  # noqa: E731
+        return {"prpr": f("stck_prpr"), "oprc": f("stck_oprc"), "hgpr": f("stck_hgpr"), "lwpr": f("stck_lwpr"),
+                "sdpr": f("stck_sdpr"), "name": o.get("hts_kor_isnm", "")}
+
+    # ───────────── 계좌 ─────────────
+    def balance(self) -> dict:
+        hold, tot = {}, {}
+        fk, nk, cont = "", "", ""
+        for _ in range(10):
+            d, hd = self._req("GET", "/uapi/domestic-stock/v1/trading/inquire-balance", "balance", params={
+                "CANO": self.cano, "ACNT_PRDT_CD": self.prdt, "AFHR_FLPR_YN": "N", "OFL_YN": "", "INQR_DVSN": "02", "UNPR_DVSN": "01",
+                "FUND_STTL_ICLD_YN": "N", "FNCG_AMT_AUTO_RDPT_YN": "N", "PRCS_DVSN": "00", "CTX_AREA_FK100": fk, "CTX_AREA_NK100": nk},
+                tr_cont=cont)
+            for r in d.get("output1") or []:
+                q = int(float(r.get("hldg_qty") or 0))
+                if q <= 0:
+                    continue
+                hold[r["pdno"]] = {"qty": q, "sellable": int(float(r.get("ord_psbl_qty") or 0)), "avg": float(r.get("pchs_avg_pric") or 0),
+                                   "price": float(r.get("prpr") or 0), "value": float(r.get("evlu_amt") or 0), "name": r.get("prdt_name", "")}
+            o2 = d.get("output2") or [{}]
+            tot = o2[0] if isinstance(o2, list) and o2 else (o2 or {})
+            if hd.get("tr_cont") in ("F", "M"):
+                fk, nk, cont = d.get("ctx_area_fk100", ""), d.get("ctx_area_nk100", ""), "N"
+                continue
+            break
+        f = lambda k: float(tot.get(k) or 0)  # noqa: E731
+        stocks = sum(h["value"] for h in hold.values())
+        return {"holdings": hold, "cash": f("dnca_tot_amt"), "cash_d2": f("prvs_rcdl_excc_amt"), "stocks": stocks,
+                "total": f("tot_evlu_amt") or (stocks + f("prvs_rcdl_excc_amt"))}
+
+    def buyable(self, code: str = "", price: float = 0) -> float:
+        """미수 없이 살 수 있는 금액(매도 체결 대금 포함)."""
+        d, _ = self._req("GET", "/uapi/domestic-stock/v1/trading/inquire-psbl-order", "psbl", params={
+            "CANO": self.cano, "ACNT_PRDT_CD": self.prdt, "PDNO": code, "ORD_UNPR": str(int(price)) if price else "",
+            "ORD_DVSN": "00" if price else "01", "CMA_EVLU_AMT_ICLD_YN": "N", "OVRS_ICLD_YN": "N"})
+        o = d.get("output") or {}
+        return float(o.get("nrcvb_buy_amt") or o.get("ord_psbl_cash") or 0)
+
+    # ───────────── 주문 ─────────────
+    def order(self, code: str, side: str, qty: int, price: float = 0, market: bool = False) -> dict:
+        if qty <= 0:
+            raise ValueError("수량 0")
+        body = {"CANO": self.cano, "ACNT_PRDT_CD": self.prdt, "PDNO": code, "ORD_DVSN": "01" if market else "00",
+                "ORD_QTY": str(int(qty)), "ORD_UNPR": "0" if market else str(int(price)), "EXCG_ID_DVSN_CD": "KRX",
+                "SLL_TYPE": "01" if side == "sell" else "", "CNDT_PRIC": ""}
+        d, _ = self._req("POST", "/uapi/domestic-stock/v1/trading/order-cash", side, body=body)
+        o = d.get("output") or {}
+        return {"odno": o.get("ODNO", ""), "orgno": o.get("KRX_FWDG_ORD_ORGNO", ""), "time": o.get("ORD_TMD", "")}
+
+    def cancel(self, odno: str, orgno: str) -> dict:
+        body = {"CANO": self.cano, "ACNT_PRDT_CD": self.prdt, "KRX_FWDG_ORD_ORGNO": orgno, "ORGN_ODNO": odno, "ORD_DVSN": "00",
+                "RVSE_CNCL_DVSN_CD": "02", "ORD_QTY": "0", "ORD_UNPR": "0", "QTY_ALL_ORD_YN": "Y", "EXCG_ID_DVSN_CD": "KRX"}
+        d, _ = self._req("POST", "/uapi/domestic-stock/v1/trading/order-rvsecncl", "cancel", body=body)
+        return d.get("output") or {}
+
+    def fills(self, day: dt.date | None = None) -> list[dict]:
+        """그날 주문·체결 목록: [{odno, orgno, code, side, qty, filled, avg, left, cancelled}]."""
+        ds = (day or dt.date.today()).strftime("%Y%m%d")
+        out, fk, nk, cont = [], "", "", ""
+        for _ in range(20):
+            d, hd = self._req("GET", "/uapi/domestic-stock/v1/trading/inquire-daily-ccld", "fills", params={
+                "CANO": self.cano, "ACNT_PRDT_CD": self.prdt, "INQR_STRT_DT": ds, "INQR_END_DT": ds, "SLL_BUY_DVSN_CD": "00",
+                "INQR_DVSN": "00", "PDNO": "", "CCLD_DVSN": "00", "ORD_GNO_BRNO": "", "ODNO": "", "INQR_DVSN_3": "00",
+                "INQR_DVSN_1": "", "CTX_AREA_FK100": fk, "CTX_AREA_NK100": nk, "EXCG_ID_DVSN_CD": "KRX"}, tr_cont=cont)
+            for r in d.get("output1") or []:
+                out.append({"odno": r.get("odno", ""), "orgno": r.get("ord_gno_brno", ""), "code": r.get("pdno", ""),
+                            "side": "sell" if r.get("sll_buy_dvsn_cd") == "01" else "buy", "qty": int(float(r.get("ord_qty") or 0)),
+                            "filled": int(float(r.get("tot_ccld_qty") or 0)), "avg": float(r.get("avg_prvs") or 0),
+                            "left": int(float(r.get("rmn_qty") or 0)), "cancelled": r.get("cncl_yn") == "Y"})
+            if hd.get("tr_cont") in ("F", "M"):
+                fk, nk, cont = d.get("ctx_area_fk100", ""), d.get("ctx_area_nk100", ""), "N"
+                continue
+            break
+        return out
+
+
+def tick(p: float) -> int:
+    """한국거래소 호가 단위(2023년 이후 주식). ETF는 가격과 상관없이 5원(2,000원 미만 1원)."""
+    for lim, t in ((2000, 1), (5000, 5), (20000, 10), (50000, 50), (200000, 100), (500000, 500)):
+        if p < lim:
+            return t
+    return 1000
+
+
+def tick_etf(p: float) -> int:
+    return 1 if p < 2000 else 5
+
+
+def floor_tick(p: float, etf: bool = False) -> int:
+    t = tick_etf(p) if etf else tick(p)
+    return int(p // t * t)
+
+
+def ceil_tick(p: float, etf: bool = False) -> int:
+    t = tick_etf(p) if etf else tick(p)
+    return int(-(-p // t) * t)
