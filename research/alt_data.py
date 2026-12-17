@@ -54,7 +54,8 @@ def grab(name, root, sub, conv):
     df = pd.DataFrame(recs); df[1] = pd.to_datetime(np.where(df[1] > 1e14, df[1] / 1000, df[1]), unit="ms")
     df.to_parquet(out); log(name, "끝", df.shape, df[1].min(), df[1].max(), "실패", FAIL[0])
 
-k = lambda x: (float(x[0]), float(x[1]), float(x[2]), float(x[3]), float(x[4]), float(x[7]))
-grab("spot", "data/spot/monthly/klines/", "1d/", k)
-grab("perp", "data/futures/um/monthly/klines/", "1d/", k)
-grab("fund", "data/futures/um/monthly/fundingRate/", "", lambda x: (float(x[0]), float(x[2])))
+if __name__ == "__main__":
+    k = lambda x: (float(x[0]), float(x[1]), float(x[2]), float(x[3]), float(x[4]), float(x[7]))
+    grab("spot", "data/spot/monthly/klines/", "1d/", k)
+    grab("perp", "data/futures/um/monthly/klines/", "1d/", k)
+    grab("fund", "data/futures/um/monthly/fundingRate/", "", lambda x: (float(x[0]), float(x[2])))
