@@ -25,7 +25,7 @@ on:
         type: string
         default: ""
       opts:
-        description: "추가 옵션(쉼표): delisted = 한국 상장폐지 포함, daily = 일별 자산 출력"
+        description: "추가 옵션(쉼표): delisted = 한국 상장폐지 포함, daily = 일별 자산 출력, livecheck = 실거래 점검(kr)"
         type: string
         default: ""
       keys:
@@ -75,6 +75,21 @@ jobs:
           R="${{ inputs.round }}"; O=",${{ inputs.opts }},"; X=""
           case "$O" in *,dartprobe,*) python tools/dart_hist.py probe; exit 0;; esac
           case "$O" in *,dca,*) python tools/dca.py QQQ SPY; exit 0;; esac
+          case "$O" in *,livecheck,*)
+            # 실거래 점검(공개 기록이라 수·비율만): 1) 서버 첫 실행 재현(빈 캐시) 2) 실거래 장부 vs 백테스트 3) 종가 출처
+            pip install -q holidays
+            echo "== 1) 서버 첫 실행 재현: 빈 캐시에서 계획 계산"
+            set +e
+            /usr/bin/time -v python tools/live.py --check --cache /tmp/fresh --state /tmp/st1 > /tmp/o1.txt 2>&1; echo "종료 코드 $?"
+            grep -E "주문표 |\[점검\]|Maximum resident|Elapsed \(wall" /tmp/o1.txt; grep -A 12 "Traceback" /tmp/o1.txt
+            echo "== 2) 실거래 장부(2025-01-02 시작) 몫 수익"
+            python tools/live.py --check --start 2025-01-02 --state /tmp/st2 > /tmp/o2.txt 2>&1; echo "종료 코드 $?"
+            grep -E "주문표 |\[점검\]" /tmp/o2.txt; grep -A 12 "Traceback" /tmp/o2.txt
+            echo "== 3) 종가 출처(공식 종가인지)"
+            python tools/price_check.py > /tmp/o3.txt 2>&1; echo "종료 코드 $?"
+            grep -E "애프터마켓|^  20" /tmp/o3.txt; grep -A 12 "Traceback" /tmp/o3.txt
+            exit 0;;
+          esac
           if [ -n "$R" ] && [ "$R" != "1" ]; then X="$X --round$R"; fi
           case "$O" in *,delisted,*) X="$X --kr-delisted";; esac
           case "$O" in *,daily,*) X="$X --daily";; esac

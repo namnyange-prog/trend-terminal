@@ -2,3 +2,9 @@ site/
 trend_data/
 __pycache__/
 *.pyc
+.env
+*.env
+!deploy/autotrade.env.example
+.venv/
+autotrade/
+kis_token.json

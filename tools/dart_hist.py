@@ -96,8 +96,9 @@ def _fetch_report(corps: list, year: int, rc: str) -> dict:
     return out
 
 
-def load(cache: Path, codes: list, first_year: int = 2015) -> dict:
-    """{종목코드: [(공시일 'YYYYMMDD', 연도, 분기, 매출, 영업이익, 순이익), ...]} — 분기 값은 3개월."""
+def load(cache: Path, codes: list, first_year: int = 2015, show_check: bool = True) -> dict:
+    """{종목코드: [(공시일 'YYYYMMDD', 연도, 분기, 매출, 영업이익, 순이익), ...]} — 분기 값은 3개월.
+    show_check=False: 확인용 종목(삼성전자) 줄을 찍지 않음 — 실거래 계산에서 그 종목이 신호 종목인지 공개 기록에 드러나지 않게."""
     if not pdx.dart_key():
         _say("DART 인증키 없음 → 실적 필터를 쓸 수 없음")
         return {}
@@ -179,7 +180,7 @@ def load(cache: Path, codes: list, first_year: int = 2015) -> dict:
                 recs.append(("00000000", y, q, m.get("rev"), m.get("op"), m.get("ni")))   # 비교 기준용(공시일 없음)
         out[code] = sorted(recs, key=lambda r: (r[1], r[2]))
     # 확인용: 삼성전자 분기 영업이익(조 원)
-    s = out.get("005930")
+    s = out.get("005930") if show_check else None
     if s:
         _say("확인 삼성전자 분기 영업이익(조원): " + ", ".join(f"{r[1]}Q{r[2]} {r[4] / 1e12:.2f}" for r in s if r[1] >= 2023 and r[4] is not None))
     return out

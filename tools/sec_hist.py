@@ -123,7 +123,7 @@ def _one(args):
     return tic, recs
 
 
-def load(cache: Path, tickers: list) -> dict:
+def load(cache: Path, tickers: list, show_check: bool = True) -> dict:
     """{티커: [(공시일 'YYYYMMDD', 연, 분기, 매출, 영업이익, 순이익), ...]}"""
     if not pdx.sec_ua():
         _say("SEC 연락처(SEC_USER_AGENT) 없음 → 실적 필터를 쓸 수 없음")
@@ -142,7 +142,7 @@ def load(cache: Path, tickers: list) -> dict:
             if (i + 1) % 300 == 0:
                 _say(f"  {i + 1:,}/{len(want):,} ({time.time() - t0:.0f}초)")
     _say(f"실적 이력 받기 끝 ({time.time() - t0:.0f}초) · 자료 있는 종목 {sum(1 for v in out.values() if v):,}개")
-    a = out.get("AAPL")
+    a = out.get("AAPL") if show_check else None
     if a:
         _say("확인 애플 분기 매출(억 달러): " + ", ".join(f"{r[1]}Q{r[2]} {r[3] / 1e8:.0f}({r[0]})" for r in a if r[1] >= 2024 and r[3]))
     return out

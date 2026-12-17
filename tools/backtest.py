@@ -531,7 +531,7 @@ def _gr(cur, base):
     return cur / base - 1
 
 
-def prepare_fund(S: dict, cache: Path, market: str = "kr", es: set | None = None, first_year: int = 2015) -> None:
+def prepare_fund(S: dict, cache: Path, market: str = "kr", es: set | None = None, first_year: int = 2015, quiet: bool = False) -> None:
     """후보마다 신호일 이전에 공시된 최신 분기 실적의 전년 동기 대비 증가율을 붙입니다(공시일 다음 날부터 사용)."""
     sys.path.insert(0, str(ROOT / "tools"))
     syms = [str(x) for x in S["syms"]]
@@ -542,10 +542,10 @@ def prepare_fund(S: dict, cache: Path, market: str = "kr", es: set | None = None
     used = sorted({c["j"] for e in (es or {"E1"}) for lst in S["cbd"].get(e, {}).values() for c in lst})   # 매수 신호가 난 종목만
     if market == "us":
         import sec_hist
-        hist = sec_hist.load(cache, [code[j] for j in used])
+        hist = sec_hist.load(cache, [code[j] for j in used], show_check=not quiet)
     else:
         import dart_hist
-        hist = dart_hist.load(cache, [code[j] for j in used], first_year=first_year)
+        hist = dart_hist.load(cache, [code[j] for j in used], first_year=first_year, show_check=not quiet)
     per = {}
     for j, c in enumerate(code):
         recs = hist.get(c)
@@ -852,6 +852,8 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
         # 2) 새 진입(어제 신호 → 오늘 시가/장중, 또는 오늘 신호 → 오늘 종가)
         sig_i = i if E == "E3" else i - 1
         cands = cand_by_day.get(sig_i, ())
+        if i == i0 and S.get("fresh_i0"):
+            cands = ()                                # 실거래: 시작일 종가에 빈 계좌로 출발(그날 진입 없음)
         if cands and RANK == "RS":
             cands = sorted(cands, key=lambda c: -c["rs"])
         elif cands and RANK == "T":

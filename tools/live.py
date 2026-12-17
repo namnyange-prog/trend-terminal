@@ -187,10 +187,13 @@ def run_sleeve(D: dict, live_start: pd.Timestamp, next_day: dt.date, workers: in
     cfg = bt.parse_key(KEY)
     if cfg.get("SEL"):                               # 실적 조건: 매수 신호 난 종목만 DART에서 받음(인증키 DART_API_KEY)
         try:
-            bt.prepare_fund(S, Path(D["cache"]), "kr", {cfg["E"]}, first_year=max(2015, live_start.year - 2))
+            bt.prepare_fund(S, Path(D["cache"]), "kr", {cfg["E"]}, first_year=max(2015, live_start.year - 2), quiet=True)
         except Exception as e:  # noqa: BLE001
             log(f"  ! 실적 자료 실패: {e!r} → 실적 조건 없이 계산(자료 없는 종목은 통과하는 규칙과 같음)")
     S["i0"] = int(np.searchsorted(S["dates"], live_start))
+    if S["i0"] >= len(S["dates"]):                  # 시작일(첫 매매일)이 아직 안 옴 → 마지막 종가에 빈 계좌로 출발, 첫 주문은 다음 거래일
+        S["i0"] = len(S["dates"]) - 1
+        S["fresh_i0"] = True
     S["next_date"] = pd.Timestamp(next_day)
     if "KBOND" not in S["ia_ret"]:
         log("  ! 단기채 시세가 없어 쉬는 돈 수익을 기준금리로 대신합니다")
@@ -206,6 +209,21 @@ def run_sleeve(D: dict, live_start: pd.Timestamp, next_day: dt.date, workers: in
     eq = pd.Series(res["eq"], index=S["dates"]).iloc[S["i0"]:].dropna()
     plan["since"] = round((float(eq.iloc[-1]) / 100_000_000.0 - 1) * 100, 2) if len(eq) else 0.0
     plan["live_start"] = str(live_start.date())
+    # 쉬는 돈 금 판단: 장부 계산(prepare_idle)과 똑같은 값을 씀(월말 종가에 금이 200일선 위 → 다음 달 금 ETF)
+    sig = (S.get("idle_sig") or {}).get("GLE")
+    if cfg.get("IDLE") == "GLEM" and sig is not None:
+        hold, up200 = sig
+        plan["idle_hold_sim"] = bool(up200[-1]) if next_day.month != pd.Timestamp(S["dates"][-1]).month else bool(hold[-1])
+    else:
+        plan["idle_hold_sim"] = None
+    # 실적 자료 상태(최근 60거래일 매수 신호 중 실적이 붙은 수) — 인증키가 없으면 실적 조건이 꺼진 것과 같음
+    n_c = n_f = 0
+    last_i = len(S["dates"]) - 1
+    for t in range(max(0, last_i - 60), last_i + 1):
+        for c in S["cbd"].get(cfg["E"], {}).get(t, ()):
+            n_c += 1
+            n_f += bool(c.get("fd"))
+    plan["fund"] = {"key": bool(os.environ.get("DART_API_KEY")), "cands": n_c, "with": n_f}
     return plan
 
 
@@ -280,7 +298,7 @@ def build_message(plan: dict, names: dict, next_day: dt.date, rebalance: bool, i
         ts_ = f" · 시간 손절 판정 {p['tstop_in']}거래일 뒤(+5% 미만이면 매도)" if p["tstop_in"] is not None else ""
         L.append(f"  - {names.get(p['sym'], code)}({code}) {p['held']}일째 · 손익 {p['ret']:+.1f}% · 손절 {fmt_px(floor_tick(p['stop']))}"
                  f" · 50일선 {fmt_px(p['sma50'])} · 몫의 {p['w']:.1f}%{ts_}")
-    idle = "GOLD" if gold and gold["hold"] else "BOND"
+    idle = plan.get("kr_idle", "BOND")
     if gold is None:
         why_i = "금 시세를 받지 못해 단기채"
     elif gold["switch_day"]:
@@ -407,9 +425,7 @@ def main() -> int:
             if tell(f"⚠ {nd:%m-%d} 주문표가 실행 지연으로 제때 만들어지지 못했습니다. 놓친 신호는 다음 주문표의 보유 목록에 반영됩니다."):
                 mark(f"late_{last}")
         return 0
-    if live_start > pd.Timestamp(last):          # 장부 시작일이 아직 안 옴 → 오늘부터 빈 장부로 시작한 것으로 계산
-        live_start = pd.Timestamp(last)
-    plan = run_sleeve(D, live_start, nd, a.workers)
+    plan = run_sleeve(D, live_start, nd, a.workers)      # 시작일이 아직이면 마지막 종가에 빈 장부로 출발(run_sleeve 안에서)
     gold = None
     try:
         gold = gold_state(D, nd)
@@ -420,7 +436,10 @@ def main() -> int:
     plan["rebalance"] = rebalance
     plan["weights"] = WEIGHTS
     plan["etf"] = ETF
-    plan["kr_idle"] = "GOLD" if gold and gold["hold"] else "BOND"
+    sim_idle = plan.get("idle_hold_sim")
+    plan["kr_idle"] = "GOLD" if sim_idle else "BOND"
+    if gold is not None and sim_idle is not None and gold["hold"] != sim_idle:
+        log("  ! 금 판단: 장부 계산과 확인 계산이 다름 → 장부 계산 쪽을 씀")
     plan["key"] = KEY
     plan["names"] = {s: D["names"].get(s, s) for s in [o["sym"] for o in plan["orders"] + plan["backups"]] + [p["sym"] for p in plan["positions"]]}
     msg = build_message(plan, D["names"], nd, rebalance, D.get("idx_lag"), gold)
@@ -429,7 +448,9 @@ def main() -> int:
                "시가 매도 항목이 있으면 지금 시장가로 정리하세요.\n\n") + msg
     # 공개 실행 기록에는 수만 남김(종목·비중은 텔레그램으로만)
     log(f"주문표 {plan['asof']} → {nd}: 매수 {len(plan['orders'])} · 매도 {sum(1 for p in plan['positions'] if p['exit'])}"
-        f" · 보유 {len(plan['positions'])} · 크기 ×{plan['ddm']:g}"
+        f" · 보유 {len(plan['positions'])} · 크기 ×{plan['ddm']:g} · 장부 시작 {plan['live_start']} 이후 몫 {plan['since']:+.1f}%"
+        f" · 금 판단 {'일치' if gold is None or sim_idle is None or gold['hold'] == sim_idle else '불일치'}"
+        f" · 실적 자료 {plan['fund']['with']}/{plan['fund']['cands']}{'' if plan['fund']['key'] else ' (DART 키 없음 → 실적 조건 꺼짐)'}"
         f" · 쉬는 돈 {plan['kr_idle']}"
         f" · 리밸런싱 {'예' if rebalance else '아니오'}{' · 늦음' if late else ''}")
     if a.out:
