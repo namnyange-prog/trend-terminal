@@ -173,7 +173,7 @@ def load_kr(start: str, cache: Path, delisted: bool = False) -> dict:
     say(f"여유 자산: { {k: len(v) for k, v in ia.items()} }")
     long_ = {}
     try:
-        tl = ["SPY", "^GSPC", "KRW=X", "GC=F", "^KS11", "IEF", "BTC-USD", "ETH-USD", "BTC-KRW", "ETH-KRW",
+        tl = ["SPY", "^GSPC", "KRW=X", "GC=F", "^KS11", "IEF", "QQQ", "^NDX", "BTC-USD", "ETH-USD", "BTC-KRW", "ETH-KRW",
               # 알트코인: 망하거나 크게 밀린 코인(LUNA·FTT·EOS·WAVES 등)도 넣어 생존 편향을 줄임
               "XRP-USD", "LTC-USD", "BCH-USD", "ADA-USD", "XLM-USD", "EOS-USD", "TRX-USD", "XMR-USD", "DASH-USD", "ETC-USD",
               "NEO-USD", "MIOTA-USD", "BNB-USD", "LINK-USD", "DOGE-USD", "SOL-USD", "AVAX-USD", "DOT-USD", "MATIC-USD",
@@ -188,7 +188,7 @@ def load_kr(start: str, cache: Path, delisted: bool = False) -> dict:
         say(f"장기 시세 실패: {ex_!r}")
     try:
         import FinanceDataReader as fdr_
-        for sym_ in ("FRED:DEXKOUS", "KS11", "USD/KRW"):
+        for sym_ in ("FRED:DEXKOUS", "KS11", "USD/KRW", "KS200", "FRED:IR3TIB01KRM156N"):
             try:
                 x_ = fdr_.DataReader(sym_, "1990-01-01")
                 col_ = "Close" if "Close" in x_.columns else x_.columns[0]
@@ -198,6 +198,29 @@ def load_kr(start: str, cache: Path, delisted: bool = False) -> dict:
     except Exception as ex_:  # noqa: BLE001
         say(f"FDR 없음: {ex_!r}")
     say(f"장기 시세: { {k: (str(v.index[0].date()), len(v)) for k, v in long_.items()} }")
+    # 긴 기간(2000~): 원/달러(야후 2003-12~) 앞을 FRED 현물 환율로, 단기채 ETF(153130) 상장 전을 3개월 금리(−0.3%p)로 이어 붙임
+    try:
+        dex = long_.get("fdr:FRED:DEXKOUS")
+        if dex is not None and "KRW=X" in assets:
+            k_ = assets["KRW=X"]; f_ = k_.index[0]
+            pre = dex[dex.index < f_]
+            if len(pre) > 20:
+                pre = pre * float(k_.iloc[0]) / float(dex[dex.index <= f_].iloc[-1])
+                assets["KRW=X"] = pd.concat([pre, k_]).sort_index()
+                say(f"원/달러 앞부분 FRED로 이어 붙임: {assets['KRW=X'].index[0].date()}~")
+        ir = long_.get("fdr:FRED:IR3TIB01KRM156N")
+        if ir is not None and "KBOND" in ia:
+            kb = ia["KBOND"]; f_ = kb.index[0]
+            days = idx["KOSPI"].index
+            days = days[(days >= pd.Timestamp(start)) & (days < f_)]
+            if len(days) > 20:
+                ann = ir.sort_index().reindex(ir.index.union(days)).ffill().reindex(days).fillna(ir.iloc[0]) / 100
+                g = np.cumprod(1 + np.maximum(ann.values - 0.003, 0) / 252)
+                syn = pd.Series(g / g[-1] * float(kb.iloc[0]), index=days)
+                ia["KBOND"] = pd.concat([syn, kb]).sort_index()
+                say(f"단기채 앞부분 3개월 금리로 이어 붙임: {ia['KBOND'].index[0].date()}~")
+    except Exception as ex_:  # noqa: BLE001
+        say(f"긴 기간 이어 붙이기 실패: {ex_!r}")
     return {"panel": panel, "idx": idx, "bench": bench, "bench_name": "코스피 지수(배당 제외)", "mkt": mk, "excl": None, "ia": ia, "rf": None,
             "assets": assets, "assets_long": long_}
 
