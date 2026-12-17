@@ -1115,6 +1115,7 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
 def _next_day_plan(cfg, S, bk, pending_exit, eq_prev, ddm_parts, yr_eq0, i0, n, CWM, NOM, LEV, RISK_T, RISK_CAP, HEAT_CAP, MP, G, M, MB) -> dict:
     """마지막 거래일 종가 기준 장부 상태와 다음 거래일 주문 계획(E1 돌파 매수·규칙 매도).
     비중은 이 전략 몫(슬리브) 평가액 대비 %라서 실제 계좌 금액과 무관합니다."""
+    SEL = sel_fn(cfg.get("SEL", ""))
     A = S["arr"]
     C, sma50 = A["C"], A["sma50"]
     dates, syms = S["dates"], S["syms"]
