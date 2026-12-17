@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ["deploy/windows/**", "tools/winrun.py", "tools/autotrade.py", "tools/dashboard.py", "tools/kis.py", "tests/**",
+    paths: ["deploy/windows/**", "tools/winrun.py", "tools/autotrade.py", "tools/dashboard.py", "tools/kis.py", "tools/live.py", "tools/backtest.py", "tests/**",
             ".github/workflows/windows.yml"]
 
 permissions:

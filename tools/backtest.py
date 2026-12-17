@@ -304,6 +304,11 @@ def base_at(h, lo, ph, t):
 _G: dict = {}
 
 
+def _base_init(H, L, POOL) -> None:
+    """spawn 방식(윈도우) 작업 프로세스: 넘겨받은 배열을 _G에."""
+    _G.update(H=H, L=L, POOL=POOL)
+
+
 def _base_job(cols: list) -> list:
     H, L, POOL = _G["H"], _G["L"], _G["POOL"]
     out = []
@@ -360,7 +365,12 @@ def build_candidates(D: dict, market: str, sim_start: pd.Timestamp, workers: int
     rows = []
     t1 = time.time()
     if workers > 1:
-        with ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("fork")) as ex:
+        if "fork" in mp.get_all_start_methods() and os.environ.get("TT_MP") != "spawn":
+            ex = ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("fork"))
+        else:                                          # 윈도우: fork가 없어 새 프로세스에 자료를 한 번 넘겨 줌(메모리 때문에 최대 4개)
+            ex = ProcessPoolExecutor(max_workers=min(workers, 4), mp_context=mp.get_context("spawn"),
+                                     initializer=_base_init, initargs=(_G["H"], _G["L"], _G["POOL"]))
+        with ex:
             for part in ex.map(_base_job, chunks):
                 rows += part
     else:
@@ -2363,7 +2373,7 @@ def main() -> int:
     say(f"매매법 변형 {len(grid)}개 모의 매매 시작")
     t1 = time.time()
     results = []
-    if a.workers > 1:
+    if a.workers > 1 and "fork" in mp.get_all_start_methods():          # 연구용 일괄 시험(윈도우에선 한 프로세스로)
         with ProcessPoolExecutor(max_workers=a.workers, mp_context=mp.get_context("fork")) as ex:
             for k, r in enumerate(ex.map(_run_one, grid, chunksize=2), 1):
                 results.append(r)
