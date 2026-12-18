@@ -725,8 +725,9 @@ class Trader:
             self.S.log(f"이미 낸 주문: {key}")
             fail.append(KISError("DUP", "이미 낸 주문"))
             return None
-        if any(r.get("key") == key and r.get("stage") == "intent" for r in J) and not done and not self.dry:
-            got = self.find_sent(key, code, side, qty)                # 보내다 끊긴 주문: 증권사 주문 목록에서 찾기
+        unsure = any(r.get("unsure") for r in done)                   # 앞서 응답이 끊겨 접수 여부를 끝내 확인 못 한 주문이 있음
+        if any(r.get("key") == key and r.get("stage") == "intent" for r in J) and (not done or unsure) and not self.dry:
+            got = self.find_sent(key, code, side, qty)                # 보내다 끊긴 주문: 증권사 주문 목록에서 찾기(늦게 나타났을 수 있음)
             if got:
                 return got
         with self.S.lock:
@@ -760,9 +761,9 @@ class Trader:
         except KISError as e:
             fail.append(e)
             if e.code == "NET":                                       # 응답이 끊김 → 접수됐을 수 있으니 다시 보내지 않고 주문 목록에서 확인
-                seen = False
-                for _ in range(3):
-                    time.sleep(2)
+                seen = False                                          # 혼잡하면 주문 목록에 늦게 뜸 → 약 30초 동안 찾음(못 찾아도 다음 시도 때 먼저 다시 찾음)
+                for _ in range(10):
+                    time.sleep(3)
                     try:
                         got = self.find_sent(key, code, side, qty)
                         seen = True
@@ -774,6 +775,9 @@ class Trader:
                 if not seen:                                          # 조회도 안 됨 → '보내는 중'으로 남겨 다음 시도 때 먼저 찾아봄
                     self.S.log(f"주문 접수 확인 못 함 {side} {code}: {e}")
                     return None
+                self._note(dict(rec, ok=False, err=str(e), unsure=True))  # 목록에 아직 없음 → 다음 시도 때 다시 보내기 전에 먼저 찾아봄
+                self.S.log(f"주문 접수 확인 못 함 {side} {code}: {e} — 약 30초 동안 목록에 없어 안 들어간 것으로 봄(다시 내기 전에 한 번 더 찾음)")
+                return None
             self._note(dict(rec, ok=False, err=str(e)))
             self.S.log(f"주문 실패 {side} {code}: {e}")
             if not transient(e):                                      # 잠깐의 장애는 부른 쪽이 다시 시도하고, 끝내 안 되면 거기서 알림

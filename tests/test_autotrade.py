@@ -309,9 +309,45 @@ def files():
     check("먼저 것이 끝나면 다음 것이 뜸", r.stdout.strip() == "LOCK", r.stdout + r.stderr[-300:])
 
 
+def lost_reply():
+    print("\n[응답 끊김] 접수는 됐는데 주문 목록에 늦게 뜨는 매수 → 두 번 사지 않음")
+    from kis import KISError
+    for lag in (4, 10):                                             # 주문 목록 조회 몇 번 동안 새 주문이 안 보이는지(3초 간격, 약 30초까지)
+        clock = [dt.datetime(2026, 12, 17, 9, 1, tzinfo=A.KST)]
+        tr, msgs = make(home(f"lag{lag}"), clock)
+        F = tr.kis
+        F.px["111111"] = 50000
+        st = {"hide": 0, "first": True}
+        o_order, o_fills = F.order, F.fills
+
+        def order(*a, _st=st, _o=o_order, _lag=lag, **k):
+            r = _o(*a, **k)
+            if _st["first"]:
+                _st["first"], _st["hide"] = False, _lag
+                raise KISError("NET", "ReadTimeout", "buy")
+            return r
+
+        def fills(day=None, _st=st, _f=o_fills):
+            out = _f(day)
+            if _st["hide"] > 0:
+                _st["hide"] -= 1
+                return out[:-1]
+            return out
+        F.order, F.fills = order, fills
+        res, qty, msg = tr.buy_sure("111111", 50000, 46000, 5_000_000, 20_000_000, "돌파 A", "가나", clock[0] + dt.timedelta(minutes=3))
+        buys = [o for o in F.orders if o["side"] == "buy"]
+        check(f"목록이 {lag}번 늦게 떠도 매수는 한 번", len(buys) == 1 and F.hold.get("111111") == 100,
+              f"주문 {[(o['odno'], o['qty']) for o in buys]}")
+        st["hide"] = 0
+        tr.adopt_orphans()
+        check(f"목록이 {lag}번 늦게 떠도 손절 감시에 들어감", "111111" in tr.S.st["pending"] or (res and res.get("odno") == "O1"),
+              str(tr.S.st["pending"]))
+        reset_time()
+
+
 if __name__ == "__main__":
     print(f"시험 폴더: {TMP} · {sys.platform} · 파이썬 {sys.version.split()[0]}")
-    for fn in (files, day_one, failures, days):
+    for fn in (files, day_one, failures, days, lost_reply):
         try:
             fn()
         except Exception as e:                                       # noqa: BLE001
