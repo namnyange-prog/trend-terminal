@@ -489,6 +489,7 @@ async function loadSettings() {
   checklist();
   flows();
 }
+const CK = {out: {}, run: {}};
 function checklist() {
   const e = OV ? OV.env : {}, lv = OV ? (OV.live || {}) : {}, st = OV ? (OV.status || {}) : {};
   const items = [
@@ -500,11 +501,16 @@ function checklist() {
     [(lv.plans || []).length ? "ok" : "", "첫 계획", "평소엔 장 마감 뒤 자동. 지금 바로 만들려면 누르세요(몇 분).", [["plan", "계획 만들기"]]],
     [st.state === "작동 중" && !lv.halt ? "ok" : "", "자동매매 시작", "점검이 끝나면 맨 위 [▶ 자동매매 시작]. 언제든 [⏸ 멈춤](손절은 계속).", []],
   ];
-  $("#checklist").innerHTML = items.map(([c, t, p, btns], i) => `<div class="check"><span class="ic ${c}">${c === "ok" ? "✓" : c === "warn" ? "!" : i + 1}</span><div><b>${esc(t)}</b><p>${esc(p)}</p><pre class="out" id="out_${i}"></pre></div><div class="row">${btns.map(([a, l]) => `<button data-a="${a}" data-o="${i}">${esc(l)}</button>`).join("")}</div></div>`).join("");
+  // 화면은 5초마다 다시 그려지므로, 버튼 결과·진행 상태는 CK에 두고 다시 그릴 때 그대로 보여 줌
+  $("#checklist").innerHTML = items.map(([c, t, p, btns], i) => `<div class="check"><span class="ic ${c}">${c === "ok" ? "✓" : c === "warn" ? "!" : i + 1}</span><div><b>${esc(t)}</b><p>${esc(p)}</p><pre class="out" id="out_${i}"${CK.out[i] ? ' style="display:block"' : ""}>${esc(CK.out[i] || "")}</pre></div><div class="row">${btns.map(([a, l]) => `<button data-a="${a}" data-o="${i}"${CK.run[a] ? " disabled" : ""}>${esc(CK.run[a] ? l + " …" : l)}</button>`).join("")}</div></div>`).join("");
   $$("#checklist button[data-a]").forEach(b => b.addEventListener("click", async () => {
-    b.disabled = true; const o = $("#out_" + b.dataset.o); o.style.display = "block"; o.textContent = "실행 중…";
-    const j = await api("/api/action", {name: b.dataset.a}); o.textContent = (j.ok ? "✓ " : "✗ ") + (j.msg || ""); b.disabled = false;
-    if (["tg_find"].includes(b.dataset.a)) loadSettings();
+    const a = b.dataset.a, i = b.dataset.o, show = () => { const o = $("#out_" + i); if (o) { o.style.display = "block"; o.textContent = CK.out[i]; } };
+    if (CK.run[a]) return;
+    CK.run[a] = true; CK.out[i] = "실행 중… (주문 시험·연결 점검은 30초~2분 걸립니다)"; show(); checklist();
+    let j;
+    try { j = await api("/api/action", {name: a}); } catch (e) { j = {ok: false, msg: String(e && e.message || e)}; }
+    CK.out[i] = (j.ok ? "✓ " : "✗ ") + (j.msg || ""); CK.run[a] = false; checklist(); show();
+    if (["tg_find"].includes(a)) loadSettings();
   }));
 }
 $("#saveKeys").addEventListener("click", async () => {
