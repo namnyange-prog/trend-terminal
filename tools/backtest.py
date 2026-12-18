@@ -742,14 +742,6 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
     MSs = cfg.get("MS", "")                # 무작위 미체결 비율 'xx' 또는 'xx_s'(시드)
     MS_ = float(MSs.split("_")[0]) / 100 if MSs else 0.0
     MS_SEED = int(MSs.split("_")[1]) if MSs and "_" in MSs else 1
-    BE = cfg.get("BE", "")                  # 본절 손절: 'BE10'(장중 고가 +10%), 'BE1.5R'(+1.5R), 끝에 C = 종가 기준, + = 본절+0.5%(비용 몫)
-    if BE:
-        _b = BE[2:].rstrip("+C")
-        BE_R, BE_THR = _b.endswith("R"), float(_b.rstrip("R"))
-        BE_C, BE_BUF = "C" in BE, (0.005 if "+" in BE else 0.0)
-
-        def be_hit(p_, px_):
-            return px_ >= (p_["avg"] + BE_THR * p_["R0"] if BE_R else p_["avg"] * (1 + BE_THR / 100))
     YB = cfg.get("YB", "")                  # 연간 손실 한도: 올해 수익이 −x% 밑이면 새 진입 크기 줄임(H 절반, Q 4분의 1, S 멈춤), 1월에 초기화
     yb_thr = float(YB[:-1]) / 100 if YB else 0.0
     yb_mult = {"H": 0.5, "Q": 0.25, "S": 0.0}.get(YB[-1:], 1.0) if YB else 1.0
@@ -1038,8 +1030,6 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
                         p["half"] = True
             if X == "XTMB" and not p["be"] and h >= avg * 1.10:
                 p["stop"], p["be"] = max(p["stop"], avg), True
-            if BE and not BE_C and not p["be"] and be_hit(p, h):      # 오늘 고가로 판단 → 내일부터 본절(오늘 저가는 이미 위에서 봄)
-                p["stop"], p["be"] = max(p["stop"], avg * (1 + BE_BUF)), True
             if X == "XTMP" and not p["half"]:
                 tgt = avg * 1.20
                 if h >= tgt:
@@ -1065,8 +1055,6 @@ def simulate(cfg: dict, S: dict, log_trades: bool = False) -> dict:
             p["peak"] = max(p["peak"], c_)
             avg = p["avg"]
             why = None
-            if BE and BE_C and not p["be"] and be_hit(p, c_):
-                p["stop"], p["be"] = max(p["stop"], avg * (1 + BE_BUF)), True
             if X == "XA":
                 if not p["be"] and c_ >= avg + 2 * p["R0"]:
                     p["stop"], p["be"] = max(p["stop"], avg), True
@@ -1620,8 +1608,6 @@ def key_of(c: dict) -> str:
         k += f"|MS{c['MS']}"
     if c.get("YB"):
         k += f"|YB{c['YB']}"
-    if c.get("BE"):
-        k += f"|{c['BE']}"
     if c.get("NOM"):
         k += "|NOM"
     if c.get("CW"):
@@ -1680,8 +1666,6 @@ def parse_key(k: str) -> dict:
             c["NOM"] = 1
         elif t.startswith("YB"):
             c["YB"] = t[2:]
-        elif t.startswith("BE") and t[2:3].replace(".", "").isdigit():
-            c["BE"] = t
         elif t.startswith("LM"):
             c["LM"] = t[2:]
         elif t.startswith("SC"):
