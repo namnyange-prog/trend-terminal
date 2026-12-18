@@ -56,6 +56,8 @@ def env_config() -> dict:
 
 _RATE_LOCK = threading.Lock()          # 같은 프로세스의 모든 연결(주 작업·손절 감시)이 호출 간격을 함께 지킴
 _RATE_LAST = [0.0]
+_LEDGER_LAST = [0.0]                    # 계좌 조회(잔고·주문가능·체결)는 증권사 '원장' 한도가 따로 있어 간격을 더 둠(EGW00215)
+LEDGER = ("balance", "fills", "psbl", "us_bal", "us_psbl", "us_fills")
 _TOKEN_LOCK = threading.Lock()
 
 
@@ -190,9 +192,13 @@ class KIS:
         for attempt in range(2 if fast else 4):
             with _RATE_LOCK:
                 w = _RATE_LAST[0] + self.gap - time.time()
+                if tr in LEDGER:
+                    w = max(w, _LEDGER_LAST[0] + (1.1 if self.env == "paper" else 0.25) - time.time())
                 if w > 0:
                     time.sleep(w)
                 _RATE_LAST[0] = time.time()
+                if tr in LEDGER:
+                    _LEDGER_LAST[0] = _RATE_LAST[0]
             h = {"content-type": "application/json; charset=utf-8", "authorization": f"Bearer {self.token()}",
                  "appkey": self.key, "appsecret": self.secret, "tr_id": self._tr(tr), "custtype": "P", "tr_cont": tr_cont}
             try:
@@ -213,8 +219,8 @@ class KIS:
                     continue
                 d = {"rt_cd": "9", "msg_cd": "NET" if order else str(r.status_code), "msg1": f"응답 해석 실패(HTTP {r.status_code})"}
             code = str(d.get("msg_cd", ""))
-            if code == "EGW00201":                    # 초당 거래건수 초과 → 잠시 뒤 다시
-                time.sleep(1.0 + attempt)
+            if code in ("EGW00201", "EGW00215"):      # 초당 거래건수 초과(호출·원장) → 잠시 뒤 다시(알림 없이)
+                time.sleep(1.5 + attempt)
                 continue
             if code in ("EGW00123", "EGW00121"):      # 토큰 만료·무효 → 새로 받기
                 with _TOKEN_LOCK:
