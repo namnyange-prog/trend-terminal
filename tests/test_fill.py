@@ -103,6 +103,18 @@ n5 = len(tr5.kis.orders)
 run(tr5, clock5, 40)
 check("이미 목표면 10분마다 채우기가 주문을 더 내지 않음", len(tr5.kis.orders) == n5, f"{n5} → {len(tr5.kis.orders)}")
 
+print("\n[아주 조금씩 체결되는 날: 10분마다 채우기가 하루 주문 수 한도를 다 쓰지 않음]")
+tr6, msgs6, clock6 = setup("f6", dt.datetime(2026, 12, 18, 9, 0), partial=1)
+tr6.kis.cash = 100_000_000.0
+run(tr6, clock6, 3)
+with tr6.S.lock:                                        # 아침 돌파 매수 등으로 이미 주문을 꽤 낸 날
+    tr6.S.st["orders_day"] = {"2026-12-18": tr6.S.st["orders_day"].get("2026-12-18", 0) + 20}
+run(tr6, clock6, 380)
+n6 = tr6.S.st["orders_day"].get("2026-12-18", 0)
+check("채우기는 한도에서 몫을 남기고 멈춤(한도 경고 없음)", n6 <= A.MAX_ORDERS_DAY - A.TOPUP_KEEP + 3 and not any("한도" in m for m in msgs6),
+      f"주문 {n6}건 · " + str([m[:60] for m in msgs6 if "한도" in m][:1]))
+check("멈춘 뒤에도 마감 전 배분은 주문을 낼 수 있음", n6 < A.MAX_ORDERS_DAY, f"{n6}")
+
 print(f"\n결과: 실패 {len(FAIL)}개" + (" → " + ", ".join(FAIL) if FAIL else " — 모두 통과"))
 shutil.rmtree(TMP, ignore_errors=True)
 sys.exit(1 if FAIL else 0)

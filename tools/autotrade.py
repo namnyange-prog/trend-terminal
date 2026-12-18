@@ -64,6 +64,7 @@ PROBE = "069500"              # 개장 확인용(KODEX 200)
 MAX_STOCK_PCT = 0.16          # 종목 하나 매수 한도: 관리 자산의 16%(모델 최대 = 한국 몫 70% × 20% = 14%)
 MAX_ETF_PCT = 0.90            # ETF 주문 하나 한도: 관리 자산의 90%(처음 시작한 날 단기채 = 한국 몫 쉬는 돈 69% + MSTR 몫 15% ≈ 84%를 한 번에 사는 경우)
 MAX_ORDERS_DAY = 60            # 매수·ETF 주문 한도(손절·규칙 매도는 이 한도에 걸리지 않음)
+TOPUP_KEEP = 15                # 장중 10분마다 채우기는 한도에서 이만큼을 남기고 멈춤(마감 전 배분·다른 작업 몫)
 SELL_WAIT = (3, 3, 10, 30, 60, 120)   # 팔아야 할 종목이 안 팔리면 이 간격(초)으로 팔릴 때까지 계속
 HOME = Path(os.environ.get("AUTOTRADE_HOME", str(Path.home() / "autotrade")))
 EXTRA_CLOSED = {dt.date(2026, 6, 3)}          # 달력 라이브러리가 모를 수 있는 휴장(실전은 증권사 휴장일 조회가 우선)
@@ -1695,7 +1696,14 @@ class Trader:
                 and time.time() - getattr(self, "_topup_t", 0) >= 600):
             self._topup_t = time.time()                       # 장중 10분마다: 모자란 비중 채우기(부분 체결·멈춤·재시작·입금 뒤에도 목표로)
             try:
-                self.job_sweep("채우기")
+                if self.S.st["orders_day"].get(str(d), 0) >= MAX_ORDERS_DAY - TOPUP_KEEP:
+                    # 모의투자처럼 아주 조금씩 체결되면 취소·다시 내기가 하루 주문 수 한도를 다 써서 '한도' 경고가 뜨고 마감 전 배분도 막힘 → 남은 몫은 그쪽에 남김
+                    if self.S.st.get("topup_cap") != str(d):
+                        with self.S.lock:
+                            self.S.st["topup_cap"] = str(d)
+                        self.S.log("채우기: 오늘 주문 수가 많아 10분마다 채우기를 멈춤(마감 전 배분·손절용 몫을 남김)")
+                else:
+                    self.job_sweep("채우기")
             except Exception as e:  # noqa: BLE001
                 self.S.log(f"채우기 오류(10분 뒤 다시): {e!r}")
             n = now_kst()
