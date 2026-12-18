@@ -1302,7 +1302,8 @@ class Trader:
             if side == "buy":
                 left = min(left, self.kis.us_buyable(US_SYM, lim))
                 if left <= 0:
-                    self.alert_once(f"us_cash{ud}", "⚠ MSTR 살 돈이 부족합니다(통합증거금 신청 여부·원화 예수금 확인). 오늘 밤은 건너뜁니다.")
+                    self.alert_once(f"us_cash{ud}", "ℹ 모의투자에서는 원화로 미국 주식 사기(통합증거금)가 안 돼 MSTR은 건너뜁니다. 실전에서 통합증거금 신청 뒤 삽니다."
+                                    if self.env == "paper" else "⚠ MSTR 살 돈이 부족합니다(통합증거금 신청 여부·원화 예수금 확인). 오늘 밤은 건너뜁니다.")
                     break
             key = f"us|{ud}|{side}|{j['n']}|{rnd}"
             self.S.journal({"key": key, "stage": "intent", "code": US_SYM, "side": side, "qty": left, "price": lim})
