@@ -62,7 +62,7 @@ ETF_NAME = {"360750": "S&P500 ETF", "411060": "금현물 ETF", "261240": "달러
             "148070": "국고채10년 ETF", "153130": "단기채 ETF"}
 PROBE = "069500"              # 개장 확인용(KODEX 200)
 MAX_STOCK_PCT = 0.16          # 종목 하나 매수 한도: 관리 자산의 16%(모델 최대 = 한국 몫 70% × 20% = 14%)
-MAX_ETF_PCT = 0.80            # ETF 주문 하나 한도: 관리 자산의 80%(처음 시작한 날 쉬는 돈 약 70%를 한 번에 사는 경우)
+MAX_ETF_PCT = 0.90            # ETF 주문 하나 한도: 관리 자산의 90%(처음 시작한 날 단기채 = 한국 몫 쉬는 돈 69% + MSTR 몫 15% ≈ 84%를 한 번에 사는 경우)
 MAX_ORDERS_DAY = 60            # 매수·ETF 주문 한도(손절·규칙 매도는 이 한도에 걸리지 않음)
 SELL_WAIT = (3, 3, 10, 30, 60, 120)   # 팔아야 할 종목이 안 팔리면 이 간격(초)으로 팔릴 때까지 계속
 HOME = Path(os.environ.get("AUTOTRADE_HOME", str(Path.home() / "autotrade")))
@@ -354,8 +354,9 @@ class Trader:
     def schedule(self, d: dt.date) -> list[tuple[str, dt.datetime, dt.datetime]]:
         o, c = self.session(d)
         m = lambda base, a: base + dt.timedelta(minutes=a)  # noqa: E731
+        first = not self.S.st["init_done"]                 # 처음 배분은 장 중 언제 시작해도 바로(마감 25분 전까지)
         return [("preopen", m(o, -25), m(o, -2)), ("catchup", m(o, 0), m(c, -10)), ("buys", m(o, 0.5), m(o, 5)), ("cancel", m(o, 6), m(o, 40)),
-                ("sweep", m(o, 10), m(o, 60)), ("rebalance", m(o, 15), m(o, 120)), ("sweep_pm", m(c, -25), m(c, -15)),
+                ("sweep", m(o, 10), m(o, 60)), ("rebalance", m(o, 15), m(c, -25) if first else m(o, 120)), ("sweep_pm", m(c, -25), m(c, -15)),
                 ("close", m(c, 10), m(c, 150))]
 
     def delay_session(self, d: dt.date, why: str) -> None:
@@ -820,7 +821,7 @@ class Trader:
             if px <= 0:
                 continue
             lim = ceil_tick(px + tick_etf(px), etf=True)
-            q = int(amt // lim)
+            q = min(int(amt // lim), int(B["total"] * MAX_ETF_PCT // lim))     # 한도를 넘으면 한도까지만
             if q > 0 and self.send(job, c, "buy", q, lim, why=tag, cap_value=B["total"] * MAX_ETF_PCT):
                 out.append(f"{ETF_NAME.get(c, c)} +{q * lim / 1e4:,.0f}만")
         return out
@@ -1331,7 +1332,7 @@ class Trader:
                     continue
                 lim = ceil_tick(px + tick_etf(px), etf=True)
                 cash = self.kis.buyable(c, lim)
-                q = int(min(v, cash * 0.995) // lim)
+                q = min(int(min(v, cash * 0.995) // lim), int(B["total"] * MAX_ETF_PCT // lim))
                 if q > 0 and self.send("rebalance", c, "buy", q, lim, market=last, why=f"리밸런싱{rnd}", cap_value=B["total"] * MAX_ETF_PCT):
                     done_txt.append(f"{ETF_NAME.get(c, c)} +{q * lim / 1e4:,.0f}만")
             time.sleep(60)

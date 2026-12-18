@@ -123,6 +123,20 @@ tr9.kis.margin = False
 tr9.job_us(tr9.us_due())
 check("원화로 살 수 없으면(통합증거금 미신청) 알림만", tr9.kis.us_hold == 0 and any("통합증거금" in m for m in msgs9))
 
+# 처음 시작이 장 중(13:30)이어도 바로 첫 배분: 단기채(한국 쉬는 돈 + MSTR 몫) ≈ 84% 한 번에, 나스닥 15%
+trA, msgsA, clA = setup("mA", 0.0, clock_t=dt.datetime(2026, 12, 18, 13, 30))
+trA.S.st["init_done"] = False
+for _ in range(3):
+    trA.step(); clA[0] += dt.timedelta(minutes=2)
+FA = trA.kis
+bond = FA.hold.get("153130", 0) * FA.px["153130"] / 1e8
+ndx = FA.hold.get("133690", 0) * FA.px["133690"] / 1e8
+check("장 중에 시작해도 첫 배분을 바로 함(단기채 약 84%·나스닥 약 15%)", 0.80 < bond < 0.86 and 0.13 < ndx < 0.16 and trA.S.st["init_done"], f"단기채 {bond:.2f} 나스닥 {ndx:.2f}")
+trB, _, clB = setup("mB", 0.0, clock_t=dt.datetime(2026, 12, 18, 15, 10))
+trB.S.st["init_done"] = False
+trB.step()
+check("마감 25분 전이 지나면 첫 배분은 다음 개장일로", not trB.kis.hold and not trB.S.st["init_done"])
+
 print(f"\n결과: 실패 {len(FAIL)}개" + (" → " + ", ".join(FAIL) if FAIL else " — 모두 통과"))
 shutil.rmtree(TMP, ignore_errors=True)
 sys.exit(1 if FAIL else 0)
