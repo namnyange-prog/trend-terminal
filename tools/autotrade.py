@@ -490,6 +490,13 @@ class Trader:
         """미국 몫(MSTR) 평가: {value(원), usd(원), qty, sellable, price($), rate, ok}. 조회 실패면 마지막 값(장부 시각 포함)을 씀."""
         if "MSTR" not in W:
             return {"value": 0.0, "usd": 0.0, "qty": 0, "sellable": 0, "price": 0.0, "rate": 0.0, "ok": True}
+        last0 = self.S.st.get("us_last") or {}
+        if not getattr(self, "_us_force", False):
+            # 미국 잔고는 밤에만 바뀜 → 낮에는 10분에 한 번만 조회, 실패하면 30분 쉼(해외 조회가 느려도 국내 매매·멈춤 명령이 밀리지 않게)
+            if last0.get("ok", True) and time.time() - float(last0.get("t", 0)) < 600:
+                return dict(last0)
+            if time.time() - getattr(self, "_us_fail_t", 0) < 1800:
+                return dict(last0, ok=False)
         try:
             u = self.kis.us_balance()
             h = u["holdings"].get(US_SYM, {})
@@ -502,6 +509,7 @@ class Trader:
                 self.S.st["us_last"] = st
             return st
         except Exception as e:  # noqa: BLE001
+            self._us_fail_t = time.time()
             last = dict(self.S.st.get("us_last") or {"value": 0.0, "usd": 0.0, "qty": 0, "sellable": 0, "price": 0.0, "rate": 0.0, "t": 0})
             last["ok"] = False
             if time.time() - getattr(self, "_us_err_t", 0) > 3600:
@@ -592,13 +600,30 @@ class Trader:
         except Exception as e:  # noqa: BLE001
             self.S.log(f"상태 기록 실패: {e!r}")
 
-    def commands(self) -> None:
-        """대시보드 명령(cmd 폴더의 파일): halt, resume, plan, reload, snapshot."""
+    def cmd_loop(self) -> None:
+        """멈춤·재개는 주 작업이 무엇을 하고 있든 2초 안에 반영(주 작업이 느린 조회·주문 중이어도)."""
+        while True:
+            time.sleep(2)
+            try:
+                self.commands(only=("halt", "resume"))
+            except Exception as e:  # noqa: BLE001
+                self.S.log(f"명령 받기 오류: {e!r}")
+
+    def commands(self, only: tuple | None = None) -> None:
+        """대시보드 명령(cmd 폴더의 파일): halt, resume, plan, reload, snapshot. only가 있으면 그 명령만(나머지는 주 작업이 처리)."""
+        if not hasattr(self, "_cmd_lock"):
+            self._cmd_lock = threading.Lock()
+        with self._cmd_lock:
+            self._commands(only)
+
+    def _commands(self, only: tuple | None) -> None:
         for f in sorted((self.S.d / "cmd").glob("*.json")):
             try:
                 c = json.loads(read_text(f)).get("cmd", "")
-            except ValueError:
+            except (ValueError, OSError):
                 c = ""
+            if only is not None and c not in only:
+                continue
             f.unlink(missing_ok=True)
             self.S.log(f"대시보드 명령: {c}")
             if c == "halt":
@@ -1229,6 +1254,16 @@ class Trader:
             j["status"] = "done"
             return
         w = W
+        self._us_force = True                                 # 밤 작업은 늘 새로 조회
+        try:
+            self._job_us(ud, j, m, w)
+        finally:
+            self._us_force = False
+            with self.S.lock:                                 # 사고판 뒤에는 다음 조회 때 새로 읽음
+                if self.S.st.get("us_last"):
+                    self.S.st["us_last"]["t"] = 0
+
+    def _job_us(self, ud: dt.date, j: dict, m: dict, w: dict) -> None:
         for x in self.kis.us_fills(ud):                        # 다시 시작했을 때 남아 있던 MSTR 주문은 먼저 취소(두 번 사지 않게)
             if x["code"] == US_SYM and x["left"] > 0 and not self.dry:
                 try:
@@ -1662,6 +1697,7 @@ class Trader:
                         pass
         self.tell(f"🤖 자동매매 시작 · {'모의투자' if self.env == 'paper' else '⚠ 실전'} · 관리 자산 전부를 비중대로 운용 · 기록 {self.S.d.name}")
         threading.Thread(target=self.monitor_loop, name="monitor", daemon=True).start()
+        threading.Thread(target=self.cmd_loop, name="commands", daemon=True).start()
         while True:
             self._beat["main"] = time.time()
             try:
@@ -1699,6 +1735,7 @@ def kr_holidays(years) -> set:
 
 
 def check(order_test: bool = False) -> int:
+    sys.stdout.reconfigure(line_buffering=True)              # 터미널이 중간까지라도 결과를 보여 줄 수 있게
     """연결 점검. order_test=True(모의투자에서만): 단기채 ETF 1주를 현재가보다 10% 낮게 주문했다가 바로 취소해 주문·취소 API를 확인."""
     load_env()
     ok = True
@@ -1719,16 +1756,6 @@ def check(order_test: bool = False) -> int:
         print(f"  ✓ 현재가 조회: 나스닥100 ETF {p['prpr']:,.0f}원(기준가 {p['sdpr']:,.0f})")
         print(f"  ✓ 주문 가능 금액: {tr.kis.buyable():,.0f}원")
         print(f"  ✓ 오늘 주문 조회: {len(tr.kis.fills())}건")
-        if "MSTR" in W:
-            try:
-                up = tr.kis.us_price(US_SYM)["last"]
-                ub = tr.kis.us_balance()
-                uq = tr.kis.us_buyable(US_SYM, up) if up else 0
-                print(f"  ✓ 미국 MSTR: 현재가 ${up:,.2f} · 보유 {ub['holdings'].get(US_SYM, {}).get('qty', 0)}주 · 지금 살 수 있는 수량 {uq}주")
-                if uq == 0:
-                    print("    ⚠ 살 수 있는 수량 0 → 해외주식 거래·통합증거금 신청을 확인하세요(밤에 MSTR을 원화로 삽니다)")
-            except Exception as e:  # noqa: BLE001
-                print(f"  ⚠ 미국 주식 조회 실패: {e} → 해외주식 거래 신청·통합증거금 신청을 확인하세요")
         d = today()
         if tr.is_open(d):
             o, c = tr.session(d)
@@ -1756,8 +1783,18 @@ def check(order_test: bool = False) -> int:
             except Exception as e:  # noqa: BLE001
                 ok = False
                 print(f"  ✗ 주문·취소 시험: {e} (장 시간 09:00~15:20에 다시)")
+    if "MSTR" in W:
+        try:
+            up = tr.kis.us_price(US_SYM)["last"]
+            ub = tr.kis.us_balance()
+            uq = tr.kis.us_buyable(US_SYM, up) if up else 0
+            print(f"  ✓ 미국 MSTR: 현재가 ${up:,.2f} · 보유 {ub['holdings'].get(US_SYM, {}).get('qty', 0)}주 · 지금 살 수 있는 수량 {uq}주")
+            if uq == 0:
+                print("    ⚠ 살 수 있는 수량 0 → 해외주식 거래·통합증거금 신청을 확인하세요(밤에 MSTR을 원화로 삽니다)")
+        except Exception as e:  # noqa: BLE001
+            print(f"  ⚠ 미국 주식 조회 실패: {e} → 해외주식 거래·통합증거금 신청 확인(모의투자는 해외 조회가 안 될 수 있음 — 국내 매매와는 상관없음)")
     tr.tell("🔧 연결 점검 메시지입니다. 이 메시지가 보이면 텔레그램 연결은 정상입니다.")
-    tr.flush()
+    tr.flush(25)
     print("  ✓ 텔레그램 점검 메시지 보냄(안 오면 토큰·채팅 번호 확인)")
     return 0 if ok else 1
 

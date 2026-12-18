@@ -382,11 +382,12 @@ def run_check(order: bool) -> dict:
     env = dict(os.environ, AUTOTRADE_HOME=str(HOME), PYTHONUTF8="1")
     cmd = [sys.executable, str(ROOT / "tools" / "autotrade.py"), "check"] + (["--order"] if order else [])
     try:
-        r = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, timeout=150, env=env)
+        r = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, timeout=240, env=env, encoding="utf-8", errors="replace")
         out = (r.stdout + ("\n" + r.stderr[-2000:] if r.returncode and r.stderr else "")).strip()
         return {"ok": r.returncode == 0, "msg": out}
-    except subprocess.TimeoutExpired:
-        return {"ok": False, "msg": "시간 초과(150초) — 증권사 서버가 느리거나 막혀 있습니다."}
+    except subprocess.TimeoutExpired as e:
+        part = e.stdout.decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+        return {"ok": False, "msg": (part.strip() + "\n" if part.strip() else "") + "✗ 시간 초과(4분) — 위 마지막 줄 다음 단계에서 증권사 서버가 답하지 않았습니다."}
 
 
 def tg_find() -> dict:

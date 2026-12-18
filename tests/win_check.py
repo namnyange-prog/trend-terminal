@@ -41,12 +41,12 @@ jar = CookieJar()
 op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
 
 
-def call(path, body=None):
+def call(path, body=None, tmo=60):
     h = {"X-TT": "1", "Origin": URL, "Content-Type": "application/json"}
     req = urllib.request.Request(URL + path, data=None if body is None else json.dumps(body).encode(), headers=h,
                                  method="GET" if body is None else "POST")
     try:
-        with op.open(req, timeout=60) as r:
+        with op.open(req, timeout=tmo) as r:
             return r.status, json.loads(r.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         return e.code, {}
@@ -143,6 +143,24 @@ if logs:
         for line in txt.splitlines()[-60:]:              # 공개 기록: 오류·상태 줄만(종목이 든 주문표 글은 빼고)
             if re.search(r'Traceback|Error|File "|^\s*!|^\s*·|지연|없음', line):
                 print("    | " + re.sub(r"\d{6}", "######", line)[:200])
+# 멈춤·시작 버튼이 실행기에 몇 초 안에 반영되는지(실행기가 증권사 연결을 기다리는 중이어도)
+def halt_is(v):
+    c_, ov_ = call("/api/overview")
+    return ((ov_ or {}).get("live") or {}).get("halt") is v
+
+
+for cmd_, want in (("resume", False), ("halt", True)):
+    t1 = time.time()
+    c, r = call("/api/action", {"name": cmd_})
+    ok_ = wait(lambda: halt_is(want), 30, 1)
+    check(f"[{'자동매매 시작' if cmd_ == 'resume' else '멈춤'}] 버튼이 실행기에 반영", bool(ok_), f"{time.time() - t1:.0f}초")
+# 주문 시험 버튼: (가짜 키라 실패가 정상) 4분 안에 답이 오고, 결과가 점검 목록에 남음
+t1 = time.time()
+c, r = call("/api/action", {"name": "order_test"}, tmo=300)
+c2, ov2 = call("/api/overview")
+ck = (((ov2 or {}).get("env") or {}).get("checks") or {}).get("order_test")
+check("[주문 시험] 버튼 결과가 오고 점검 목록에 남음", c == 200 and bool(r.get("msg")) and ck is not None and ck.get("ok") is r.get("ok"),
+      f"{time.time() - t1:.0f}초 · ok={r.get('ok')} · 마지막 줄: {(r.get('msg') or '').strip().splitlines()[-1][:80] if r.get('msg') else ''}")
 c, lg = call("/api/logs?kind=error&n=50")
 print(f"    터미널 '오류' 기록 {len((lg or {}).get('lines') or [])}줄")
 print(f"\n결과: 실패 {len(FAIL)}개" + (" → " + ", ".join(FAIL) if FAIL else " — 모두 통과"))

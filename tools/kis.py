@@ -186,7 +186,8 @@ class KIS:
 
     def _req(self, method: str, path: str, tr: str, params: dict | None = None, body: dict | None = None, tr_cont: str = "") -> tuple[dict, dict]:
         order = tr in ("buy", "sell", "us_buy", "us_sell")            # 주문은 응답이 끊겨도 이미 접수됐을 수 있음 → 여기서 다시 보내지 않고 NET 오류로 알림
-        for attempt in range(4):
+        fast = tr in ("us_price", "us_bal", "us_psbl")                # 해외 조회: 짧게 한 번만(모의투자 서버가 답을 안 주면 국내 매매·멈춤 명령이 밀리지 않게)
+        for attempt in range(2 if fast else 4):
             with _RATE_LOCK:
                 w = _RATE_LAST[0] + self.gap - time.time()
                 if w > 0:
@@ -196,11 +197,11 @@ class KIS:
                  "appkey": self.key, "appsecret": self.secret, "tr_id": self._tr(tr), "custtype": "P", "tr_cont": tr_cont}
             try:
                 if method == "GET":
-                    r = self.s.get(self.base + path, headers=h, params=params, timeout=(4, 8))
+                    r = self.s.get(self.base + path, headers=h, params=params, timeout=(3, 5) if fast else (4, 8))
                 else:
                     r = self.s.post(self.base + path, headers=h, data=json.dumps(body), timeout=10)
             except requests.RequestException as e:
-                if attempt == 3 or (order and not _not_sent(e)):
+                if attempt == 3 or fast or (order and not _not_sent(e)):
                     raise KISError("NET", type(e).__name__, tr) from e
                 time.sleep(1 + attempt)
                 continue
