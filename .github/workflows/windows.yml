@@ -6,8 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ["deploy/windows/**", "tools/winrun.py", "tools/autotrade.py", "tools/dashboard.py", "tools/kis.py", "tools/live.py", "tools/backtest.py", "tests/**",
-            ".github/workflows/windows.yml"]
+    paths: ["deploy/windows/**", "tools/**", "tests/**", "requirements.txt", ".github/workflows/windows.yml"]
 
 permissions:
   contents: read
@@ -84,6 +83,40 @@ jobs:
           if (-not (Select-String -Path C:\TrendTerminal\autotrade\.env -Pattern 'KIS_PAPER_CANO=00000000' -Quiet)) { throw 'settings lost on update' }
           'settings kept after update'
 
+      - name: auto-update - registered, swaps in a new version, refuses broken code, rolls back a version that does not start
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $u = Get-ScheduledTask -TaskName TrendTerminal-Update
+          "update task: $($u.Principal.UserId) / triggers: $($u.Triggers.Count) / $($u.Triggers | ForEach-Object { $_.StartBoundary })"
+          if ($u.Triggers.Count -ne 2) { throw 'update task triggers' }
+          if (-not (Test-Path C:\TrendTerminal\update.ps1)) { throw 'update.ps1 missing' }
+          function Upd($src, $ver, $break) {
+            $env:TT_FORCE = '1'; $env:TT_UPDATE_SRC = $src; $env:TT_UPDATE_VER = $ver; $env:TT_UPDATE_BREAK = $break
+            powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\TrendTerminal\update.ps1 | Out-Host
+            return $LASTEXITCODE
+          }
+          function Alive { for ($i = 0; $i -lt 40; $i++) { try { Invoke-WebRequest http://127.0.0.1:8787/api/me -UseBasicParsing -TimeoutSec 3 | Out-Null; return $true } catch { Start-Sleep 3 } }; return $false }
+          function Ver { (Get-Content C:\TrendTerminal\app\VERSION -Raw).Trim() }
+          $here = (Get-Location).Path
+          $rc = Upd $here 'v2' ''
+          "new version: exit $rc, VERSION $(Ver)"
+          if ($rc -ne 0 -or (Ver) -ne 'v2' -or -not (Alive)) { throw 'update to v2 failed' }
+          $rc = Upd $here 'v2' ''
+          if ($rc -ne 0 -or -not (Select-String C:\TrendTerminal\autotrade\data\logs\update.log -Pattern 'up to date' -Quiet)) { throw 'same version should do nothing' }
+          $bad = Join-Path $env:TEMP 'tt-bad'
+          robocopy $here $bad /MIR /XD .git /NFL /NDL /NJH /NJS /NP | Out-Null
+          Add-Content (Join-Path $bad 'tools\autotrade.py') 'def broken('
+          $rc = Upd $bad 'v3' ''
+          "broken code: exit $rc, VERSION $(Ver)"
+          if ($rc -ne 1 -or (Ver) -ne 'v2' -or -not (Alive)) { throw 'broken code must not be installed' }
+          $rc = Upd $here 'v4' '1'
+          "version that does not start: exit $rc, VERSION $(Ver)"
+          if ($rc -ne 2 -or (Ver) -ne 'v2' -or -not (Alive)) { throw 'rollback failed' }
+          if (-not (Select-String -Path C:\TrendTerminal\autotrade\.env -Pattern 'KIS_PAPER_CANO=00000000' -Quiet)) { throw 'settings lost on auto-update' }
+          Get-Content C:\TrendTerminal\autotrade\data\logs\update.log
+          'OK: auto-update'
+
       - name: one-line URL serves the script with intact Korean
         shell: powershell
         run: |
@@ -101,3 +134,20 @@ jobs:
           Get-ChildItem C:\TrendTerminal\autotrade\data\logs -Filter 'svc-*.log' -ErrorAction SilentlyContinue | ForEach-Object {
             "===== $($_.Name)"
             Get-Content $_.FullName -Tail 60 -Encoding UTF8 | Where-Object { $_ -match 'Traceback|Error|File |exit|code|=====|[\uC2E4][\uD328]' } | ForEach-Object { $_ -replace '\d{6}', '######' } }
+
+  promote:
+    # 시험을 모두 통과한 커밋만 stable로 옮김 → 집 PC 자동 업데이트는 stable만 받음
+    needs: install
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: move stable to this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          r=repos/${{ github.repository }}/git/refs
+          gh api -X PATCH $r/heads/stable -f sha=${{ github.sha }} -F force=true >/dev/null \
+            || gh api -X POST $r -f ref=refs/heads/stable -f sha=${{ github.sha }} >/dev/null
+          echo "stable -> ${{ github.sha }}"

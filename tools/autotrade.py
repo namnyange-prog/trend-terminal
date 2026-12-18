@@ -1161,6 +1161,24 @@ class Trader:
         if done:
             self.S.log("남은 현금 배분: " + ", ".join(done))
 
+    def update_note(self) -> None:
+        """윈도우 자동 업데이트(deploy/windows/update.ps1)가 남긴 쪽지를 텔레그램으로 알리고 지움."""
+        f = HOME / "data" / "update_note.json"
+        if not f.exists():
+            return
+        try:
+            n = json.loads(read_text(f).lstrip("\ufeff"))
+            f.unlink()
+        except (ValueError, OSError):
+            return
+        v = str(n.get("version", ""))[:7]
+        if n.get("kind") == "ok":
+            self.tell(f"🔄 프로그램 자동 업데이트 완료(버전 {v}) · 설정·기록은 그대로")
+        elif n.get("kind") == "rollback":
+            self.tell(f"⚠ 새 버전({v})이 제대로 켜지지 않아 이전 버전으로 되돌렸습니다. 매매는 이전 버전으로 계속합니다.")
+        else:
+            self.alert_once(f"upd_fail{v}", f"⚠ 자동 업데이트를 못 했습니다({str(n.get('msg', ''))[:120]}). 지금 버전으로 계속 돌고, 다음 업데이트 때 다시 시도합니다.")
+
     # ───── 미국 장(밤): MSTR 몫 맞추기 ─────
     @staticmethod
     def et_now() -> dt.datetime:
@@ -1556,6 +1574,7 @@ class Trader:
                 self._snap_t = time.time()
                 self.S.log(f"잔고 스냅숏 실패: {e!r}")
         self.publish()
+        self.update_note()
         ud = self.us_due()
         if ud is not None:
             try:

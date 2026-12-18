@@ -34,7 +34,7 @@
 3. **전액** — 계좌에 입금하면 그날 남은 현금 배분(09:10·15:05)에서 목표 비중대로 들어갑니다. 대시보드 '입출금 기록'에 적어 두면 누적 수익률에서 뺍니다.
 
 ## 자주 쓰는 것
-- 업데이트: 설치 한 줄을 다시 실행(설정·기록·비밀번호 그대로)
+- 업데이트: 윈도우 PC는 자동(시험 통과 버전만, 매일 16:20·20:20). 리눅스 서버는 설치 한 줄을 다시 실행(설정·기록·비밀번호 그대로)
 - 비밀번호 잊음: `cd ~/trend-terminal && .venv/bin/python tools/dashboard.py password && sudo systemctl restart trend-dashboard`
 - 상태: `sudo systemctl status autotrade trend-dashboard caddy` · 기록: `sudo journalctl -u autotrade -f`
 - 텔레그램 명령: `/상태` `/계획` `/멈춤`(신규 매수·리밸런싱 중지, 손절·규칙 매도는 계속) `/재개`

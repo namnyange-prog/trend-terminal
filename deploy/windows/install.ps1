@@ -7,6 +7,7 @@
 #   1) 코드 받기(C:\TrendTerminal\app)  2) 전용 파이썬·패키지(C:\TrendTerminal\python)  3) 설정 폴더(C:\TrendTerminal\autotrade, 키는 여기만)
 #   4) 터미널 비밀번호  5) 잠자기 끄기·업데이트 재부팅 시간·시계 맞추기  6) 컴퓨터가 켜지면 자동 시작(작업 스케줄러, 로그인 전에도)
 #   7) 바탕화면 바로가기  8) (원하면) 휴대폰에서 보기 — Tailscale(내 기기끼리만 연결)
+#   + 자동 업데이트: 매일 16:20·20:20에 시험을 통과한 새 버전(stable)이 있으면 스스로 바꿈(update.ps1). 다시 실행할 필요 없음
 #
 # 지우기:   $env:TT_UNINSTALL=1; irm (위 주소) | iex      (설정·기록 폴더는 남김)
 # 이 저장소는 공개입니다. 키·계좌번호는 이 파일이 아니라 터미널 '연결·설정' 탭으로 넣습니다.
@@ -18,7 +19,8 @@ try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 $env:PYTHONUTF8 = '1'; $env:PYTHONIOENCODING = 'utf-8'
 
 $URL   = 'https://raw.githubusercontent.com/namnyange-prog/trend-terminal/main/deploy/windows/install.ps1'
-$ZIP   = 'https://codeload.github.com/namnyange-prog/trend-terminal/zip/refs/heads/main'
+$REPO  = 'namnyange-prog/trend-terminal'
+$ZIP   = "https://codeload.github.com/$REPO/zip/refs/heads/main"
 $PYVER = '3.12.10'
 $PYURL = "https://www.nuget.org/api/v2/package/python/$PYVER"     # 설치 프로그램 없이 풀기만 하는 공식 파이썬 묶음(NuGet)
 $TSURL = 'https://pkgs.tailscale.com/stable/tailscale-setup-latest.exe'
@@ -26,6 +28,7 @@ $BASE  = if ($env:TT_BASE) { $env:TT_BASE } else { 'C:\TrendTerminal' }
 $APP   = Join-Path $BASE 'app'
 $AH    = Join-Path $BASE 'autotrade'
 $TASK  = 'TrendTerminal'
+$UTASK = 'TrendTerminal-Update'
 $PORT  = 8787
 $CI    = [bool]$env:TT_CI
 
@@ -70,6 +73,8 @@ if ($env:TT_UNINSTALL) {
   Step '자동매매 지우기'
   StopRobot
   Unregister-ScheduledTask -TaskName $TASK -Confirm:$false -ErrorAction SilentlyContinue
+  Unregister-ScheduledTask -TaskName $UTASK -Confirm:$false -ErrorAction SilentlyContinue
+  Remove-Item (Join-Path $BASE 'update.ps1'), (Join-Path $BASE 'app.prev') -Recurse -Force -ErrorAction SilentlyContinue
   $ts = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
   if (Test-Path $ts) { Quiet $ts @('serve', '--http=80', 'off') }
   Remove-Item (Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) '자동매매 터미널.url') -ErrorAction SilentlyContinue
@@ -99,10 +104,15 @@ try {
   # 2) 코드
   Step '2/8 프로그램 받기'
   StopRobot
+  $VER = 'local'
   if ($env:TT_SRC) { $src = $env:TT_SRC }
   else {
     $tmp = Join-Path $env:TEMP ('tt-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+    try {      # 시험(윈도우 설치 시험)을 통과한 버전(stable). 못 읽으면 최신(main)
+      $VER = (Invoke-RestMethod -Uri "https://api.github.com/repos/$REPO/commits/stable" -Headers @{ 'User-Agent' = 'trend-terminal-installer' } -TimeoutSec 30).sha
+      if ($VER) { $ZIP = "https://codeload.github.com/$REPO/zip/$VER" } else { $VER = 'main' }
+    } catch { $VER = 'main' }
     Invoke-WebRequest -Uri $ZIP -OutFile (Join-Path $tmp 'src.zip') -UseBasicParsing
     Expand-Archive -Path (Join-Path $tmp 'src.zip') -DestinationPath $tmp -Force
     $src = (Get-ChildItem $tmp -Directory | Select-Object -First 1).FullName
@@ -111,7 +121,8 @@ try {
   if ($LASTEXITCODE -ge 8) { throw "프로그램 복사 실패(robocopy $LASTEXITCODE)" }
   $global:LASTEXITCODE = 0
   if (-not (Test-Path (Join-Path $APP 'tools\autotrade.py'))) { throw '프로그램 파일이 없습니다' }
-  Ok $APP
+  Set-Content -Path (Join-Path $APP 'VERSION') -Value $VER -Encoding ASCII
+  Ok "$APP (버전 $($VER.Substring(0, [Math]::Min(7, $VER.Length))))"
 
   # 3) 파이썬: 이 프로그램 전용(C:\TrendTerminal\python). 컴퓨터에 깔린 다른 파이썬과 섞이지 않음
   Step '3/8 파이썬 준비(처음엔 몇 분)'
@@ -154,7 +165,7 @@ try {
     Ok '새 비밀번호 만듦(맨 아래에 한 번만 보여 드립니다)'
   } else { Ok '기존 비밀번호 유지' }
 
-  # 5) 꺼지지 않게: 잠자기·덮개, 업데이트 재부팅은 밤(23~06시)에만, 시계 자주 맞추기
+  # 5) 꺼지지 않게: 잠자기·덮개, 윈도우 업데이트 재부팅은 16~22시에만(한국 장·미국 장 피함), 시계 자주 맞추기
   Step '5/8 컴퓨터가 잠들지 않게 설정'
   foreach ($a in @(@('/change', 'standby-timeout-ac', '0'), @('/change', 'hibernate-timeout-ac', '0'),
                    @('/setacvalueindex', 'SCHEME_CURRENT', 'SUB_BUTTONS', 'LIDACTION', '0'), @('/setactive', 'SCHEME_CURRENT'))) {
@@ -164,10 +175,10 @@ try {
   try {
     $k = 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings'
     if (-not (Test-Path $k)) { New-Item -Path $k -Force | Out-Null }
-    Set-ItemProperty -Path $k -Name ActiveHoursStart -Value 6 -Type DWord
-    Set-ItemProperty -Path $k -Name ActiveHoursEnd -Value 23 -Type DWord
+    Set-ItemProperty -Path $k -Name ActiveHoursStart -Value 22 -Type DWord
+    Set-ItemProperty -Path $k -Name ActiveHoursEnd -Value 16 -Type DWord
     Set-ItemProperty -Path $k -Name SmartActiveHoursState -Value 0 -Type DWord
-    Ok '윈도우 업데이트 재부팅은 밤 23시~아침 6시에만(재부팅돼도 저절로 다시 켜짐)'
+    Ok '윈도우 업데이트 재부팅은 16~22시에만(한국 장·미국 장을 피함, 재부팅돼도 저절로 다시 켜짐)'
   } catch { Warn '업데이트 사용 시간 설정은 건너뜀' }
   try {
     if (-not (Get-CimInstance Win32_ComputerSystem).PartOfDomain) {
@@ -209,6 +220,21 @@ try {
     }
     if ($CI) { throw '터미널이 뜨지 않음' }
   }
+
+  # 6-2) 자동 업데이트(SYSTEM 계정, 매일 16:20·20:20 — 한국 장 끝난 뒤·미국 장 열기 전)
+  Copy-Item (Join-Path $APP 'deploy\windows\update.ps1') (Join-Path $BASE 'update.ps1') -Force
+  $uact = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + (Join-Path $BASE 'update.ps1') + '"')
+  $kz = [TimeZoneInfo]::FindSystemTimeZoneById('Korea Standard Time')
+  $kd = [TimeZoneInfo]::ConvertTimeFromUtc([DateTime]::UtcNow, $kz).Date
+  $utrg = @(foreach ($h in 16.33, 20.33) {      # 한국 시각 16:20·20:20을 이 컴퓨터 시간대로
+    New-ScheduledTaskTrigger -Daily -At ([TimeZoneInfo]::ConvertTime([DateTime]::SpecifyKind($kd.AddHours($h), 'Unspecified'), $kz, [TimeZoneInfo]::Local))
+  })
+  $uset = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew `
+            -ExecutionTimeLimit (New-TimeSpan -Hours 1)
+  $upri = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
+  Register-ScheduledTask -TaskName $UTASK -Action $uact -Trigger $utrg -Settings $uset -Principal $upri -Force `
+    -Description '추세추종 자동매매 자동 업데이트(시험 통과 버전만, 실패하면 이전 버전으로 되돌림)' | Out-Null
+  Ok '자동 업데이트 켬(매일 16:20·20:20, 시험을 통과한 버전만)'
 
   # 7) 바로가기
   Step '7/8 바탕화면 바로가기'
