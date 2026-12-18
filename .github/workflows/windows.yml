@@ -116,6 +116,7 @@ jobs:
           if (-not (Select-String -Path C:\TrendTerminal\autotrade\.env -Pattern 'KIS_PAPER_CANO=00000000' -Quiet)) { throw 'settings lost on auto-update' }
           Get-Content C:\TrendTerminal\autotrade\data\logs\update.log
           'OK: auto-update'
+          exit 0
 
       - name: one-line URL serves the script with intact Korean
         shell: powershell
