@@ -1863,7 +1863,7 @@ def check(order_test: bool = False) -> int:
             up = tr.kis.us_price(US_SYM)["last"]
             ub = tr.kis.us_balance()
             uq = tr.kis.us_buyable(US_SYM, up) if up else 0
-            print(f"  ✓ 미국 MSTR: 현재가 ${up:,.2f} · 보유 {ub['holdings'].get(US_SYM, {}).get('qty', 0)}주 · 지금 살 수 있는 수량 {uq}주")
+            print(f"  ✓ 미국 MSTR: 현재가 ${up:,.2f} · 보유 {ub['holdings'].get(US_SYM, {}).get('qty', 0)}주 · 달러 예수금 ${ub['usd_cash']:,.2f} · 지금 살 수 있는 수량 {uq}주")
             if uq == 0:
                 print("    ⚠ 살 수 있는 수량 0 → 해외주식 거래·통합증거금 신청을 확인하세요(밤에 MSTR을 원화로 삽니다)")
         except Exception as e:  # noqa: BLE001
