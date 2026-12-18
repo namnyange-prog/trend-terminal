@@ -63,7 +63,8 @@ jobs:
           key: live-state-${{ github.run_id }}
           restore-keys: live-state-
       - name: 주문표 만들고 보내기
-        run: python tools/live.py ${{ inputs.force && '--force' || '' }} ${{ inputs.check && '--check' || '' }}
+        # 텔레그램 주문표는 집 PC 로봇이 보냄 → 여기서는 계산 점검만(보내지 않음, 기록에 종목도 안 남김). 손으로 force 실행할 때만 시험 전송
+        run: python tools/live.py ${{ inputs.force && '--force' || '--check' }}
       - name: 보낸 기록 저장
         if: always()
         uses: actions/cache/save@v4
