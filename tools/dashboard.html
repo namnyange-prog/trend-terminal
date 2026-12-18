@@ -92,6 +92,7 @@ tr:hover td{background:rgba(var(--mint-rgb),.03)}
 .feed time{color:var(--dim);font-size:11.5px;margin-right:6px}
 pre.log{margin:0;font:12px/1.55 var(--mono);color:var(--muted);white-space:pre-wrap;word-break:break-word;max-height:70vh;overflow:auto;background:var(--panel2);border:1px solid var(--line);border-radius:var(--r);padding:10px}
 pre.out{margin:8px 0 0;font:12px/1.5 var(--mono);white-space:pre-wrap;color:var(--muted);background:var(--panel2);border-radius:8px;padding:8px;border:1px solid var(--line);display:none}
+pre.out.show{display:block}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .check{display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:10px;align-items:start;padding:10px 0;border-bottom:1px solid var(--line)}
 .check .ic{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;font-size:13px;border:1px solid var(--line3);color:var(--muted)}
@@ -489,27 +490,31 @@ async function loadSettings() {
   checklist();
   flows();
 }
-const CK = {out: {}, run: {}};
+const CK = {out: {}, run: {}, res: {}};
 function checklist() {
   const e = OV ? OV.env : {}, lv = OV ? (OV.live || {}) : {}, st = OV ? (OV.status || {}) : {};
+  const C = Object.assign({}, e.checks || {}, CK.res);          // 버튼 결과: 성공 ✓, 실패 !, 아직 안 함 = 번호
+  const ic = (ready, k) => !ready ? "warn" : !C[k] ? "" : C[k].ok ? "ok" : "warn";
   const items = [
     ["ok", "설치·대시보드", "이 화면이 보이면 끝난 단계입니다.", []],
-    [(e.mode === "real" ? e.real_ready : e.paper_ready) ? "ok" : "warn", "한국투자증권 키", "아래 '키 입력'에 앱 키·시크릿·계좌번호를 넣고 저장 → [연결 점검]으로 잔고·현재가 조회까지 확인.", [["check", "연결 점검"]]],
-    [e.telegram ? "ok" : "warn", "텔레그램", "봇 토큰 저장 → 텔레그램에서 봇에게 아무 말이나 보내기 → [채팅 번호 찾기](하나면 자동 저장) → [시험 메시지].", [["tg_find", "채팅 번호 찾기"], ["tg_test", "시험 메시지"]]],
-    [e.dart ? "ok" : "warn", "DART 인증키", "실적 조건(최근 분기 영업이익 감소 종목 제외)에 씁니다.", [["dart_test", "인증키 시험"]]],
-    ["", "모의 주문 시험", "장 시간(09:00~15:20)에 단기채 ETF 1주를 싸게 주문했다가 바로 취소해 주문·취소를 확인합니다(모의투자만).", [["order_test", "주문 시험"]]],
+    [ic(e.mode === "real" ? e.real_ready : e.paper_ready, "check"), "한국투자증권 키", "아래 '키 입력'에 앱 키·시크릿·계좌번호를 넣고 저장 → [연결 점검]으로 잔고·현재가 조회까지 확인.", [["check", "연결 점검"]]],
+    [ic(e.telegram, "tg_test"), "텔레그램", "봇 토큰 저장 → 텔레그램에서 봇에게 아무 말이나 보내기 → [채팅 번호 찾기](하나면 자동 저장) → [시험 메시지].", [["tg_find", "채팅 번호 찾기"], ["tg_test", "시험 메시지"]]],
+    [ic(e.dart, "dart_test"), "DART 인증키", "실적 조건(최근 분기 영업이익 감소 종목 제외)에 씁니다.", [["dart_test", "인증키 시험"]]],
+    [ic(true, "order_test"), "모의 주문 시험", "장 시간(09:00~15:20)에 단기채 ETF 1주를 싸게 주문했다가 바로 취소해 주문·취소를 확인합니다(모의투자만).", [["order_test", "주문 시험"]]],
     [(lv.plans || []).length ? "ok" : "", "첫 계획", "평소엔 장 마감 뒤 자동. 지금 바로 만들려면 누르세요(몇 분).", [["plan", "계획 만들기"]]],
     [st.state === "작동 중" && !lv.halt ? "ok" : "", "자동매매 시작", "점검이 끝나면 맨 위 [▶ 자동매매 시작]. 언제든 [⏸ 멈춤](손절은 계속).", []],
   ];
   // 화면은 5초마다 다시 그려지므로, 버튼 결과·진행 상태는 CK에 두고 다시 그릴 때 그대로 보여 줌
-  $("#checklist").innerHTML = items.map(([c, t, p, btns], i) => `<div class="check"><span class="ic ${c}">${c === "ok" ? "✓" : c === "warn" ? "!" : i + 1}</span><div><b>${esc(t)}</b><p>${esc(p)}</p><pre class="out" id="out_${i}"${CK.out[i] ? ' style="display:block"' : ""}>${esc(CK.out[i] || "")}</pre></div><div class="row">${btns.map(([a, l]) => `<button data-a="${a}" data-o="${i}"${CK.run[a] ? " disabled" : ""}>${esc(CK.run[a] ? l + " …" : l)}</button>`).join("")}</div></div>`).join("");
+  $("#checklist").innerHTML = items.map(([c, t, p, btns], i) => `<div class="check"><span class="ic ${c}">${c === "ok" ? "✓" : c === "warn" ? "!" : i + 1}</span><div><b>${esc(t)}</b><p>${esc(p)}</p><pre class="out${CK.out[i] ? " show" : ""}" id="out_${i}">${esc(CK.out[i] || "")}</pre></div><div class="row">${btns.map(([a, l]) => `<button data-a="${a}" data-o="${i}"${CK.run[a] ? " disabled" : ""}>${esc(CK.run[a] ? l + " …" : l)}</button>`).join("")}</div></div>`).join("");
   $$("#checklist button[data-a]").forEach(b => b.addEventListener("click", async () => {
-    const a = b.dataset.a, i = b.dataset.o, show = () => { const o = $("#out_" + i); if (o) { o.style.display = "block"; o.textContent = CK.out[i]; } };
+    const a = b.dataset.a, i = b.dataset.o, show = () => { const o = $("#out_" + i); if (o) { o.classList.add("show"); o.textContent = CK.out[i]; } };
     if (CK.run[a]) return;
     CK.run[a] = true; CK.out[i] = "실행 중… (주문 시험·연결 점검은 30초~2분 걸립니다)"; show(); checklist();
     let j;
     try { j = await api("/api/action", {name: a}); } catch (e) { j = {ok: false, msg: String(e && e.message || e)}; }
-    CK.out[i] = (j.ok ? "✓ " : "✗ ") + (j.msg || ""); CK.run[a] = false; checklist(); show();
+    CK.out[i] = (j.ok ? "✓ " : "✗ ") + (j.msg || ""); CK.run[a] = false;
+    if (["check", "order_test", "tg_test", "dart_test"].includes(a)) { CK.res[a] = {ok: !!j.ok}; if (a === "order_test" && j.ok) CK.res.check = {ok: true}; }
+    checklist(); show();
     if (["tg_find"].includes(a)) loadSettings();
   }));
 }

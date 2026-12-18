@@ -258,7 +258,7 @@ def overview() -> dict:
             "plan": plan_summary(fd), "flows": flows, "alerts": list(zip(alert_t, alerts))[::-1],
             "env": {"mode": e.get("KIS_ENV", "paper"), "paper_ready": ready_for(e, "paper"), "real_ready": ready_for(e, "real"),
                     "telegram": bool(e.get("TELEGRAM_BOT_TOKEN") and e.get("TELEGRAM_CHAT_ID")), "dart": bool(e.get("DART_API_KEY")),
-                    "allow_real": e.get("ALLOW_REAL", "").lower() == "yes"}}
+                    "allow_real": e.get("ALLOW_REAL", "").lower() == "yes", "checks": checks_for(e)}}
 
 
 def orders(day: str) -> dict:
@@ -347,6 +347,35 @@ def send_cmd(cmd: str) -> dict:
     return {"ok": True, "msg": {"halt": "멈춤 명령을 보냈습니다(몇 초 안에 반영).", "resume": "시작 명령을 보냈습니다(몇 초 안에 반영).",
                                 "plan": "계획 만들기를 시작했습니다(몇 분 걸림, 끝나면 텔레그램·계획 탭).",
                                 "snapshot": "잔고를 새로 읽어 오라고 했습니다.", "reload": "실행기를 다시 시작합니다."}.get(cmd, "보냄")}
+
+
+CHECKS_F = HOME / "data" / "checks.json"
+
+
+def checks_for(e: dict) -> dict:
+    """점검 버튼의 마지막 결과(지금 모드, 지금 키로 한 것만) → 점검 목록의 ✓ 표시."""
+    sig = key_sig(e)
+    return {k: v for k, v in (read_json(CHECKS_F, {}) or {}).items() if isinstance(v, dict) and v.get("sig") == sig}
+
+
+def key_sig(e: dict) -> str:
+    """키가 바뀌면 예전 ✓를 지우려고 쓰는 짧은 지문(키 자체는 남기지 않음)."""
+    import hashlib
+    raw = "|".join(str(e.get(k, "")) for k in ("KIS_ENV", "KIS_PAPER_APP_KEY", "KIS_PAPER_CANO", "KIS_REAL_APP_KEY", "KIS_REAL_CANO",
+                                               "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "DART_API_KEY"))
+    return hashlib.sha256(raw.encode()).hexdigest()[:16]
+
+
+def save_check(name: str, r: dict) -> dict:
+    if not DEMO:
+        try:
+            c = read_json(CHECKS_F, {}) or {}
+            c[name] = {"ok": bool(r.get("ok")), "t": now().isoformat(timespec="seconds"), "sig": key_sig(read_env())}
+            CHECKS_F.parent.mkdir(parents=True, exist_ok=True)
+            write_json(CHECKS_F, c)
+        except OSError:
+            pass
+    return r
 
 
 def run_check(order: bool) -> dict:
@@ -608,11 +637,14 @@ class H(BaseHTTPRequestHandler):
             if a in ("halt", "resume", "plan", "snapshot", "reload"):
                 return send_cmd(a)
             if a == "check":
-                return run_check(False)
+                return save_check("check", run_check(False))
             if a == "order_test":
                 if read_env().get("KIS_ENV", "paper") != "paper":
                     raise ValueError("주문 시험은 모의투자에서만 합니다")
-                return run_check(True)
+                r = run_check(True)
+                if r.get("ok"):
+                    save_check("check", r)
+                return save_check("order_test", r)
             if a == "tg_find":
                 r = tg_find()
                 if r.get("ok") and len(r.get("chats", {})) == 1 and not read_env().get("TELEGRAM_CHAT_ID"):
@@ -620,9 +652,9 @@ class H(BaseHTTPRequestHandler):
                     r["msg"] += " → 채팅 번호를 저장했습니다."
                 return r
             if a == "tg_test":
-                return tg_test()
+                return save_check("tg_test", tg_test())
             if a == "dart_test":
-                return dart_test()
+                return save_check("dart_test", dart_test())
             raise ValueError("없는 버튼")
         if path == "/api/flows":
             fd = active_dir()
