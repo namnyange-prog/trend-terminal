@@ -13,7 +13,7 @@
   --mint-rgb:151,252,228;--line:rgba(var(--mint-rgb),.08);--line2:rgba(var(--mint-rgb),.16);--line3:rgba(var(--mint-rgb),.3);
   --text:rgba(236,250,247,.93);--muted:rgba(214,236,232,.64);--dim:rgba(196,224,219,.45);--white:#f6fefd;
   --mint:#97fce4;--teal:#50d2c1;--ink:#05171c;--up:#34d3a0;--down:#ed7088;--warn:#f2c46d;
-  --s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;
+  --s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--s5:#a35bd6;
   --r:10px;--R:16px;
   --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
 }
@@ -134,7 +134,7 @@ pre.out{margin:8px 0 0;font:12px/1.5 var(--mono);white-space:pre-wrap;color:var(
 <div id="app" class="hidden">
 <header>
   <div class="hd">
-    <span class="brand">자동매매 터미널<small>한국 돌파 70 · 나스닥100 30</small></span>
+    <span class="brand">자동매매 터미널<small>한국 70 · 나스닥 15 · MSTR 15</small></span>
     <span class="pill" id="hbPill"><span class="dot" id="hbDot"></span><span id="hbText">확인 중</span></span>
     <span class="pill mode" id="modePill">—</span>
     <span class="sp"></span>
@@ -183,7 +183,7 @@ pre.out{margin:8px 0 0;font:12px/1.5 var(--mono);white-space:pre-wrap;color:var(
   <!-- 보유 -->
   <section data-v="pos" class="hidden">
     <div class="card mtop"><h3>한국 주식(자동매매가 산 종목) <span class="sp"></span><span class="dim" id="snapT"></span></h3><div class="tbl" id="posStocks"></div></div>
-    <div class="card mtop"><h3>ETF·현금</h3><div class="tbl" id="posEtf"></div></div>
+    <div class="card mtop"><h3>ETF·MSTR·현금</h3><div class="tbl" id="posEtf"></div></div>
     <div class="card mtop hidden" id="posOtherCard"><h3>자동매매가 관리하지 않는 종목(직접 산 것)</h3><div class="tbl" id="posOther"></div></div>
   </section>
 
@@ -349,13 +349,14 @@ function alloc() {
   const kr = Object.values(H).filter(h => h.kind === "stock").reduce((a, h) => a + h.value, 0);
   const nd = (H["133690"] || {}).value || 0;
   const idle = ["153130", "411060"].reduce((a, c) => a + ((H[c] || {}).value || 0), 0);
-  const cash = Math.max(m - kr - nd - idle, 0);
-  const parts = [["한국 주식", kr, "--s1"], ["한국 몫 쉬는 돈(ETF)", idle, "--s2"], ["나스닥100 ETF", nd, "--s3"], ["현금", cash, "--s4"]];
+  const us = Object.values(H).filter(h => h.kind === "us").reduce((a, h) => a + h.value, 0);
+  const cash = Math.max(m - kr - nd - idle - us, 0);
+  const parts = [["한국 주식", kr, "--s1"], ["쉬는 돈(단기채·금 ETF)", idle, "--s2"], ["나스닥100 ETF", nd, "--s3"], ["MSTR·달러", us, "--s5"], ["현금", cash, "--s4"]];
   const bar = $("#allocBar"); bar.innerHTML = "";
   parts.forEach(([n, v, c]) => { if (m > 0 && v > 0) { const d = document.createElement("div"); d.style.width = (v / m * 100) + "%"; d.style.background = `var(${c})`; d.title = `${n} ${pct(v / m, 1).replace("+", "")}`; bar.appendChild(d); } });
   $("#allocLeg").innerHTML = parts.map(([n, v, c], i) => `<span><i class="sw" data-c="${c}"></i>${esc(n)} <b class="num">${m ? (v / m * 100).toFixed(1) : "—"}%</b></span>`).join("");
   $$("#allocLeg .sw").forEach(e => e.style.background = `var(${e.dataset.c})`);
-  $("#allocNote").textContent = m ? `목표: 한국 몫 70%(주식+쉬는 돈) · 나스닥100 30% — 지금 한국 몫 ${((kr + idle) / m * 100).toFixed(1)}% · 나스닥 ${(nd / m * 100).toFixed(1)}%` : "";
+  $("#allocNote").textContent = m ? `목표: 한국 70% · 나스닥100 15% · MSTR 15%(200일선 아래면 단기채) — 지금 나스닥 ${(nd / m * 100).toFixed(1)}% · MSTR ${(us / m * 100).toFixed(1)}%` : "";
 }
 function posTable(rows, kind) {
   if (!rows.length) return '<div class="empty">없음</div>';
@@ -437,7 +438,7 @@ function renderPos() {
   const s = OV.snapshot || {};
   $("#snapT").textContent = s.t ? `잔고 ${s.t.slice(5, 16).replace("T", " ")}` : "";
   $("#posStocks").innerHTML = posTable(holdings("stock"), "stock");
-  const etf = holdings("etf"); const m = s.managed || 0;
+  const etf = holdings("etf").concat(holdings("us")); const m = s.managed || 0;
   $("#posEtf").innerHTML = posTable(etf, "etf") + `<p class="muted num">현금(D+2) ${won(s.cash_d2)}${m ? ` · ${(s.cash_d2 / m * 100).toFixed(1)}%` : ""}</p>`;
   const o = holdings("other"); $("#posOtherCard").classList.toggle("hidden", !o.length); $("#posOther").innerHTML = posTable(o, "etf");
 }

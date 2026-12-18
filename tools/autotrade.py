@@ -54,7 +54,9 @@ sys.path.insert(0, str(ROOT / "tools"))
 from kis import KIS, KISError, ceil_tick, env_config, floor_tick, tick_etf, transient  # noqa: E402
 
 KST = dt.timezone(dt.timedelta(hours=9))
-W = {"KR": 0.70, "NDX": 0.30}          # tools/live.py와 같음(계획 파일 값을 우선)
+W = {"KR": 0.70, "NDX": 0.15, "MSTR": 0.15}   # tools/live.py와 같음(계획 파일 값을 우선). MSTR = 미국 주식(통합증거금으로 원화 매수)
+US_SYM = "MSTR"
+ET = None                                    # 미국 동부 시간대(처음 쓸 때 불러옴)
 ETF = {"SPX": "360750", "GOLD": "411060", "USD": "261240", "NDX": "133690", "KTB": "148070", "BOND": "153130"}
 ETF_NAME = {"360750": "S&P500 ETF", "411060": "금현물 ETF", "261240": "달러선물 ETF", "133690": "나스닥100 ETF",
             "148070": "국고채10년 ETF", "153130": "단기채 ETF"}
@@ -399,6 +401,9 @@ class Trader:
 
     def weights(self, plan: dict | None) -> dict:
         w = dict(plan["weights"]) if plan and plan.get("weights") else dict(W)
+        if plan and plan.get("weights"):                       # 미국 몫 여부 등은 가장 최근 계획을 따름
+            W.clear()
+            W.update(w)
         if plan and plan.get("etf"):
             for k, v in plan["etf"].items():
                 ETF[k] = v[0]
@@ -480,6 +485,29 @@ class Trader:
         return "\n".join(L)
 
     # ───── 금액 ─────
+    def us_state(self) -> dict:
+        """미국 몫(MSTR) 평가: {value(원), usd(원), qty, sellable, price($), rate, ok}. 조회 실패면 마지막 값(장부 시각 포함)을 씀."""
+        if "MSTR" not in W:
+            return {"value": 0.0, "usd": 0.0, "qty": 0, "sellable": 0, "price": 0.0, "rate": 0.0, "ok": True}
+        try:
+            u = self.kis.us_balance()
+            h = u["holdings"].get(US_SYM, {})
+            rate = u["rate"] or float(self.S.st.get("us_last", {}).get("rate") or 0)
+            if not rate and (h or u["usd_cash"]):
+                raise KISError("RATE", "환율을 받지 못함", "us_bal")
+            st = {"value": h.get("value_usd", 0.0) * rate, "usd": u["usd_cash"] * rate, "qty": h.get("qty", 0), "sellable": h.get("sellable", 0),
+                  "price": h.get("price", 0.0), "rate": rate, "ok": True, "t": time.time()}
+            with self.S.lock:
+                self.S.st["us_last"] = st
+            return st
+        except Exception as e:  # noqa: BLE001
+            last = dict(self.S.st.get("us_last") or {"value": 0.0, "usd": 0.0, "qty": 0, "sellable": 0, "price": 0.0, "rate": 0.0, "t": 0})
+            last["ok"] = False
+            if time.time() - getattr(self, "_us_err_t", 0) > 3600:
+                self._us_err_t = time.time()
+                self.S.log(f"미국 잔고 조회 실패(마지막 값 사용): {e!r}")
+            return last
+
     def account(self) -> dict:
         b = self.kis.balance()
         for _ in range(3):                                     # 보유가 있는데 잔고가 통째로 빈 응답이면 다시(주문 크기를 0으로 잘못 잡지 않게)
@@ -492,6 +520,10 @@ class Trader:
     def with_managed(self, b: dict) -> dict:
         managed = set(self.S.st["owned"]) | set(self.S.st["pending"]) | set(ETF.values())
         other = sum(h["value"] for c, h in b["holdings"].items() if c not in managed)      # 사람이 직접 산 종목
+        if "us" not in b:
+            b["us"] = self.us_state()
+        b["total_kr"] = b["total"]
+        b["total"] = b["total"] + b["us"]["value"] + b["us"]["usd"]          # 총자산 = 국내 + 미국 MSTR + 달러 예수금(원화 환산)
         b["other"] = other
         b["managed"] = max(b["total"] - other, 0.0)
         self.snapshot(b)
@@ -509,6 +541,11 @@ class Trader:
                 o = owned.get(c) or pend.get(c) or {}
                 hold[c] = {"name": ETF_NAME.get(c) or o.get("name") or h.get("name") or c, "qty": h["qty"], "avg": h["avg"], "price": h["price"],
                            "value": h["value"], "kind": kind, "stop": o.get("stop"), "since": o.get("since")}
+            us = b.get("us") or {}
+            if us.get("qty"):
+                hold[US_SYM] = {"name": "스트래티지(MSTR)", "qty": us["qty"], "avg": 0, "price": us.get("price", 0), "value": us["value"], "kind": "us"}
+            if us.get("usd", 0) > 1000:
+                hold["USD"] = {"name": "달러 예수금", "qty": 0, "avg": 0, "price": 0, "value": us["usd"], "kind": "us"}
             self._snap = {"t": n.isoformat(timespec="seconds"), "total": b.get("total"), "managed": b.get("managed", b.get("total")),
                           "other": b.get("other", 0.0), "cash_d2": b.get("cash_d2"), "holdings": hold}
             self._snap_t = time.time()
@@ -595,10 +632,39 @@ class Trader:
         stock_val = sum(H[c]["value"] for c in set(self.S.st["owned"]) | set(self.S.st["pending"]) if c in H)
         tgt = {ETF["BOND"]: 0.0, ETF["GOLD"]: 0.0}
         for key_, v in w.items():
-            if key_ != "KR":
+            if key_ not in ("KR", "MSTR"):
                 tgt[ETF[key_]] = tgt.get(ETF[key_], 0.0) + B["total"] * v
         tgt[ETF[idle_key]] += max(B["kr"] - stock_val, 0.0) * 0.99
+        if "MSTR" in w:                                      # MSTR 몫 중 미국에 안 들어간 돈은 단기채로(오늘 밤 살 돈은 현금으로 남김)
+            us = acct.get("us") or {}
+            tgt[ETF["BOND"]] += max(B["total"] * w["MSTR"] - us.get("value", 0.0) - us.get("usd", 0.0) - self.us_reserve(acct, w), 0.0) * 0.99
         return tgt
+
+    def us_plan(self) -> dict | None:
+        """가장 최근 계획의 MSTR 판단(미국 종가 기준). 없으면 None."""
+        fs = sorted(x for x in (self.S.d / "plans").glob("20*.json"))
+        for f in reversed(fs[-3:]):
+            try:
+                m = json.loads(read_text(f)).get("mstr")
+            except (ValueError, OSError):
+                continue
+            if m:
+                return m
+        return None
+
+    def us_reserve(self, acct: dict, w: dict) -> float:
+        """오늘 밤 MSTR을 더 살 예정이면 그 원화(통합증거금은 원화 예수금으로 삼). 아니면 0."""
+        m = self.us_plan()
+        if not m or "MSTR" not in w:
+            return 0.0
+        us = acct.get("us") or {}
+        sleeve = acct["managed"] * w["MSTR"]
+        if sleeve <= 0:
+            return 0.0
+        cur = us.get("value", 0.0) / sleeve
+        if m["f"] - cur <= m.get("band", 0.10):
+            return 0.0
+        return max((m["f"] - cur) * sleeve - us.get("usd", 0.0), 0.0) * 1.01
 
     def basis(self, code: str, model_close: float) -> tuple[float, dict]:
         """(실제 기준가 ÷ 모델 종가, 시세). 평소 1. 액면분할·권리락이면 그 비율 → 지정가·손절가에 곱해 실제 가격에 맞춤."""
@@ -1077,13 +1143,136 @@ class Trader:
         w = self.weights(plan)
         acct = self.account()
         B = self.bases(acct, w)
-        excess = self.kis.buyable() - max(100_000, B["total"] * 0.003)
+        reserve = self.us_reserve(acct, w)
+        if reserve > 0:
+            cash = self.kis.buyable()
+            if cash < reserve:                                 # 오늘 밤 MSTR 살 돈: 단기채를 팔아 원화로
+                c = ETF["BOND"]
+                h = acct["holdings"].get(c, {})
+                px = self.kis.price(c)["prpr"]
+                q = min(int((reserve - cash) // px) + 1, h.get("sellable", 0)) if px > 0 else 0
+                if q > 0 and self.send("sweep_us", c, "sell", q, floor_tick(px - tick_etf(px), etf=True), why="오늘 밤 MSTR 매수 대금"):
+                    self.S.log(f"MSTR 매수 대금 마련: 단기채 {q}주 매도")
+        excess = self.kis.buyable() - max(100_000, B["total"] * 0.003) - reserve
         if excess < max(300_000, B["total"] * 0.005):
             return
         tgt = self.targets(acct, w, self.idle_key(plan))
         done = self.buy_toward("sweep" if now_kst().hour < 12 else "sweep_pm", acct, tgt, excess, B, "남은 현금")
         if done:
             self.S.log("남은 현금 배분: " + ", ".join(done))
+
+    # ───── 미국 장(밤): MSTR 몫 맞추기 ─────
+    @staticmethod
+    def et_now() -> dt.datetime:
+        global ET
+        if ET is None:
+            from zoneinfo import ZoneInfo
+            ET = ZoneInfo("America/New_York")
+        return now_kst().astimezone(ET)
+
+    def us_open_day(self, d: dt.date) -> bool:
+        if d.weekday() >= 5:
+            return False
+        try:
+            import holidays  # type: ignore
+            return d not in holidays.NYSE(years=d.year)
+        except Exception:  # noqa: BLE001
+            return True
+
+    def us_due(self) -> dt.date | None:
+        """미국 정규장 10:00~15:30(현지) 사이이고 오늘 밤 작업이 아직이면 미국 날짜."""
+        if "MSTR" not in W or self.S.st["halt"]:
+            return None
+        e = self.et_now()
+        if not self.us_open_day(e.date()) or not (dt.time(10, 0) <= e.time() < dt.time(15, 30)):
+            return None
+        j = self.S.st.setdefault("us_jobs", {}).get(str(e.date()), {})
+        if j.get("status") == "done" or (j.get("n", 0) >= 4) or time.time() - j.get("t", 0) < 600:
+            return None
+        return e.date()
+
+    def job_us(self, ud: dt.date) -> None:
+        """MSTR 몫 = 총자산 × 15% × f. 몫 안 비율이 목표와 10%p 넘게 다르거나 신호가 꺼졌으면 지정가로 맞춤(최대 3번 다시 냄)."""
+        js = self.S.st.setdefault("us_jobs", {})
+        j = js.setdefault(str(ud), {"status": "", "n": 0, "t": 0.0})
+        for k in sorted(js)[:-15]:
+            del js[k]
+        j["n"] += 1
+        j["t"] = time.time()
+        self.S.save()
+        m = self.us_plan()
+        if not m:
+            self.alert_once("us_noplan", "⚠ MSTR 판단이 없어(계획 계산 실패) 오늘 밤 MSTR 몫은 그대로 둡니다.")
+            j["status"] = "done"
+            return
+        if (ud - dt.date.fromisoformat(m["asof"])).days > 5:
+            self.alert_once(f"us_stale{ud}", f"⚠ MSTR 판단이 오래됨({m['asof']} 종가) → 오늘 밤은 그대로 둡니다.")
+            j["status"] = "done"
+            return
+        w = W
+        for x in self.kis.us_fills(ud):                        # 다시 시작했을 때 남아 있던 MSTR 주문은 먼저 취소(두 번 사지 않게)
+            if x["code"] == US_SYM and x["left"] > 0 and not self.dry:
+                try:
+                    self.kis.us_cancel(US_SYM, x["odno"], x["left"])
+                    time.sleep(5)
+                except KISError as e:
+                    self.S.log(f"남은 MSTR 주문 취소 실패: {e}")
+        acct = self.account()
+        us = acct["us"]
+        if not us.get("ok"):
+            raise KISError("US", "미국 잔고 조회 실패", "us_bal")
+        sleeve = acct["managed"] * w["MSTR"]
+        cur = us["value"] / sleeve if sleeve > 0 else 0.0
+        f = float(m["f"])
+        off = f <= 0 and us["qty"] > 0
+        if not off and abs(f - cur) <= m.get("band", 0.10):
+            self.S.log(f"MSTR 몫: 목표 {f * 100:.0f}% · 지금 {cur * 100:.0f}% → 차이 작아 그대로")
+            j["status"] = "done"
+            return
+        px = self.kis.us_price(US_SYM)["last"]
+        rate = us.get("rate") or (m["krw"] / m["close_usd"] if m.get("close_usd") else 0)
+        if px <= 0 or rate <= 0:
+            raise KISError("US", "MSTR 가격·환율 없음", "us_price")
+        side = "sell" if (off or f < cur) else "buy"
+        want_usd = (us["qty"] if off else abs(f - cur) * sleeve / rate / px)
+        qty = int(us["sellable"] if off else (min(math.ceil(want_usd), us["sellable"]) if side == "sell" else int(want_usd)))
+        done_q, spent = 0, 0.0
+        for rnd in range(3):
+            left = qty - done_q
+            if left <= 0:
+                break
+            slip = (0.005, 0.01, 0.02)[rnd]
+            lim = round(px * (1 + slip), 2) if side == "buy" else round(px * (1 - slip), 2)
+            if side == "buy":
+                left = min(left, self.kis.us_buyable(US_SYM, lim))
+                if left <= 0:
+                    self.alert_once(f"us_cash{ud}", "⚠ MSTR 살 돈이 부족합니다(통합증거금 신청 여부·원화 예수금 확인). 오늘 밤은 건너뜁니다.")
+                    break
+            key = f"us|{ud}|{side}|{j['n']}|{rnd}"
+            self.S.journal({"key": key, "stage": "intent", "code": US_SYM, "side": side, "qty": left, "price": lim})
+            if self.dry:
+                break
+            r = self.kis.us_order(US_SYM, side, left, lim)
+            self.S.journal({"key": key, "stage": "sent", "code": US_SYM, "side": side, "qty": left, "price": lim, "odno": r["odno"]})
+            time.sleep(90)
+            fl = [x for x in self.kis.us_fills(ud) if x["odno"] == r["odno"]]
+            got = fl[0]["filled"] if fl else 0
+            done_q += got
+            spent += got * (fl[0]["avg"] if fl and fl[0]["avg"] else lim)
+            if fl and fl[0]["left"] > 0:
+                try:
+                    self.kis.us_cancel(US_SYM, r["odno"], fl[0]["left"])
+                except KISError as e:
+                    self.S.log(f"MSTR 미체결 취소 실패: {e}")
+                time.sleep(10)
+            px = self.kis.us_price(US_SYM)["last"] or px
+        j["status"] = "done"
+        why = "200일선 아래 → 전부 매도" if off else f"몫 안 비율 {cur * 100:.0f}% → 목표 {f * 100:.0f}%"
+        self.tell(f"🇺🇸 MSTR {'매수' if side == 'buy' else '매도'} {done_q}/{qty}주 (평균 ${spent / done_q:,.2f})" if done_q else
+                  f"🇺🇸 MSTR {'매수' if side == 'buy' else '매도'} 주문 {qty}주 → 체결 없음(다음 밤 다시)")
+        self.S.log(f"MSTR {side} {done_q}/{qty}주 · {why}")
+        if done_q < qty and qty > 0:
+            j["status"] = ""                                     # 남은 수량은 10분 뒤 다시(최대 4번)
 
     def rebalance_day(self, d: dt.date) -> bool:
         return self.first_open_of_month(d) or not self.S.st["init_done"]
@@ -1367,6 +1556,15 @@ class Trader:
                 self._snap_t = time.time()
                 self.S.log(f"잔고 스냅숏 실패: {e!r}")
         self.publish()
+        ud = self.us_due()
+        if ud is not None:
+            try:
+                self.job_us(ud)
+            except Exception as e:  # noqa: BLE001
+                self.S.log(f"미국 작업 오류: {e!r}\n{traceback.format_exc()}")
+                self.alert_once(f"us_err{ud}", f"⚠ MSTR 작업 오류: {type(e).__name__}: {str(e)[:150]} — 10분 뒤 다시(오늘 밤 최대 4번)")
+            finally:
+                self.S.save()
         if not op:
             return
         self.S.job("_day")                                    # 감시 스레드에 '오늘은 개장일로 확인됨'을 알림
@@ -1501,6 +1699,16 @@ def check(order_test: bool = False) -> int:
         print(f"  ✓ 현재가 조회: 나스닥100 ETF {p['prpr']:,.0f}원(기준가 {p['sdpr']:,.0f})")
         print(f"  ✓ 주문 가능 금액: {tr.kis.buyable():,.0f}원")
         print(f"  ✓ 오늘 주문 조회: {len(tr.kis.fills())}건")
+        if "MSTR" in W:
+            try:
+                up = tr.kis.us_price(US_SYM)["last"]
+                ub = tr.kis.us_balance()
+                uq = tr.kis.us_buyable(US_SYM, up) if up else 0
+                print(f"  ✓ 미국 MSTR: 현재가 ${up:,.2f} · 보유 {ub['holdings'].get(US_SYM, {}).get('qty', 0)}주 · 지금 살 수 있는 수량 {uq}주")
+                if uq == 0:
+                    print("    ⚠ 살 수 있는 수량 0 → 해외주식 거래·통합증거금 신청을 확인하세요(밤에 MSTR을 원화로 삽니다)")
+            except Exception as e:  # noqa: BLE001
+                print(f"  ⚠ 미국 주식 조회 실패: {e} → 해외주식 거래 신청·통합증거금 신청을 확인하세요")
         d = today()
         if tr.is_open(d):
             o, c = tr.session(d)

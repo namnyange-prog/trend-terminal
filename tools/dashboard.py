@@ -721,7 +721,7 @@ def make_demo(home: Path) -> None:
                                                "detail": "", "folder": "paper-0000", "env": "paper"})
     write_json(fd / "flows.json", [{"d": "2026-09-01", "amount": 20000000, "memo": "추가 입금"}])
     plan = {"asof": "2026-12-16", "next": "2026-12-17", "ddm": 1.0, "kr_idle": "BOND", "rebalance": False, "since": 18.4, "live_start": "2026-07-01",
-            "weights": {"KR": 0.7, "NDX": 0.3}, "fund": {"key": True, "cands": 9, "with": 9}, "market": {"KOSPI": "상승", "KOSDAQ": "조정"}, "slots": 3,
+            "weights": {"KR": 0.7, "NDX": 0.15, "MSTR": 0.15}, "fund": {"key": True, "cands": 9, "with": 9}, "market": {"KOSPI": "상승", "KOSDAQ": "조정"}, "slots": 3,
             "names": {f"{c}.KS": n for c, n in names.items()},
             "orders": [{"sym": "900004.KS", "g": "A", "limit": 15450, "stop": 14100, "w": 13.5, "close": 15020}],
             "backups": [{"sym": "900005.KS", "g": "B", "limit": 8730, "stop": 8010, "w": 9.0, "close": 8500}],

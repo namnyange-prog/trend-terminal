@@ -28,6 +28,14 @@ TR = {  # (실전, 모의)
     "psbl": ("TTTC8908R", "VTTC8908R"),
     "price": ("FHKST01010100", "FHKST01010100"),
     "holiday": ("CTCA0903R", "CTCA0903R"),      # 국내휴장일조회(모의투자 미지원 — 실패하면 실행기가 달력 라이브러리로 대신)
+    # 미국 주식(MSTR 몫). 원화로 사려면 계좌에 '통합증거금' 신청이 되어 있어야 함(결제일에 자동 환전)
+    "us_buy": ("TTTT1002U", "VTTT1002U"),
+    "us_sell": ("TTTT1006U", "VTTT1001U"),
+    "us_cancel": ("TTTT1004U", "VTTT1004U"),
+    "us_bal": ("CTRP6504R", "VTRP6504R"),      # 체결기준현재잔고(보유·외화 예수금·환율)
+    "us_psbl": ("TTTS3007R", "VTTS3007R"),     # 매수가능금액(통합증거금이면 원화 포함)
+    "us_fills": ("TTTS3035R", "VTTS3035R"),
+    "us_price": ("HHDFS00000300", "HHDFS00000300"),
 }
 
 
@@ -177,7 +185,7 @@ class KIS:
         return TR[name][0 if self.env == "real" else 1]
 
     def _req(self, method: str, path: str, tr: str, params: dict | None = None, body: dict | None = None, tr_cont: str = "") -> tuple[dict, dict]:
-        order = tr in ("buy", "sell")            # 주문은 응답이 끊겨도 이미 접수됐을 수 있음 → 여기서 다시 보내지 않고 NET 오류로 알림
+        order = tr in ("buy", "sell", "us_buy", "us_sell")            # 주문은 응답이 끊겨도 이미 접수됐을 수 있음 → 여기서 다시 보내지 않고 NET 오류로 알림
         for attempt in range(4):
             with _RATE_LOCK:
                 w = _RATE_LAST[0] + self.gap - time.time()
@@ -306,6 +314,79 @@ class KIS:
                             "orig": str(r.get("orgn_odno") or "").strip("0")})      # 정정·취소 주문이면 원주문 번호
             if hd.get("tr_cont") in ("F", "M"):
                 fk, nk, cont = d.get("ctx_area_fk100", ""), d.get("ctx_area_nk100", ""), "N"
+                continue
+            break
+        return out
+
+    # ───────────── 미국 주식(MSTR) ─────────────
+    def us_price(self, sym: str, excd: str = "NAS") -> dict:
+        d, _ = self._req("GET", "/uapi/overseas-price/v1/quotations/price", "us_price", params={"AUTH": "", "EXCD": excd, "SYMB": sym})
+        o = d.get("output") or {}
+        f = lambda k: float(o.get(k) or 0)  # noqa: E731
+        return {"last": f("last"), "base": f("base"), "ok": str(o.get("ordy", "")).strip()}
+
+    def us_balance(self) -> dict:
+        """미국 보유(달러)·외화 예수금·환율. holdings: {종목: {qty, sellable, avg, price, value_usd}}."""
+        d, _ = self._req("GET", "/uapi/overseas-stock/v1/trading/inquire-present-balance", "us_bal", params={
+            "CANO": self.cano, "ACNT_PRDT_CD": self.prdt, "WCRC_FRCR_DVSN_CD": "02", "NATN_CD": "840", "TR_MKET_CD": "00", "INQR_DVSN_CD": "00"})
+        f = lambda r, k: float((r or {}).get(k) or 0)  # noqa: E731
+        hold, rate = {}, 0.0
+        for r in d.get("output1") or []:
+            q = int(f(r, "cblc_qty13"))
+            if q <= 0:
+                continue
+            hold[str(r.get("pdno", "")).strip()] = {"qty": q, "sellable": int(f(r, "ord_psbl_qty1")), "avg": f(r, "avg_unpr3"),
+                                                    "price": f(r, "ovrs_now_pric1"), "value_usd": f(r, "frcr_evlu_amt2")}
+            rate = rate or f(r, "bass_exrt")
+        usd = 0.0
+        o2 = d.get("output2") or []
+        for r in (o2 if isinstance(o2, list) else [o2]):
+            if str(r.get("crcy_cd", "USD")).upper() in ("USD", ""):
+                usd += f(r, "frcr_dncl_amt_2")
+                rate = rate or f(r, "frst_bltn_exrt")
+        return {"holdings": hold, "usd_cash": usd, "rate": rate}
+
+    def us_buyable(self, sym: str, price: float) -> int:
+        """이 가격에 살 수 있는 최대 수량(통합증거금이면 원화 예수금까지 포함)."""
+        d, _ = self._req("GET", "/uapi/overseas-stock/v1/trading/inquire-psamount", "us_psbl", params={
+            "CANO": self.cano, "ACNT_PRDT_CD": self.prdt, "OVRS_EXCG_CD": "NASD", "OVRS_ORD_UNPR": f"{price:.2f}", "ITEM_CD": sym})
+        o = d.get("output") or {}
+        return int(max(float(o.get(k) or 0) for k in ("ovrs_max_ord_psbl_qty", "max_ord_psbl_qty", "echm_af_ord_psbl_qty", "ord_psbl_qty")))
+
+    def us_order(self, sym: str, side: str, qty: int, price: float) -> dict:
+        """지정가 주문(나스닥 상장). 가격은 센트 단위."""
+        if qty <= 0:
+            raise ValueError("수량 0")
+        body = {"CANO": self.cano, "ACNT_PRDT_CD": self.prdt, "OVRS_EXCG_CD": "NASD", "PDNO": sym, "ORD_QTY": str(int(qty)),
+                "OVRS_ORD_UNPR": f"{price:.2f}", "CTAC_TLNO": "", "MGCO_APTM_ODNO": "", "SLL_TYPE": "00" if side == "sell" else "",
+                "ORD_SVR_DVSN_CD": "0", "ORD_DVSN": "00"}
+        d, _ = self._req("POST", "/uapi/overseas-stock/v1/trading/order", "us_" + side, body=body)
+        o = d.get("output") or {}
+        return {"odno": o.get("ODNO", ""), "orgno": o.get("KRX_FWDG_ORD_ORGNO", ""), "time": o.get("ORD_TMD", "")}
+
+    def us_cancel(self, sym: str, odno: str, qty: int) -> dict:
+        body = {"CANO": self.cano, "ACNT_PRDT_CD": self.prdt, "OVRS_EXCG_CD": "NASD", "PDNO": sym, "ORGN_ODNO": odno,
+                "RVSE_CNCL_DVSN_CD": "02", "ORD_QTY": str(int(qty)), "OVRS_ORD_UNPR": "0", "MGCO_APTM_ODNO": "", "ORD_SVR_DVSN_CD": "0"}
+        d, _ = self._req("POST", "/uapi/overseas-stock/v1/trading/order-rvsecncl", "us_cancel", body=body)
+        return d.get("output") or {}
+
+    def us_fills(self, day: dt.date) -> list[dict]:
+        """그날(미국 현지 날짜) 미국 주문 목록: [{odno, code, side, qty, filled, avg, left, status}]."""
+        ds = day.strftime("%Y%m%d")
+        paper = self.env == "paper"
+        out, fk, nk, cont = [], "", "", ""
+        for _ in range(10):
+            d, hd = self._req("GET", "/uapi/overseas-stock/v1/trading/inquire-ccnl", "us_fills", params={
+                "CANO": self.cano, "ACNT_PRDT_CD": self.prdt, "PDNO": "" if paper else "%", "ORD_STRT_DT": ds, "ORD_END_DT": ds,
+                "SLL_BUY_DVSN": "00", "CCLD_NCCS_DVSN": "00", "OVRS_EXCG_CD": "" if paper else "%", "SORT_SQN": "" if paper else "DS",
+                "ORD_DT": "", "ORD_GNO_BRNO": "", "ODNO": "", "CTX_AREA_NK200": nk, "CTX_AREA_FK200": fk}, tr_cont=cont)
+            for r in d.get("output") or []:
+                q = lambda k: int(float(r.get(k) or 0))  # noqa: E731
+                out.append({"odno": r.get("odno", ""), "code": str(r.get("pdno", "")).strip(), "side": "sell" if r.get("sll_buy_dvsn_cd") == "01" else "buy",
+                            "qty": q("ft_ord_qty"), "filled": q("ft_ccld_qty"), "avg": float(r.get("ft_ccld_unpr3") or 0), "left": q("nccs_qty"),
+                            "status": r.get("prcs_stat_name", ""), "reject": r.get("rjct_rson_name") or r.get("rjct_rson") or ""})
+            if hd.get("tr_cont") in ("F", "M"):
+                fk, nk, cont = d.get("ctx_area_fk200", ""), d.get("ctx_area_nk200", ""), "N"
                 continue
             break
         return out

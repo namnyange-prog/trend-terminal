@@ -11,6 +11,7 @@ class FakeKIS:
         s.cash = 100_000_000.0; s.hold = {}
         s.px = {"133690": 150000, "411060": 30000, "153130": 110000, "069500": 40000}
         s.sd = {}; s.oprc = {}; s.orders = []; s.n = 0; s.locked = set(); s.reject = set(); s.cancel_fail = set(); s.open = True
+        s.us_px = 300.0; s.rate = 1400.0; s.us_hold = 0; s.usd = 0.0; s.us_orders = []; s.us_fail = False; s.us_fillable = True; s.margin = True
     def token(s): return "t"
     def renew(s): return None
     def price(s, c):
@@ -62,6 +63,39 @@ class FakeKIS:
             return {}
     def fills(s, day=None):
         with s.lock: return [dict(o) for o in s.orders]
+    # 미국(통합증거금: 원화 예수금으로 사고, 판 돈은 달러로 남음)
+    def us_price(s, sym, excd="NAS"):
+        if s.us_fail: raise KISError("NET", "끊김(시험)")
+        return {"last": s.us_px, "base": s.us_px, "ok": "1"}
+    def us_balance(s):
+        if s.us_fail: raise KISError("NET", "끊김(시험)")
+        with s.lock:
+            pend = sum(o["left"] for o in s.us_orders if o["side"] == "sell" and o["left"] > 0)
+            h = {"MSTR": {"qty": s.us_hold, "sellable": s.us_hold - pend, "avg": 0, "price": s.us_px, "value_usd": s.us_hold * s.us_px}} if s.us_hold else {}
+            return {"holdings": h, "usd_cash": s.usd, "rate": s.rate}
+    def us_buyable(s, sym, price):
+        if not s.margin: return int(s.usd // price)
+        res = sum(o["left"] * o["price"] for o in s.orders if o["side"] == "buy" and o["left"] > 0 and not o["orig"])
+        return int((s.usd * s.rate + max(s.cash - res, 0)) // (price * s.rate))
+    def us_order(s, sym, side, qty, price):
+        with s.lock:
+            s.n += 1
+            o = {"odno": f"U{s.n}", "code": sym, "side": side, "qty": qty, "filled": 0, "avg": 0.0, "left": qty, "price": price, "status": "", "reject": ""}
+            s.us_orders.append(o)
+            if s.us_fillable and ((side == "buy" and price >= s.us_px) or (side == "sell" and price <= s.us_px)):
+                o["filled"], o["left"], o["avg"] = qty, 0, s.us_px
+                if side == "buy":
+                    usd_use = min(s.usd, qty * s.us_px); s.usd -= usd_use; s.cash -= (qty * s.us_px - usd_use) * s.rate; s.us_hold += qty
+                else:
+                    s.us_hold -= qty; s.usd += qty * s.us_px
+            return {"odno": o["odno"], "orgno": "", "time": ""}
+    def us_cancel(s, sym, odno, qty):
+        with s.lock:
+            for o in s.us_orders:
+                if o["odno"] == odno: o["left"] = 0
+            return {}
+    def us_fills(s, day):
+        with s.lock: return [dict(o) for o in s.us_orders]
 
 def make(home, clock=None):
     os.environ.update(AUTOTRADE_HOME=home, KIS_ENV="paper", KIS_APP_KEY="x", KIS_APP_SECRET="y", KIS_CANO="12345678")

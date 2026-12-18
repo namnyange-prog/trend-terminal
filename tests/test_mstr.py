@@ -1,0 +1,128 @@
+# -*- coding: utf-8 -*-
+"""MSTR 몫(미국 주식, 통합증거금) 시험 — 가짜 증권사·가짜 시계. python tests/test_mstr.py"""
+import datetime as dt
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fake_kis import A, make, plan_file           # noqa: E402
+
+TMP = Path(tempfile.mkdtemp(prefix="tt-mstr-"))
+FAIL = []
+W3 = {"KR": 0.7, "NDX": 0.15, "MSTR": 0.15}
+ETFS = {"NDX": ["133690", "TIGER 미국나스닥100"], "BOND": ["153130", "KODEX 단기채권"], "GOLD": ["411060", "ACE KRX금현물"]}
+
+
+def check(name, ok, info=""):
+    print(("  ✓ " if ok else "  ✗ ") + name + (f"  ({info})" if info and not ok else ""), flush=True)
+    if not ok:
+        FAIL.append(name)
+
+
+def setup(name, f, asof="2026-12-16", clock_t=dt.datetime(2026, 12, 18, 0, 30)):
+    clock = [clock_t.replace(tzinfo=A.KST)]
+    tr, msgs = make(str(TMP / name), clock)
+    plan = {"asof": "2026-12-17", "next": "2026-12-18", "ddm": 1.0, "kr_idle": "BOND", "weights": W3, "etf": ETFS, "fund": {"key": True},
+            "names": {}, "orders": [], "backups": [], "positions": [],
+            "mstr": {"asof": asof, "close_usd": 300.0, "krw": 420000, "f": f, "band": 0.10, "up": f > 0, "sym": "MSTR"}}
+    plan_file(tr, "2026-12-17", plan)
+    tr.weights(plan)
+    return tr, msgs, clock
+
+
+def total(tr):
+    return tr.account()["managed"]
+
+
+print("\n[MSTR 몫]")
+tr, msgs, clock = setup("m1", 0.9)
+F = tr.kis
+F.hold["153130"] = 200; F.cash -= 200 * 110000                    # 단기채 2,200만 + 현금 7,800만
+t0 = total(tr)
+check("미국 작업 시각(한국 00:30 = 미국 10:30)", tr.us_due() == dt.date(2026, 12, 17), str(tr.us_due()))
+tr.job_us(tr.us_due())
+want = int(0.9 * 0.15 * t0 / (300 * 1400))
+check("신호 켜짐(f=0.9) → 몫의 90%만큼 MSTR 매수", F.us_hold == want, f"{F.us_hold} vs {want}")
+t1 = total(tr)
+check("산 뒤에도 총자산이 그대로(원화 → MSTR, 이중 계산 없음)", abs(t1 - t0) < 1, f"{t0:,.0f} → {t1:,.0f}")
+n0 = len(F.us_orders)
+tr.S.st["us_jobs"] = {}
+tr.job_us(dt.date(2026, 12, 17))
+check("다시 돌려도 목표 근처면 새 주문 없음", len(F.us_orders) == n0)
+check("같은 밤 끝난 작업은 다시 안 돎", tr.us_due() is None)
+
+# 신호 꺼짐 → 전량 매도, 판 돈은 달러로 남고 총자산에 포함
+tr2, msgs2, clock2 = setup("m2", 0.0)
+F2 = tr2.kis
+F2.us_hold = 40; F2.cash -= 40 * 300 * 1400
+t0 = total(tr2)
+tr2.job_us(tr2.us_due())
+check("신호 꺼짐(200일선 아래) → MSTR 전량 매도", F2.us_hold == 0 and F2.usd == 40 * 300)
+check("판 돈(달러)도 총자산에 들어감", abs(total(tr2) - t0) < 1)
+
+# 차이가 작으면(10%p 이내) 그대로
+tr3, msgs3, _ = setup("m3", 0.95)
+F3 = tr3.kis
+t0 = total(tr3)
+q = int(0.9 * 0.15 * t0 / (300 * 1400)); F3.us_hold = q; F3.cash -= q * 300 * 1400
+tr3.job_us(tr3.us_due())
+check("몫 안 비율 90% → 목표 95%: 10%p 이내라 매매 없음", not F3.us_orders)
+
+# 오늘 밤 살 돈은 낮에 남겨 둠(단기채를 팔아서라도), 남은 현금 배분에 쓰지 않음
+tr4, msgs4, clock4 = setup("m4", 1.0, clock_t=dt.datetime(2026, 12, 18, 9, 10))
+F4 = tr4.kis
+tr4.S.st["init_done"] = True
+F4.hold["153130"] = 880; F4.cash -= 880 * 110000                     # 현금 3,200만만 남김
+acct = tr4.account(); res = tr4.us_reserve(acct, tr4.weights(tr4.plan_for(clock4[0].date())))
+check("밤에 살 MSTR 대금 계산", abs(res - 0.15 * acct["managed"] * 1.01) < 2, f"{res:,.0f}")
+F4.cash = 5_000_000.0                                                   # 현금이 모자라게
+tr4.run_job("sweep", tr4._jobs["sweep"])
+check("현금이 모자라면 단기채를 팔아 원화 마련", F4.cash >= res * 0.98, f"현금 {F4.cash:,.0f} / 필요 {res:,.0f}")
+cash_before = F4.cash
+tr4.S.st["jobs"] = {}
+tr4.run_job("sweep", tr4._jobs["sweep"])
+check("마련한 돈은 남은 현금 배분에 쓰지 않음", F4.cash >= res * 0.98, f"{cash_before:,.0f} → {F4.cash:,.0f}")
+
+# 미국 조회 실패 → 국내는 마지막 값으로 계속, 밤 작업은 다시 시도
+tr5, msgs5, _ = setup("m5", 0.9)
+F5 = tr5.kis
+F5.us_hold = 10
+v_ok = total(tr5)
+F5.us_fail = True
+v_fail = total(tr5)
+check("미국 조회가 끊겨도 마지막 값으로 총자산 유지", abs(v_ok - v_fail) < 1)
+tr5.step()
+check("밤 작업 오류 → 알림, 10분 뒤 다시", any("MSTR 작업 오류" in m for m in msgs5) and tr5.S.st["us_jobs"]["2026-12-17"]["status"] != "done", str(msgs5[-1:]))
+
+# 오래된 판단이면 손대지 않음
+tr6, msgs6, _ = setup("m6", 0.9, asof="2026-12-01")
+tr6.job_us(tr6.us_due())
+check("MSTR 판단이 오래됐으면(5일 넘게) 그대로 둠", not tr6.kis.us_orders and any("오래됨" in m for m in msgs6))
+
+# 미국 장이 아닐 때·휴일·주말엔 안 돎
+for t_, why in ((dt.datetime(2026, 12, 18, 14, 0), "한국 낮"), (dt.datetime(2026, 12, 26, 1, 0), "미국 성탄절 다음 날(토)"), (dt.datetime(2026, 12, 26, 0, 30), "미국 12/25 휴장")):
+    trx, _, _ = setup("m7" + str(t_.hour) + str(t_.day), 0.9, clock_t=t_)
+    check(f"미국 장 아님({why}) → 작업 없음", trx.us_due() is None, str(trx.us_due()))
+
+# 다시 시작: 남아 있던 MSTR 주문은 먼저 취소하고 다시 계산
+tr8, _, _ = setup("m8", 0.9)
+F8 = tr8.kis
+F8.us_fillable = False
+tr8.job_us(tr8.us_due())
+F8.us_fillable = True
+left_before = sum(o["left"] for o in F8.us_orders)
+tr8.S.st["us_jobs"] = {}
+tr8.job_us(dt.date(2026, 12, 17))
+check("남은 주문 취소 후 새로 사서 두 번 사지 않음", F8.us_hold <= int(0.9 * 0.15 * 100_000_000 / (300 * 1400)) + 1, f"{F8.us_hold}")
+
+# 통합증거금이 없으면(원화로 못 삼) 알림만
+tr9, msgs9, _ = setup("m9", 0.9)
+tr9.kis.margin = False
+tr9.job_us(tr9.us_due())
+check("원화로 살 수 없으면(통합증거금 미신청) 알림만", tr9.kis.us_hold == 0 and any("통합증거금" in m for m in msgs9))
+
+print(f"\n결과: 실패 {len(FAIL)}개" + (" → " + ", ".join(FAIL) if FAIL else " — 모두 통과"))
+shutil.rmtree(TMP, ignore_errors=True)
+sys.exit(1 if FAIL else 0)

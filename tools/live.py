@@ -33,7 +33,8 @@ import trend_screener as ts  # noqa: E402
 import backtest as bt  # noqa: E402
 
 KEY = "B:E1|ABC|M|XTM|1|V|L4|I:GLEM|S:EN0|DDT|RG:BS2|YB7H|NOM"
-WEIGHTS = {"KR": 0.70, "NDX": 0.30}
+WEIGHTS = {"KR": 0.70, "NDX": 0.15, "MSTR": 0.15}
+MSTR_RULE = {"sym": "MSTR", "ma": 200, "vol_n": 60, "vol_tgt": 0.90, "band": 0.10}   # 200일선 위면 보유, 출렁임 연 90% 넘으면 그만큼 덜
 ETF = {"SPX": ("360750", "TIGER 미국S&P500"), "GOLD": ("411060", "ACE KRX금현물"), "USD": ("261240", "KODEX 미국달러선물"),
        "NDX": ("133690", "TIGER 미국나스닥100"), "KTB": ("148070", "국고채10년 ETF"), "BOND": ("153130", "KODEX 단기채권")}
 KST = dt.timezone(dt.timedelta(hours=9))
@@ -312,6 +313,13 @@ def build_message(plan: dict, names: dict, next_day: dt.date, rebalance: bool, i
         why_i = f"{gold['decided']} 월말 판단 유지"
     L.append(f"  쉬는 돈 → {ETF[idle][1]}({ETF[idle][0]}) · 몫의 약 {plan['cash_w']:.0f}% ({why_i})")
     L.append("")
+    ms = plan.get("mstr")
+    if ms:
+        L.append(f"■ MSTR 몫 {WEIGHTS.get('MSTR', 0) * 100:.0f}% (미국 {ms['asof']} 종가 ${ms['close_usd']:,.2f})")
+        L.append(f"  200일선 {'위' if ms['up'] else '아래'}({ms['gap'] * 100:+.1f}%) · 최근 출렁임 연 {ms['vol60'] * 100:.0f}% → "
+                 + (f"몫의 {ms['f'] * 100:.0f}%를 MSTR로" if ms['f'] > 0 else "MSTR 없이(단기채·현금)")
+                 + " · 오늘 밤 미국 장에서 10%p 넘게 틀어졌으면 맞춤")
+        L.append("")
     if rebalance:
         L.append("■ 월초 리밸런싱(내일) — 계좌 총액 대비 목표")
         L.append(f"  한국 돌파 몫 {WEIGHTS['KR'] * 100:.0f}%(주식+쉬는 돈) · "
@@ -322,6 +330,28 @@ def build_message(plan: dict, names: dict, next_day: dt.date, rebalance: bool, i
     L.append("")
     L.append("규칙 기반 신호이며 투자 권유가 아닙니다.")
     return "\n".join(L)
+
+
+def mstr_state(now: dt.datetime) -> dict:
+    """MSTR 몫 판단(미국 장 마감 종가 기준): 원화 환산 MSTR이 200일선 위면 보유, 최근 60일 출렁임이 연 90%를 넘으면 90/출렁임 만큼만.
+    f = 몫 안에서 MSTR 비율(0~1). 실행기가 오늘 밤 미국 장에서 이 비율에 맞춤(10%p 넘게 틀어졌을 때만)."""
+    import yfinance as yf
+    R = MSTR_RULE
+    px = yf.download([R["sym"], "KRW=X"], start=(now - dt.timedelta(days=500)).strftime("%Y-%m-%d"), auto_adjust=True, progress=False)["Close"]
+    m = px[R["sym"]].dropna()
+    fx = px["KRW=X"].reindex(m.index.union(px["KRW=X"].dropna().index)).ffill().reindex(m.index)
+    cut = pd.Timestamp(now.astimezone(dt.timezone(dt.timedelta(hours=-4))).date())   # 시험(--now)일 때 그때까지 나온 종가만
+    k = (m * fx).dropna()
+    k = k[k.index < cut + pd.Timedelta(days=1)]
+    if len(k) < R["ma"] + 5:
+        raise RuntimeError(f"MSTR 시세 부족({len(k)}일)")
+    sma = float(k.rolling(R["ma"]).mean().iloc[-1])
+    vol = float(k.pct_change().iloc[-R["vol_n"]:].std() * np.sqrt(252))
+    up = float(k.iloc[-1]) > sma
+    scale = min(1.0, R["vol_tgt"] / vol) if vol > 0 else 1.0
+    return {"asof": str(k.index[-1].date()), "close_usd": round(float(m.loc[k.index[-1]]), 2), "krw": round(float(k.iloc[-1])), "sma200": round(sma),
+            "gap": round(float(k.iloc[-1]) / sma - 1, 4), "up": up, "vol60": round(vol, 3), "scale": round(scale, 3), "f": round(scale if up else 0.0, 3),
+            "band": R["band"], "sym": R["sym"]}
 
 
 def send_telegram(text: str) -> bool:
@@ -441,6 +471,11 @@ def main() -> int:
     plan["rebalance"] = rebalance
     plan["weights"] = WEIGHTS
     plan["etf"] = ETF
+    try:
+        plan["mstr"] = mstr_state(now)
+    except Exception as e:  # noqa: BLE001
+        plan["mstr"] = None
+        log(f"  ! MSTR 판단 실패: {e!r} → 실행기는 MSTR 몫을 바꾸지 않음")
     sim_idle = plan.get("idle_hold_sim")
     plan["kr_idle"] = "GOLD" if sim_idle else "BOND"
     if gold is not None and sim_idle is not None and gold["hold"] != sim_idle:
@@ -457,6 +492,7 @@ def main() -> int:
         f" · 금 판단 {'일치' if gold is None or sim_idle is None or gold['hold'] == sim_idle else '불일치'}"
         f" · 실적 자료 {plan['fund']['with']}/{plan['fund']['cands']}{'' if plan['fund']['key'] else ' (DART 키 없음 → 실적 조건 꺼짐)'}"
         f" · 쉬는 돈 {plan['kr_idle']}"
+        f" · MSTR 판단 {'있음' if plan.get('mstr') else '실패'}"
         f" · 리밸런싱 {'예' if rebalance else '아니오'}{' · 늦음' if late else ''}")
     if a.out:
         Path(a.out).write_text(json.dumps(plan, ensure_ascii=False, indent=1, default=str), encoding="utf-8")

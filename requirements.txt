@@ -8,3 +8,4 @@ pyarrow>=14
 curl_cffi>=0.11
 finance-datareader>=0.9.90
 holidays>=0.80          # 휴장일(자동매매·주문표)
+tzdata                  # 미국 시간대(윈도우에 필요)
