@@ -32,7 +32,8 @@ class FakeKIS:
             return max(s.cash - res, 0)
     def holidays(s, d): raise KISError("X", "모의 미지원")
     def _fill(s, o, p):
-        q = o["left"]; o["filled"] += q; o["left"] = 0; o["avg"] = p
+        q = min(o["left"], getattr(s, "partial", 0) or o["left"])      # partial = 모의투자처럼 한 번에 몇 주씩만 체결
+        o["avg"] = (o["avg"] * o["filled"] + p * q) / (o["filled"] + q); o["filled"] += q; o["left"] -= q
         if o["side"] == "buy": s.cash -= q * p; s.hold[o["code"]] = s.hold.get(o["code"], 0) + q
         else: s.cash += q * p; s.hold[o["code"]] -= q
     def order(s, code, side, qty, price=0, market=False):
@@ -43,6 +44,7 @@ class FakeKIS:
                  "cancelled": False, "orig": "", "price": price or p}
             s.orders.append(o)
             ok = (code not in s.locked) and (market or (side == "buy" and price >= p) or (side == "sell" and price <= p))
+            o["market"] = market
             if ok: s._fill(o, p)
             return {"odno": o["odno"], "orgno": "06010", "time": ""}
     def match(s):                          # 가격이 바뀐 뒤 남은 주문 체결
@@ -50,7 +52,7 @@ class FakeKIS:
             for o in s.orders:
                 if o["left"] > 0 and not o["orig"] and o["code"] not in s.locked:
                     p = s.px[o["code"]]
-                    if (o["side"] == "buy" and o["price"] >= p) or (o["side"] == "sell" and o["price"] <= p): s._fill(o, p)
+                    if o.get("market") or (o["side"] == "buy" and o["price"] >= p) or (o["side"] == "sell" and o["price"] <= p): s._fill(o, p)
     def cancel(s, odno, orgno):
         with s.lock:
             for o in s.orders:

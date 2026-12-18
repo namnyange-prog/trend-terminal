@@ -1158,13 +1158,15 @@ class Trader:
     def job_cancel(self) -> None:
         self.settle_pending(cancel=True)
 
-    def job_sweep(self) -> None:
-        """남은 현금 → 목표 비중에 모자란 ETF부터(입금도 이렇게 반영). 리밸런싱하는 날은 리밸런싱이 끝난 뒤에만."""
+    def job_sweep(self, tag: str = "남은 현금") -> None:
+        """남은 현금 → 목표 비중에 모자란 ETF부터(입금도 이렇게 반영). 리밸런싱하는 날은 리밸런싱이 끝난 뒤에만.
+        장중 10분마다도 불림(topup): 덜 체결된 ETF 매수는 취소하고 지금 가격·지금 모자란 만큼 다시 → 멈춤·재시작·부분 체결 뒤에도 목표 비중으로 수렴."""
         d = today()
         if self.S.st["halt"]:
             return
         if self.rebalance_day(d) and self.S.job("rebalance")["status"] != "done":
             return
+        self.cancel_etf_buys()
         plan = self.plan_for(d)
         w = self.weights(plan)
         acct = self.account()
@@ -1183,7 +1185,7 @@ class Trader:
         if excess < max(300_000, B["total"] * 0.005):
             return
         tgt = self.targets(acct, w, self.idle_key(plan))
-        done = self.buy_toward("sweep" if now_kst().hour < 12 else "sweep_pm", acct, tgt, excess, B, "남은 현금")
+        done = self.buy_toward("sweep" if now_kst().hour < 12 else "sweep_pm", acct, tgt, excess, B, f"{tag} {now_kst():%H:%M}")
         if done:
             self.S.log("남은 현금 배분: " + ", ".join(done))
 
@@ -1342,8 +1344,11 @@ class Trader:
         B = self.bases(acct, w)
         tgt = self.targets(acct, w, idle_key)
         band = max(B["total"] * 0.005, 100_000)
-        done_txt = []
+        sent: list[str] = []                                   # 이번 리밸런싱 주문번호(알림은 실제 체결 기준)
+        self.cancel_etf_buys()                                 # 다시 시작한 경우: 앞서 걸어 둔 ETF 매수부터 정리(두 번 사지 않게)
         for rnd in range(4):                                   # 매도 → 매수, 미체결은 1분 뒤 새 가격으로 다시(마지막은 시장가)
+            if self.S.st["halt"]:
+                break
             acct = self.account()
             H = acct["holdings"]
             todo = {c: t - (H[c]["value"] if c in H else 0.0) for c, t in tgt.items()}
@@ -1356,8 +1361,9 @@ class Trader:
                     continue
                 px = self.kis.price(c)["prpr"]
                 q = min(int(-v // px), H.get(c, {}).get("sellable", 0)) if px > 0 else 0
-                if q > 0 and self.send("rebalance", c, "sell", q, floor_tick(px - tick_etf(px), etf=True), market=last, why=f"리밸런싱{rnd}"):
-                    done_txt.append(f"{ETF_NAME.get(c, c)} −{q * px / 1e4:,.0f}만")
+                r_ = self.send("rebalance", c, "sell", q, floor_tick(px - tick_etf(px), etf=True), market=last, why=f"리밸런싱{rnd}") if q > 0 else None
+                if r_:
+                    sent.append(r_["odno"])
             time.sleep(15)
             for c, v in sorted(todo.items(), key=lambda x: -x[1]):
                 if v <= 0:
@@ -1368,9 +1374,12 @@ class Trader:
                 lim = ceil_tick(px + tick_etf(px), etf=True)
                 cash = self.kis.buyable(c, lim)
                 q = min(int(min(v, cash * 0.995) // lim), int(B["total"] * MAX_ETF_PCT // lim))
-                if q > 0 and self.send("rebalance", c, "buy", q, lim, market=last, why=f"리밸런싱{rnd}", cap_value=B["total"] * MAX_ETF_PCT):
-                    done_txt.append(f"{ETF_NAME.get(c, c)} +{q * lim / 1e4:,.0f}만")
+                r_ = self.send("rebalance", c, "buy", q, lim, market=last, why=f"리밸런싱{rnd}", cap_value=B["total"] * MAX_ETF_PCT) if q > 0 else None
+                if r_:
+                    sent.append(r_["odno"])
             time.sleep(60)
+            if last:
+                break                                          # 마지막(시장가)은 걸어 둠 — 모의투자처럼 조금씩 체결되면 그대로 쌓이고, 남은 건 10분마다 하는 '모자란 만큼 채우기'가 이어 받음
             for f in self.kis.fills(d):                        # 남은 리밸런싱 주문 취소 → 다음 회차에 새 가격으로
                 if f["left"] > 0 and not f["orig"] and f["code"] in tgt and not self.dry:
                     try:
@@ -1381,7 +1390,60 @@ class Trader:
         with self.S.lock:
             self.S.st["init_done"] = True
         self.S.save()
-        self.tell(f"⚖ 리밸런싱(관리 자산 {B['total'] / 1e4:,.0f}만원 기준): " + (" · ".join(done_txt) if done_txt else "차이가 작아 매매 없음"))
+        remain = {}
+        try:                                                    # 아직 목표에 모자란 수량(알림용)
+            H2 = self.account()["holdings"]
+            for c_, t_ in tgt.items():
+                gap_ = t_ - (H2[c_]["value"] if c_ in H2 else 0.0)
+                if gap_ >= band:
+                    px_ = self.kis.price(c_)["prpr"]
+                    if px_ > 0 and gap_ >= 1.5 * px_:              # 한두 주 차이(호가·단주 반올림)는 알리지 않음
+                        remain[c_] = int(gap_ // px_)
+        except Exception as e:  # noqa: BLE001
+            self.S.log(f"리밸런싱 뒤 잔고 확인 실패: {e!r}")
+        self.tell(f"⚖ 리밸런싱(관리 자산 {B['total'] / 1e4:,.0f}만원 기준): " + self.fill_text(sent, d, remain))
+
+    def fill_text(self, odnos: list, d: dt.date, remain: dict | None = None) -> str:
+        """주문번호들의 실제 체결 요약: '단기채 ETF 매수 12주 체결(132만원)·남은 64주'."""
+        remain = remain or {}
+        if not odnos:
+            return "차이가 작아 매매 없음"
+        agg: dict = {}
+        try:
+            for f in self.kis.fills(d):
+                if f["odno"] in odnos and not f.get("orig"):
+                    a = agg.setdefault((f["code"], f["side"]), [0, 0, 0.0])
+                    a[0] += int(f["qty"]); a[1] += int(f["filled"]); a[2] += int(f["filled"]) * float(f["avg"] or 0)
+        except KISError as e:
+            return f"주문 {len(odnos)}건(체결 확인 실패: {e})"
+        parts, short = [], False
+        for (c, side), (q, got, amt) in sorted(agg.items(), key=lambda x: x[0][1] != "sell"):
+            rem = remain.get(c, 0) if side == "buy" else 0
+            parts.append(f"{ETF_NAME.get(c, c)} {'매수' if side == 'buy' else '매도'} {got}주 체결" + (f"({amt / 1e4:,.0f}만원)" if got else "")
+                         + (f"·남은 {rem}주" if rem else ""))
+            short |= rem > 0
+        txt = " · ".join(parts) if parts else f"주문 {len(odnos)}건"
+        if short:
+            txt += " — 못 산 만큼은 장중 10분마다 다시 채웁니다" + (" (모의투자는 서버가 체결 물량을 제한해 느릴 수 있음)" if self.env == "paper" else "")
+        return txt
+
+    def cancel_etf_buys(self) -> int:
+        """아직 체결 안 된 ETF 매수 주문(로봇이 낸 쉬는 돈·고정 비중 ETF)을 취소 → 새 가격·새 금액으로 다시 내기 전에."""
+        if self.dry:
+            return 0
+        codes, n = set(ETF.values()), 0
+        F = self.kis.fills(today())
+        gone = {f["orig"] for f in F if f.get("orig")}              # 이미 취소·정정을 낸 원주문
+        for f in F:
+            if f["side"] == "buy" and f["left"] > 0 and not f.get("orig") and not f.get("cancelled") and f["code"] in codes and f["odno"] not in gone:
+                try:
+                    self.kis.cancel(f["odno"], f["orgno"])
+                    n += 1
+                except KISError as e:
+                    self.S.log(f"ETF 매수 취소 실패 {f['code']}: {e}")
+        if n:
+            time.sleep(3)
+        return n
 
     def monitor_once(self) -> None:
         """손절 감시 한 번: 보유(owned)·오늘 체결 중인 매수(pending)·꼭 팔 목록(must_sell). 한 종목의 오류가 다른 종목을 막지 않음."""
@@ -1628,6 +1690,14 @@ class Trader:
                 self.run_job(name, self._jobs[name])
                 n = now_kst()
         o, c = self.session(d)
+        if (self.S.st["init_done"] and not self.S.st["halt"] and o + dt.timedelta(minutes=10) <= n < c - dt.timedelta(minutes=12)
+                and time.time() - getattr(self, "_topup_t", 0) >= 600):
+            self._topup_t = time.time()                       # 장중 10분마다: 모자란 비중 채우기(부분 체결·멈춤·재시작·입금 뒤에도 목표로)
+            try:
+                self.job_sweep("채우기")
+            except Exception as e:  # noqa: BLE001
+                self.S.log(f"채우기 오류(10분 뒤 다시): {e!r}")
+            n = now_kst()
         if at(d, dt.time(7, 0)) <= n < o - dt.timedelta(minutes=30) and self.S.st["tok_day"] != str(d) and time.time() - getattr(self, "_tok_t", 0) > 300:
             self._tok_t = time.time()                            # 장 시작 전에 토큰을 새로 받아 장중에 만료되지 않게
             try:
