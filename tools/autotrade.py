@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """한 계좌 자동매매 실행기 — 클라우드 서버에서 상주(systemd)하며 한국투자증권 계좌 하나에 주문을 냅니다.
 
-전략(계획 파일의 값을 씀, 지금은 tools/live.py): 한국 돌파 70% + 나스닥100 ETF 30%.
+전략(계획 파일의 값을 씀, 지금은 tools/live.py): 한국 돌파 70% + 나스닥100 ETF 15% + MSTR 15%(미국 장, 밤에 통합증거금으로 매매).
 자본 크기: 주문할 때마다 계좌를 다시 조회해 '자동매매가 관리하는 자산 총평가액 × 비중'으로 정합니다
 (수익·손실·입금이 바로 반영. 사람이 직접 산 종목은 총액에서 빼고 건드리지 않음).
 
@@ -13,7 +13,7 @@
   O~C-10분            장전 작업을 못 한 날(꺼짐·장애)이면 지금이라도 손절가·팔 종목을 장부대로 맞춤
   O+6분               미체결 매수 취소 · 체결분 기록(취소가 확인될 때까지 다시)
   O+10분              남은 현금 → 목표 비중에 모자란 곳(나스닥 ETF·한국 몫 쉬는 돈)부터 채움(입금도 이렇게 반영)
-  O+15분              (매월 첫 거래일·처음 시작한 날) 리밸런싱: 나스닥100 ETF 30 · 한국 몫 70(주식+쉬는 돈)
+  O+15분              (매월 첫 거래일·처음 시작한 날) 리밸런싱: 나스닥100 ETF 15 · 한국 몫 70(주식+쉬는 돈) · MSTR 몫 중 미국에 안 들어간 돈은 단기채 ETF
   O+40초~C-30초       손절 감시(별도 스레드: 실전 약 3초, 모의 약 10초마다. 다른 작업 중에도 멈추지 않음)
   C-25분              장중 손절·매도로 생긴 현금 → 목표 비중대로
   C+10분              잔고 대조·하루 보고
@@ -726,8 +726,9 @@ class Trader:
             self.S.log(f"이미 낸 주문: {key}")
             fail.append(KISError("DUP", "이미 낸 주문"))
             return None
-        if any(r.get("key") == key and r.get("stage") == "intent" for r in J) and not done and not self.dry:
-            got = self.find_sent(key, code, side, qty)                # 보내다 끊긴 주문: 증권사 주문 목록에서 찾기
+        unsure = any(r.get("unsure") for r in done)                   # 앞서 응답이 끊겨 접수 여부를 끝내 확인 못 한 주문이 있음
+        if any(r.get("key") == key and r.get("stage") == "intent" for r in J) and (not done or unsure) and not self.dry:
+            got = self.find_sent(key, code, side, qty)                # 보내다 끊긴 주문: 증권사 주문 목록에서 찾기(늦게 나타났을 수 있음)
             if got:
                 return got
         with self.S.lock:
@@ -761,9 +762,9 @@ class Trader:
         except KISError as e:
             fail.append(e)
             if e.code == "NET":                                       # 응답이 끊김 → 접수됐을 수 있으니 다시 보내지 않고 주문 목록에서 확인
-                seen = False
-                for _ in range(3):
-                    time.sleep(2)
+                seen = False                                          # 혼잡하면 주문 목록에 늦게 뜸 → 약 30초 동안 찾음(못 찾아도 다음 시도 때 먼저 다시 찾음)
+                for _ in range(10):
+                    time.sleep(3)
                     try:
                         got = self.find_sent(key, code, side, qty)
                         seen = True
@@ -775,6 +776,9 @@ class Trader:
                 if not seen:                                          # 조회도 안 됨 → '보내는 중'으로 남겨 다음 시도 때 먼저 찾아봄
                     self.S.log(f"주문 접수 확인 못 함 {side} {code}: {e}")
                     return None
+                self._note(dict(rec, ok=False, err=str(e), unsure=True))  # 목록에 아직 없음 → 다음 시도 때 다시 보내기 전에 먼저 찾아봄
+                self.S.log(f"주문 접수 확인 못 함 {side} {code}: {e} — 약 30초 동안 목록에 없어 안 들어간 것으로 봄(다시 내기 전에 한 번 더 찾음)")
+                return None
             self._note(dict(rec, ok=False, err=str(e)))
             self.S.log(f"주문 실패 {side} {code}: {e}")
             if not transient(e):                                      # 잠깐의 장애는 부른 쪽이 다시 시도하고, 끝내 안 되면 거기서 알림
