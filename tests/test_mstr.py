@@ -137,6 +137,65 @@ trB.S.st["init_done"] = False
 trB.step()
 check("마감 25분 전이 지나면 첫 배분은 다음 개장일로", not trB.kis.hold and not trB.S.st["init_done"])
 
+# 멈춤 중: 규칙 매도(200일선 아래 → 전량)는 하고, 매수·비율 맞춤은 쉼(국내 손절·규칙 매도와 같음)
+trH, msgsH, _ = setup("mH", 0.0)
+FH = trH.kis
+FH.us_hold = 40; FH.cash -= 40 * 300 * 1400
+trH.S.st["halt"], trH.S.st["halt_reason"] = True, "시험"
+check("멈춤 중에도 밤 작업 시각은 잡힘(규칙 매도용)", trH.us_due() == dt.date(2026, 12, 17), str(trH.us_due()))
+trH.job_us(trH.us_due())
+check("멈춤 중 신호 꺼짐 → MSTR 전량 매도", FH.us_hold == 0, f"{FH.us_hold}")
+trH2, _, _ = setup("mH2", 0.9)
+trH2.S.st["halt"], trH2.S.st["halt_reason"] = True, "시험"
+trH2.job_us(trH2.us_due())
+check("멈춤 중 신호 켜짐 → 새로 사지 않음", trH2.kis.us_hold == 0 and not trH2.kis.us_orders, f"{trH2.kis.us_orders}")
+check("멈춤 중 쉰 밤 작업은 끝난 것으로(다시 안 돎)", trH2.us_due() is None)
+
+# 낸 주문이 주문 목록에 안 보임 → 그 밤은 더 내지 않음(체결 여부를 모르는 채로 두 번 사지 않게)
+trL, msgsL, _ = setup("mL", 0.9)
+FL = trL.kis
+FL.us_fillable = False; FL.us_hidden = True
+trL.job_us(trL.us_due())
+check("주문이 안 보이면 1건만 내고 멈춤", len(FL.us_orders) == 1, f"{len(FL.us_orders)}건")
+check("그 밤 작업은 끝남(10분 뒤 다시 안 냄) + 알림", trL.us_due() is None and any("확인하지 못함" in m for m in msgsL), str(msgsL[-1:]))
+
+# 미체결 취소가 확인 안 됨 → 더 내지 않음
+trC, msgsC, _ = setup("mC", 0.9)
+FC = trC.kis
+FC.us_fillable = False; FC.us_cancel_stuck = True
+trC.job_us(trC.us_due())
+check("취소가 확인 안 되면 새 주문 안 냄", len(FC.us_orders) == 1, f"{len(FC.us_orders)}건")
+check("취소 확인 안 됨 알림", any("취소가 확인되지 않음" in m for m in msgsC), str(msgsC[-1:]))
+
+# 정상: 체결이 안 되면 3번(0.5%·1%·2% 위) 다시 내고, 남은 건 10분 뒤 다시
+trN, _, _ = setup("mN", 0.9)
+FN = trN.kis
+FN.us_fillable = False
+trN.job_us(trN.us_due())
+check("체결 안 되면 그 밤 3번까지 다시 냄(앞 주문은 취소됨)", len(FN.us_orders) == 3 and all(o["left"] == 0 for o in FN.us_orders), f"{len(FN.us_orders)}")
+check("남은 수량은 10분 뒤 다시", trN.S.st["us_jobs"]["2026-12-17"]["status"] == "")
+
+# MSTR 판단 계산(시세 받기와 분리): 미국 장중 봉은 쓰지 않음, 서머타임, 잘못된 환율
+import numpy as np, pandas as pd   # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import live as LV                   # noqa: E402
+days = pd.bdate_range("2025-09-01", "2026-12-18")
+mu = pd.Series(np.linspace(100, 300, len(days)), index=days)
+fxs = pd.Series(1400.0, index=days)
+mu.iloc[-1] = 10.0                                                       # 12-18(금) 장중 값이 폭락처럼 보임
+KSTZ = dt.timezone(dt.timedelta(hours=9))
+s1 = LV.mstr_signal(mu, fxs, dt.datetime(2026, 12, 18, 18, 30, tzinfo=KSTZ))   # 한국 18:30 = 미국 04:30(장 전)
+check("미국 장 전: 전날(12-17) 종가로 판단", s1["asof"] == "2026-12-17" and s1["up"], str(s1["asof"]))
+s2 = LV.mstr_signal(mu, fxs, dt.datetime(2026, 12, 19, 1, 0, tzinfo=KSTZ))     # 한국 01:00 = 미국 11:00(장중)
+check("미국 장중에 계산해도 장중 봉은 안 씀", s2["asof"] == "2026-12-17", str(s2["asof"]))
+s3 = LV.mstr_signal(mu, fxs, dt.datetime(2026, 12, 19, 7, 0, tzinfo=KSTZ))     # 한국 07:00 = 미국 17:00(마감 뒤)
+check("미국 장 마감 뒤: 그날 종가로 판단", s3["asof"] == "2026-12-18" and not s3["up"], str(s3))
+s4 = LV.mstr_signal(mu.loc[:"2026-07-10"], fxs, dt.datetime(2026, 7, 11, 5, 30, tzinfo=KSTZ))   # 여름: 한국 05:30 = 미국 16:30(마감 뒤)
+check("서머타임: 마감 뒤 시각을 맞게 계산", s4["asof"] == "2026-07-10", str(s4["asof"]))
+fx_bad = fxs.copy(); fx_bad.loc["2026-12-17"] = 0.0
+s5 = LV.mstr_signal(mu, fx_bad, dt.datetime(2026, 12, 18, 18, 30, tzinfo=KSTZ))
+check("환율 0(잘못된 값)은 전날 환율로 대신", s5["asof"] == "2026-12-17" and s5["krw"] > 0, str(s5))
+
 print(f"\n결과: 실패 {len(FAIL)}개" + (" → " + ", ".join(FAIL) if FAIL else " — 모두 통과"))
 shutil.rmtree(TMP, ignore_errors=True)
 sys.exit(1 if FAIL else 0)

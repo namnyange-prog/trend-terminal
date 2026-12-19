@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """한 계좌 자동매매 실행기 — 클라우드 서버에서 상주(systemd)하며 한국투자증권 계좌 하나에 주문을 냅니다.
 
-전략(계획 파일의 값을 씀, 지금은 tools/live.py): 한국 돌파 70% + 나스닥100 ETF 30%.
+전략(계획 파일의 값을 씀, 지금은 tools/live.py): 한국 돌파 70% + 나스닥100 ETF 15% + MSTR 15%(미국 장에서 통합증거금으로).
 자본 크기: 주문할 때마다 계좌를 다시 조회해 '자동매매가 관리하는 자산 총평가액 × 비중'으로 정합니다
 (수익·손실·입금이 바로 반영. 사람이 직접 산 종목은 총액에서 빼고 건드리지 않음).
 
@@ -13,7 +13,7 @@
   O~C-10분            장전 작업을 못 한 날(꺼짐·장애)이면 지금이라도 손절가·팔 종목을 장부대로 맞춤
   O+6분               미체결 매수 취소 · 체결분 기록(취소가 확인될 때까지 다시)
   O+10분              남은 현금 → 목표 비중에 모자란 곳(나스닥 ETF·한국 몫 쉬는 돈)부터 채움(입금도 이렇게 반영)
-  O+15분              (매월 첫 거래일·처음 시작한 날) 리밸런싱: 나스닥100 ETF 30 · 한국 몫 70(주식+쉬는 돈)
+  O+15분              (매월 첫 거래일·처음 시작한 날) 리밸런싱: 나스닥100 ETF 15 · MSTR 몫 15(밤에 못 산 몫은 단기채) · 한국 몫 70(주식+쉬는 돈)
   O+40초~C-30초       손절 감시(별도 스레드: 실전 약 3초, 모의 약 10초마다. 다른 작업 중에도 멈추지 않음)
   C-25분              장중 손절·매도로 생긴 현금 → 목표 비중대로
   C+10분              잔고 대조·하루 보고
@@ -1227,8 +1227,9 @@ class Trader:
             return True
 
     def us_due(self) -> dt.date | None:
-        """미국 정규장 10:00~15:30(현지) 사이이고 오늘 밤 작업이 아직이면 미국 날짜."""
-        if "MSTR" not in W or self.S.st["halt"]:
+        """미국 정규장 10:00~15:30(현지) 사이이고 오늘 밤 작업이 아직이면 미국 날짜.
+        멈춤 중에도 돎: 규칙 매도(200일선 아래 → 전량 매도)는 국내 손절처럼 계속하고, 매수·비율 맞춤만 쉼(_job_us에서)."""
+        if "MSTR" not in W:
             return None
         e = self.et_now()
         if not self.us_open_day(e.date()) or not (dt.time(10, 0) <= e.time() < dt.time(15, 30)):
@@ -1286,6 +1287,10 @@ class Trader:
             self.S.log(f"MSTR 몫: 목표 {f * 100:.0f}% · 지금 {cur * 100:.0f}% → 차이 작아 그대로")
             j["status"] = "done"
             return
+        if self.S.st["halt"] and not off:                     # 멈춤: 신규 매수·비율 맞춤은 쉬고, 규칙 매도(전량)만 함
+            self.S.log(f"MSTR 몫: 멈춤 중이라 비율 맞춤(목표 {f * 100:.0f}% · 지금 {cur * 100:.0f}%)은 쉼")
+            j["status"] = "done"
+            return
         px = self.kis.us_price(US_SYM)["last"]
         rate = us.get("rate") or (m["krw"] / m["close_usd"] if m.get("close_usd") else 0)
         if px <= 0 or rate <= 0:
@@ -1294,6 +1299,7 @@ class Trader:
         want_usd = (us["qty"] if off else abs(f - cur) * sleeve / rate / px)
         qty = int(us["sellable"] if off else (min(math.ceil(want_usd), us["sellable"]) if side == "sell" else int(want_usd)))
         done_q, spent = 0, 0.0
+        stuck = ""                                               # 주문 상태를 확인할 수 없으면 그 밤은 더 내지 않음(두 번 사지 않게)
         for rnd in range(3):
             left = qty - done_q
             if left <= 0:
@@ -1314,22 +1320,33 @@ class Trader:
             self.S.journal({"key": key, "stage": "sent", "code": US_SYM, "side": side, "qty": left, "price": lim, "odno": r["odno"]})
             time.sleep(90)
             fl = [x for x in self.kis.us_fills(ud) if x["odno"] == r["odno"]]
-            got = fl[0]["filled"] if fl else 0
+            if not fl:
+                # 방금 낸 주문이 주문 목록에 안 보임 → 체결·미체결을 알 수 없음. 미국 지정가 주문은 그날 장 끝에 사라지고,
+                # 다음 밤에 실제 잔고로 다시 계산하므로 오늘 밤은 여기서 멈춤.
+                stuck = f"주문({r['odno']})을 주문 목록에서 확인하지 못함"
+                break
+            got = fl[0]["filled"]
             done_q += got
-            spent += got * (fl[0]["avg"] if fl and fl[0]["avg"] else lim)
-            if fl and fl[0]["left"] > 0:
+            spent += got * (fl[0]["avg"] if fl[0]["avg"] else lim)
+            if fl[0]["left"] > 0:
                 try:
                     self.kis.us_cancel(US_SYM, r["odno"], fl[0]["left"])
                 except KISError as e:
                     self.S.log(f"MSTR 미체결 취소 실패: {e}")
                 time.sleep(10)
+                still = [x for x in self.kis.us_fills(ud) if x["odno"] == r["odno"] and x["left"] > 0]
+                if still:                                        # 취소가 안 됨 → 남은 주문이 살아 있으니 더 내면 두 번 삼
+                    stuck = f"미체결 주문({r['odno']}) 취소가 확인되지 않음({still[0]['left']}주 남음)"
+                    break
             px = self.kis.us_price(US_SYM)["last"] or px
         j["status"] = "done"
         why = "200일선 아래 → 전부 매도" if off else f"몫 안 비율 {cur * 100:.0f}% → 목표 {f * 100:.0f}%"
         self.tell(f"🇺🇸 MSTR {'매수' if side == 'buy' else '매도'} {done_q}/{qty}주 (평균 ${spent / done_q:,.2f})" if done_q else
                   f"🇺🇸 MSTR {'매수' if side == 'buy' else '매도'} 주문 {qty}주 → 체결 없음(다음 밤 다시)")
-        self.S.log(f"MSTR {side} {done_q}/{qty}주 · {why}")
-        if done_q < qty and qty > 0:
+        self.S.log(f"MSTR {side} {done_q}/{qty}주 · {why}" + (f" · {stuck} → 오늘 밤은 더 내지 않음" if stuck else ""))
+        if stuck:
+            self.alert_once(f"us_stuck{ud}", f"⚠ MSTR {stuck} → 오늘 밤은 더 주문하지 않습니다. 다음 밤 실제 잔고로 다시 맞춥니다.")
+        elif done_q < qty and qty > 0:
             j["status"] = ""                                     # 남은 수량은 10분 뒤 다시(최대 4번)
 
     def rebalance_day(self, d: dt.date) -> bool:

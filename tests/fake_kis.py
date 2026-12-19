@@ -12,6 +12,7 @@ class FakeKIS:
         s.px = {"133690": 150000, "411060": 30000, "153130": 110000, "069500": 40000}
         s.sd = {}; s.oprc = {}; s.orders = []; s.n = 0; s.locked = set(); s.reject = set(); s.cancel_fail = set(); s.open = True
         s.us_px = 300.0; s.rate = 1400.0; s.us_hold = 0; s.usd = 0.0; s.us_orders = []; s.us_fail = False; s.us_fillable = True; s.margin = True
+        s.us_hidden = False; s.us_cancel_stuck = False      # 시험: 주문 목록에 안 보임 / 취소가 안 먹힘
     def token(s): return "t"
     def renew(s): return None
     def price(s, c):
@@ -93,11 +94,12 @@ class FakeKIS:
             return {"odno": o["odno"], "orgno": "", "time": ""}
     def us_cancel(s, sym, odno, qty):
         with s.lock:
+            if s.us_cancel_stuck: return {}
             for o in s.us_orders:
                 if o["odno"] == odno: o["left"] = 0
             return {}
     def us_fills(s, day):
-        with s.lock: return [dict(o) for o in s.us_orders]
+        with s.lock: return [] if s.us_hidden else [dict(o) for o in s.us_orders]
 
 def make(home, clock=None):
     os.environ.update(AUTOTRADE_HOME=home, KIS_ENV="paper", KIS_APP_KEY="x", KIS_APP_SECRET="y", KIS_CANO="12345678")

@@ -8,3 +8,4 @@ __pycache__/
 .venv/
 autotrade/
 kis_token.json
+research/data/
