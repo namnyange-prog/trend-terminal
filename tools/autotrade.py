@@ -710,7 +710,9 @@ class Trader:
         qtys = {int(qty)} | {int(r["qty"]) for r in J if r.get("key") == key and r.get("stage") == "intent"}     # 다시 시도하며 수량이 바뀌었을 수 있음
         for f in self.kis.fills(today()):
             if f["code"] == code and f["side"] == side and f["qty"] in qtys and f["odno"] not in known and not f["orig"]:
-                self.S.journal({"key": key, "ok": True, "odno": f["odno"], "orgno": f["orgno"], "recovered": True})
+                job, _, _, why = (key.split("|", 3) + ["", "", "", ""])[:4]     # 오늘 산 종목·자금 마련 판단이 이 기록도 세도록 작업·종목·방향을 함께 남김
+                self.S.journal({"key": key, "job": job, "code": code, "side": side, "why": why, "qty": int(f["qty"]),
+                                "ok": True, "odno": f["odno"], "orgno": f["orgno"], "recovered": True})
                 self.S.log(f"끊겼던 주문 확인: {key} → {f['odno']}")
                 return {"odno": f["odno"], "orgno": f["orgno"]}
         return None

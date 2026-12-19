@@ -338,6 +338,9 @@ def lost_reply():
         buys = [o for o in F.orders if o["side"] == "buy"]
         check(f"목록이 {lag}번 늦게 떠도 매수는 한 번", len(buys) == 1 and F.hold.get("111111") == 100,
               f"주문 {[(o['odno'], o['qty']) for o in buys]}")
+        rec = [r for r in tr.S.today_journal() if r.get("recovered")]
+        check(f"목록이 {lag}번 늦게 떠 찾은 매수도 '오늘 산 종목'으로 셈",
+              any(r.get("job") == "buys" and r.get("side") == "buy" and r.get("code") == "111111" for r in rec), str(rec))
         st["hide"] = 0
         tr.adopt_orphans()
         check(f"목록이 {lag}번 늦게 떠도 손절 감시에 들어감", "111111" in tr.S.st["pending"] or (res and res.get("odno") == "O1"),
