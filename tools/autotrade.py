@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """한 계좌 자동매매 실행기 — 클라우드 서버에서 상주(systemd)하며 한국투자증권 계좌 하나에 주문을 냅니다.
 
-전략(계획 파일의 값을 씀, 지금은 tools/live.py): 한국 돌파 70% + 나스닥100 ETF 15% + MSTR 15%(미국 장, 밤에 통합증거금으로 매매).
+전략(계획 파일의 값을 씀, 지금은 tools/live.py): 한국 돌파 70% + 나스닥100 ETF 15% + MSTR 15%(미국 장에서 통합증거금으로).
 자본 크기: 주문할 때마다 계좌를 다시 조회해 '자동매매가 관리하는 자산 총평가액 × 비중'으로 정합니다
 (수익·손실·입금이 바로 반영. 사람이 직접 산 종목은 총액에서 빼고 건드리지 않음).
 
@@ -13,7 +13,7 @@
   O~C-10분            장전 작업을 못 한 날(꺼짐·장애)이면 지금이라도 손절가·팔 종목을 장부대로 맞춤
   O+6분               미체결 매수 취소 · 체결분 기록(취소가 확인될 때까지 다시)
   O+10분              남은 현금 → 목표 비중에 모자란 곳(나스닥 ETF·한국 몫 쉬는 돈)부터 채움(입금도 이렇게 반영)
-  O+15분              (매월 첫 거래일·처음 시작한 날) 리밸런싱: 나스닥100 ETF 15 · 한국 몫 70(주식+쉬는 돈) · MSTR 몫 중 미국에 안 들어간 돈은 단기채 ETF
+  O+15분              (매월 첫 거래일·처음 시작한 날) 리밸런싱: 나스닥100 ETF 15 · MSTR 몫 15(밤에 못 산 몫은 단기채) · 한국 몫 70(주식+쉬는 돈)
   O+40초~C-30초       손절 감시(별도 스레드: 실전 약 3초, 모의 약 10초마다. 다른 작업 중에도 멈추지 않음)
   C-25분              장중 손절·매도로 생긴 현금 → 목표 비중대로
   C+10분              잔고 대조·하루 보고
@@ -64,6 +64,7 @@ PROBE = "069500"              # 개장 확인용(KODEX 200)
 MAX_STOCK_PCT = 0.16          # 종목 하나 매수 한도: 관리 자산의 16%(모델 최대 = 한국 몫 70% × 20% = 14%)
 MAX_ETF_PCT = 0.90            # ETF 주문 하나 한도: 관리 자산의 90%(처음 시작한 날 단기채 = 한국 몫 쉬는 돈 69% + MSTR 몫 15% ≈ 84%를 한 번에 사는 경우)
 MAX_ORDERS_DAY = 60            # 매수·ETF 주문 한도(손절·규칙 매도는 이 한도에 걸리지 않음)
+TOPUP_KEEP = 15                # 장중 10분마다 채우기는 한도에서 이만큼을 남기고 멈춤(마감 전 배분·다른 작업 몫)
 SELL_WAIT = (3, 3, 10, 30, 60, 120)   # 팔아야 할 종목이 안 팔리면 이 간격(초)으로 팔릴 때까지 계속
 HOME = Path(os.environ.get("AUTOTRADE_HOME", str(Path.home() / "autotrade")))
 EXTRA_CLOSED = {dt.date(2026, 6, 3)}          # 달력 라이브러리가 모를 수 있는 휴장(실전은 증권사 휴장일 조회가 우선)
@@ -1230,8 +1231,9 @@ class Trader:
             return True
 
     def us_due(self) -> dt.date | None:
-        """미국 정규장 10:00~15:30(현지) 사이이고 오늘 밤 작업이 아직이면 미국 날짜."""
-        if "MSTR" not in W or self.S.st["halt"]:
+        """미국 정규장 10:00~15:30(현지) 사이이고 오늘 밤 작업이 아직이면 미국 날짜.
+        멈춤 중에도 돎: 규칙 매도(200일선 아래 → 전량 매도)는 국내 손절처럼 계속하고, 매수·비율 맞춤만 쉼(_job_us에서)."""
+        if "MSTR" not in W:
             return None
         e = self.et_now()
         if not self.us_open_day(e.date()) or not (dt.time(10, 0) <= e.time() < dt.time(15, 30)):
@@ -1289,6 +1291,10 @@ class Trader:
             self.S.log(f"MSTR 몫: 목표 {f * 100:.0f}% · 지금 {cur * 100:.0f}% → 차이 작아 그대로")
             j["status"] = "done"
             return
+        if self.S.st["halt"] and not off:                     # 멈춤: 신규 매수·비율 맞춤은 쉬고, 규칙 매도(전량)만 함
+            self.S.log(f"MSTR 몫: 멈춤 중이라 비율 맞춤(목표 {f * 100:.0f}% · 지금 {cur * 100:.0f}%)은 쉼")
+            j["status"] = "done"
+            return
         px = self.kis.us_price(US_SYM)["last"]
         rate = us.get("rate") or (m["krw"] / m["close_usd"] if m.get("close_usd") else 0)
         if px <= 0 or rate <= 0:
@@ -1297,6 +1303,7 @@ class Trader:
         want_usd = (us["qty"] if off else abs(f - cur) * sleeve / rate / px)
         qty = int(us["sellable"] if off else (min(math.ceil(want_usd), us["sellable"]) if side == "sell" else int(want_usd)))
         done_q, spent = 0, 0.0
+        stuck = ""                                               # 주문 상태를 확인할 수 없으면 그 밤은 더 내지 않음(두 번 사지 않게)
         for rnd in range(3):
             left = qty - done_q
             if left <= 0:
@@ -1317,22 +1324,39 @@ class Trader:
             self.S.journal({"key": key, "stage": "sent", "code": US_SYM, "side": side, "qty": left, "price": lim, "odno": r["odno"]})
             time.sleep(90)
             fl = [x for x in self.kis.us_fills(ud) if x["odno"] == r["odno"]]
-            got = fl[0]["filled"] if fl else 0
-            done_q += got
-            spent += got * (fl[0]["avg"] if fl and fl[0]["avg"] else lim)
-            if fl and fl[0]["left"] > 0:
+            if not fl:
+                # 방금 낸 주문이 주문 목록에 안 보임 → 체결·미체결을 알 수 없음. 미국 지정가 주문은 그날 장 끝에 사라지고,
+                # 다음 밤에 실제 잔고로 다시 계산하므로 오늘 밤은 여기서 멈춤.
+                stuck = f"주문({r['odno']})을 주문 목록에서 확인하지 못함"
+                break
+            o = fl[0]
+            if o["left"] > 0:
                 try:
-                    self.kis.us_cancel(US_SYM, r["odno"], fl[0]["left"])
+                    self.kis.us_cancel(US_SYM, r["odno"], o["left"])
                 except KISError as e:
                     self.S.log(f"MSTR 미체결 취소 실패: {e}")
                 time.sleep(10)
+                # 취소 뒤 다시 읽은 값으로 체결 수량을 셈: 읽은 뒤 취소가 닿기 전에 더 체결된 몫을 빼먹으면 다음 회차가 그만큼 더 삼(매도면 가진 것보다 더 팔려다 거절)
+                fl2 = [x for x in self.kis.us_fills(ud) if x["odno"] == r["odno"]]
+                if fl2:
+                    o = fl2[0]
+                if not fl2 or o["left"] > 0:                     # 취소가 확인 안 됨 → 남은 주문이 살아 있을 수 있으니 더 내면 두 번 삼
+                    stuck = (f"미체결 주문({r['odno']}) 취소가 확인되지 않음({o['left']}주 남음)" if fl2 else
+                             f"미체결 주문({r['odno']}) 취소 뒤 주문 목록에서 확인하지 못함")
+            got = o["filled"]
+            done_q += got
+            spent += got * (o["avg"] if o["avg"] else lim)
+            if stuck:
+                break
             px = self.kis.us_price(US_SYM)["last"] or px
         j["status"] = "done"
         why = "200일선 아래 → 전부 매도" if off else f"몫 안 비율 {cur * 100:.0f}% → 목표 {f * 100:.0f}%"
         self.tell(f"🇺🇸 MSTR {'매수' if side == 'buy' else '매도'} {done_q}/{qty}주 (평균 ${spent / done_q:,.2f})" if done_q else
                   f"🇺🇸 MSTR {'매수' if side == 'buy' else '매도'} 주문 {qty}주 → 체결 없음(다음 밤 다시)")
-        self.S.log(f"MSTR {side} {done_q}/{qty}주 · {why}")
-        if done_q < qty and qty > 0:
+        self.S.log(f"MSTR {side} {done_q}/{qty}주 · {why}" + (f" · {stuck} → 오늘 밤은 더 내지 않음" if stuck else ""))
+        if stuck:
+            self.alert_once(f"us_stuck{ud}", f"⚠ MSTR {stuck} → 오늘 밤은 더 주문하지 않습니다. 다음 밤 실제 잔고로 다시 맞춥니다.")
+        elif done_q < qty and qty > 0:
             j["status"] = ""                                     # 남은 수량은 10분 뒤 다시(최대 4번)
 
     def rebalance_day(self, d: dt.date) -> bool:
@@ -1699,7 +1723,14 @@ class Trader:
                 and time.time() - getattr(self, "_topup_t", 0) >= 600):
             self._topup_t = time.time()                       # 장중 10분마다: 모자란 비중 채우기(부분 체결·멈춤·재시작·입금 뒤에도 목표로)
             try:
-                self.job_sweep("채우기")
+                if self.S.st["orders_day"].get(str(d), 0) >= MAX_ORDERS_DAY - TOPUP_KEEP:
+                    # 모의투자처럼 아주 조금씩 체결되면 취소·다시 내기가 하루 주문 수 한도를 다 써서 '한도' 경고가 뜨고 마감 전 배분도 막힘 → 남은 몫은 그쪽에 남김
+                    if self.S.st.get("topup_cap") != str(d):
+                        with self.S.lock:
+                            self.S.st["topup_cap"] = str(d)
+                        self.S.log("채우기: 오늘 주문 수가 많아 10분마다 채우기를 멈춤(마감 전 배분·손절용 몫을 남김)")
+                else:
+                    self.job_sweep("채우기")
             except Exception as e:  # noqa: BLE001
                 self.S.log(f"채우기 오류(10분 뒤 다시): {e!r}")
             n = now_kst()

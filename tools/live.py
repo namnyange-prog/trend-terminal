@@ -4,8 +4,7 @@
   · 한국 돌파 몫 70% — B:E1|ABC|M|XTM|1|V|L4|I:GLEM|S:EN0|DDT|RG:BS2|YB7H|NOM
       (신용 없이 · 최근 분기 영업이익이 전년보다 줄어든 종목 제외 · 쉬는 돈은 월말에 금이 200일선 위면 금 ETF, 아니면 단기채 ETF)
   · 나스닥100 ETF 15% — 매월 첫 거래일 목표 비중으로 리밸런싱
-  · MSTR 15% — 미국 종가 기준 200일선 위면 보유, 최근 60일 출렁임이 연 90%를 넘으면 그만큼 덜(MSTR_RULE).
-      실행기가 밤(미국 장)에 통합증거금으로 맞춤. 몫 중 MSTR에 안 들어간 돈은 단기채 ETF
+  · MSTR 15% — 원화 환산 200일선 위면 보유(출렁임 연 90% 넘으면 그만큼 덜), 아니면 단기채. 미국 장에서 통합증거금으로 매매
   모든 비중은 그날 계좌 총평가액 대비(자본 크기는 매일 실제 잔고로 새로 잡음).
 비중은 모두 '계좌 총액 대비 %'로만 냅니다(금액·계좌 정보는 이 저장소에 두지 않음). 실제 수량 = 계좌 총액 × 비중 ÷ 가격.
 
@@ -334,26 +333,39 @@ def build_message(plan: dict, names: dict, next_day: dt.date, rebalance: bool, i
     return "\n".join(L)
 
 
-def mstr_state(now: dt.datetime) -> dict:
-    """MSTR 몫 판단(미국 장 마감 종가 기준): 원화 환산 MSTR이 200일선 위면 보유, 최근 60일 출렁임이 연 90%를 넘으면 90/출렁임 만큼만.
-    f = 몫 안에서 MSTR 비율(0~1). 실행기가 오늘 밤 미국 장에서 이 비율에 맞춤(10%p 넘게 틀어졌을 때만)."""
-    import yfinance as yf
-    R = MSTR_RULE
-    px = yf.download([R["sym"], "KRW=X"], start=(now - dt.timedelta(days=500)).strftime("%Y-%m-%d"), auto_adjust=True, progress=False)["Close"]
-    m = px[R["sym"]].dropna()
-    fx = px["KRW=X"].reindex(m.index.union(px["KRW=X"].dropna().index)).ffill().reindex(m.index)
-    cut = pd.Timestamp(now.astimezone(dt.timezone(dt.timedelta(hours=-4))).date())   # 시험(--now)일 때 그때까지 나온 종가만
-    k = (m * fx).dropna()
-    k = k[k.index < cut + pd.Timedelta(days=1)]
+def mstr_signal(m: pd.Series, fx: pd.Series, now: dt.datetime, rule: dict | None = None) -> dict:
+    """MSTR 몫 판단(계산만, 시세는 받아 둔 것): 원화 환산 MSTR이 200일선 위면 보유, 최근 60일 출렁임이 연 90%를 넘으면 90/출렁임 만큼만.
+    m = MSTR 달러 종가, fx = 원/달러. 미국 장이 아직 안 끝난 날의 봉(장중 값)은 쓰지 않음 — 마감 종가로만 판단."""
+    from zoneinfo import ZoneInfo
+    R = rule or MSTR_RULE
+    m = m.dropna()
+    fxd = fx.dropna()
+    fxd = fxd[fxd > 0]
+    f2 = fxd.reindex(m.index.union(fxd.index)).ffill().reindex(m.index)
+    et = now.astimezone(ZoneInfo("America/New_York"))
+    closed = et.time() >= dt.time(16, 15)                          # 미국 정규장 마감(16:00) 뒤 15분 여유
+    last_ok = pd.Timestamp(et.date()) if closed else pd.Timestamp(et.date()) - pd.Timedelta(days=1)
+    k = (m * f2).dropna()
+    k = k[k.index <= last_ok]
     if len(k) < R["ma"] + 5:
         raise RuntimeError(f"MSTR 시세 부족({len(k)}일)")
     sma = float(k.rolling(R["ma"]).mean().iloc[-1])
     vol = float(k.pct_change().iloc[-R["vol_n"]:].std() * np.sqrt(252))
+    if not (vol == vol and sma == sma and sma > 0):
+        raise RuntimeError("MSTR 이평·출렁임 계산 불가")
     up = float(k.iloc[-1]) > sma
     scale = min(1.0, R["vol_tgt"] / vol) if vol > 0 else 1.0
     return {"asof": str(k.index[-1].date()), "close_usd": round(float(m.loc[k.index[-1]]), 2), "krw": round(float(k.iloc[-1])), "sma200": round(sma),
             "gap": round(float(k.iloc[-1]) / sma - 1, 4), "up": up, "vol60": round(vol, 3), "scale": round(scale, 3), "f": round(scale if up else 0.0, 3),
             "band": R["band"], "sym": R["sym"]}
+
+
+def mstr_state(now: dt.datetime) -> dict:
+    """MSTR 몫 판단(미국 장 마감 종가 기준). f = 몫 안에서 MSTR 비율(0~1). 실행기가 오늘 밤 미국 장에서 이 비율에 맞춤(10%p 넘게 틀어졌을 때만)."""
+    import yfinance as yf
+    R = MSTR_RULE
+    px = yf.download([R["sym"], "KRW=X"], start=(now - dt.timedelta(days=500)).strftime("%Y-%m-%d"), auto_adjust=True, progress=False)["Close"]
+    return mstr_signal(px[R["sym"]], px["KRW=X"], now, R)
 
 
 def send_telegram(text: str) -> bool:
@@ -477,7 +489,7 @@ def main() -> int:
         plan["mstr"] = mstr_state(now)
     except Exception as e:  # noqa: BLE001
         plan["mstr"] = None
-        log(f"  ! MSTR 판단 실패: {e!r} → 실행기는 MSTR 몫을 바꾸지 않음")
+        log(f"  ! MSTR 판단 실패: {e!r} → 이 계획엔 MSTR 판단 없음(실행기는 5일 안의 가장 최근 판단을 쓰고, 없으면 MSTR 몫을 그대로 둠)")
     sim_idle = plan.get("idle_hold_sim")
     plan["kr_idle"] = "GOLD" if sim_idle else "BOND"
     if gold is not None and sim_idle is not None and gold["hold"] != sim_idle:
