@@ -175,6 +175,20 @@ trN.job_us(trN.us_due())
 check("체결 안 되면 그 밤 3번까지 다시 냄(앞 주문은 취소됨)", len(FN.us_orders) == 3 and all(o["left"] == 0 for o in FN.us_orders), f"{len(FN.us_orders)}")
 check("남은 수량은 10분 뒤 다시", trN.S.st["us_jobs"]["2026-12-17"]["status"] == "")
 
+# 일부 체결 + 취소가 닿기 직전 더 체결 → 그 몫까지 세어 목표보다 더 사지 않음
+trP, _, _ = setup("mP", 0.9)
+FP = trP.kis
+FP.us_partial = 10; FP.us_fill_on_cancel = 5
+goal = int(0.9 * 0.15 * total(trP) / (300 * 1400))
+trP.job_us(trP.us_due())
+check("취소 직전 체결분까지 세어 목표 수량을 넘겨 사지 않음", FP.us_hold == goal, f"{FP.us_hold}주 vs 목표 {goal}주 · 주문 {[o['qty'] for o in FP.us_orders]}")
+trS, _, _ = setup("mS", 0.0)
+FS = trS.kis
+FS.us_hold = 40; FS.cash -= 40 * 300 * 1400
+FS.us_partial = 10; FS.us_fill_on_cancel = 5
+trS.job_us(trS.us_due())
+check("전량 매도도 일부 체결·취소 직전 체결이 섞여도 다 팖(더 팔려다 거절 없음)", FS.us_hold == 0 and all(o["qty"] <= 40 for o in FS.us_orders), f"남은 {FS.us_hold}주 · 주문 {[o['qty'] for o in FS.us_orders]}")
+
 # MSTR 판단 계산(시세 받기와 분리): 미국 장중 봉은 쓰지 않음, 서머타임, 잘못된 환율
 import numpy as np, pandas as pd   # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))

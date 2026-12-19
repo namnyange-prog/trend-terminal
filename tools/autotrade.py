@@ -1325,19 +1325,25 @@ class Trader:
                 # 다음 밤에 실제 잔고로 다시 계산하므로 오늘 밤은 여기서 멈춤.
                 stuck = f"주문({r['odno']})을 주문 목록에서 확인하지 못함"
                 break
-            got = fl[0]["filled"]
-            done_q += got
-            spent += got * (fl[0]["avg"] if fl[0]["avg"] else lim)
-            if fl[0]["left"] > 0:
+            o = fl[0]
+            if o["left"] > 0:
                 try:
-                    self.kis.us_cancel(US_SYM, r["odno"], fl[0]["left"])
+                    self.kis.us_cancel(US_SYM, r["odno"], o["left"])
                 except KISError as e:
                     self.S.log(f"MSTR 미체결 취소 실패: {e}")
                 time.sleep(10)
-                still = [x for x in self.kis.us_fills(ud) if x["odno"] == r["odno"] and x["left"] > 0]
-                if still:                                        # 취소가 안 됨 → 남은 주문이 살아 있으니 더 내면 두 번 삼
-                    stuck = f"미체결 주문({r['odno']}) 취소가 확인되지 않음({still[0]['left']}주 남음)"
-                    break
+                # 취소 뒤 다시 읽은 값으로 체결 수량을 셈: 읽은 뒤 취소가 닿기 전에 더 체결된 몫을 빼먹으면 다음 회차가 그만큼 더 삼(매도면 가진 것보다 더 팔려다 거절)
+                fl2 = [x for x in self.kis.us_fills(ud) if x["odno"] == r["odno"]]
+                if fl2:
+                    o = fl2[0]
+                if not fl2 or o["left"] > 0:                     # 취소가 확인 안 됨 → 남은 주문이 살아 있을 수 있으니 더 내면 두 번 삼
+                    stuck = (f"미체결 주문({r['odno']}) 취소가 확인되지 않음({o['left']}주 남음)" if fl2 else
+                             f"미체결 주문({r['odno']}) 취소 뒤 주문 목록에서 확인하지 못함")
+            got = o["filled"]
+            done_q += got
+            spent += got * (o["avg"] if o["avg"] else lim)
+            if stuck:
+                break
             px = self.kis.us_price(US_SYM)["last"] or px
         j["status"] = "done"
         why = "200일선 아래 → 전부 매도" if off else f"몫 안 비율 {cur * 100:.0f}% → 목표 {f * 100:.0f}%"

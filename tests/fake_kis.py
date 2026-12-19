@@ -13,6 +13,7 @@ class FakeKIS:
         s.sd = {}; s.oprc = {}; s.orders = []; s.n = 0; s.locked = set(); s.reject = set(); s.cancel_fail = set(); s.open = True
         s.us_px = 300.0; s.rate = 1400.0; s.us_hold = 0; s.usd = 0.0; s.us_orders = []; s.us_fail = False; s.us_fillable = True; s.margin = True
         s.us_hidden = False; s.us_cancel_stuck = False      # 시험: 주문 목록에 안 보임 / 취소가 안 먹힘
+        s.us_partial = 0; s.us_fill_on_cancel = 0             # 시험: 주문 때 이만큼만 체결 / 취소가 닿기 직전에 이만큼 더 체결
     def token(s): return "t"
     def renew(s): return None
     def price(s, c):
@@ -86,17 +87,23 @@ class FakeKIS:
             o = {"odno": f"U{s.n}", "code": sym, "side": side, "qty": qty, "filled": 0, "avg": 0.0, "left": qty, "price": price, "status": "", "reject": ""}
             s.us_orders.append(o)
             if s.us_fillable and ((side == "buy" and price >= s.us_px) or (side == "sell" and price <= s.us_px)):
-                o["filled"], o["left"], o["avg"] = qty, 0, s.us_px
-                if side == "buy":
-                    usd_use = min(s.usd, qty * s.us_px); s.usd -= usd_use; s.cash -= (qty * s.us_px - usd_use) * s.rate; s.us_hold += qty
-                else:
-                    s.us_hold -= qty; s.usd += qty * s.us_px
+                s._us_fill(o, min(qty, s.us_partial) if s.us_partial else qty)
             return {"odno": o["odno"], "orgno": "", "time": ""}
+    def _us_fill(s, o, q):
+        q = min(q, o["left"])
+        if q <= 0: return
+        o["filled"] += q; o["left"] -= q; o["avg"] = s.us_px
+        if o["side"] == "buy":
+            usd_use = min(s.usd, q * s.us_px); s.usd -= usd_use; s.cash -= (q * s.us_px - usd_use) * s.rate; s.us_hold += q
+        else:
+            s.us_hold -= q; s.usd += q * s.us_px
     def us_cancel(s, sym, odno, qty):
         with s.lock:
             if s.us_cancel_stuck: return {}
             for o in s.us_orders:
-                if o["odno"] == odno: o["left"] = 0
+                if o["odno"] == odno:
+                    s._us_fill(o, s.us_fill_on_cancel)        # 취소가 닿기 전에 체결된 몫(실제 장에서 흔함)
+                    o["left"] = 0
             return {}
     def us_fills(s, day):
         with s.lock: return [] if s.us_hidden else [dict(o) for o in s.us_orders]
