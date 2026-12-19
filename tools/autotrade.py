@@ -710,7 +710,9 @@ class Trader:
         qtys = {int(qty)} | {int(r["qty"]) for r in J if r.get("key") == key and r.get("stage") == "intent"}     # 다시 시도하며 수량이 바뀌었을 수 있음
         for f in self.kis.fills(today()):
             if f["code"] == code and f["side"] == side and f["qty"] in qtys and f["odno"] not in known and not f["orig"]:
-                self.S.journal({"key": key, "ok": True, "odno": f["odno"], "orgno": f["orgno"], "recovered": True})
+                job, _, _, why = (key.split("|", 3) + ["", "", "", ""])[:4]     # 오늘 산 종목·자금 마련 판단이 이 기록도 세도록 작업·종목·방향을 함께 남김
+                self.S.journal({"key": key, "job": job, "code": code, "side": side, "why": why, "qty": int(f["qty"]),
+                                "ok": True, "odno": f["odno"], "orgno": f["orgno"], "recovered": True})
                 self.S.log(f"끊겼던 주문 확인: {key} → {f['odno']}")
                 return {"odno": f["odno"], "orgno": f["orgno"]}
         return None
@@ -726,8 +728,9 @@ class Trader:
             self.S.log(f"이미 낸 주문: {key}")
             fail.append(KISError("DUP", "이미 낸 주문"))
             return None
-        if any(r.get("key") == key and r.get("stage") == "intent" for r in J) and not done and not self.dry:
-            got = self.find_sent(key, code, side, qty)                # 보내다 끊긴 주문: 증권사 주문 목록에서 찾기
+        unsure = any(r.get("unsure") for r in done)                   # 앞서 응답이 끊겨 접수 여부를 끝내 확인 못 한 주문이 있음
+        if any(r.get("key") == key and r.get("stage") == "intent" for r in J) and (not done or unsure) and not self.dry:
+            got = self.find_sent(key, code, side, qty)                # 보내다 끊긴 주문: 증권사 주문 목록에서 찾기(늦게 나타났을 수 있음)
             if got:
                 return got
         with self.S.lock:
@@ -761,9 +764,9 @@ class Trader:
         except KISError as e:
             fail.append(e)
             if e.code == "NET":                                       # 응답이 끊김 → 접수됐을 수 있으니 다시 보내지 않고 주문 목록에서 확인
-                seen = False
-                for _ in range(3):
-                    time.sleep(2)
+                seen = False                                          # 혼잡하면 주문 목록에 늦게 뜸 → 약 30초 동안 찾음(못 찾아도 다음 시도 때 먼저 다시 찾음)
+                for _ in range(10):
+                    time.sleep(3)
                     try:
                         got = self.find_sent(key, code, side, qty)
                         seen = True
@@ -775,6 +778,9 @@ class Trader:
                 if not seen:                                          # 조회도 안 됨 → '보내는 중'으로 남겨 다음 시도 때 먼저 찾아봄
                     self.S.log(f"주문 접수 확인 못 함 {side} {code}: {e}")
                     return None
+                self._note(dict(rec, ok=False, err=str(e), unsure=True))  # 목록에 아직 없음 → 다음 시도 때 다시 보내기 전에 먼저 찾아봄
+                self.S.log(f"주문 접수 확인 못 함 {side} {code}: {e} — 약 30초 동안 목록에 없어 안 들어간 것으로 봄(다시 내기 전에 한 번 더 찾음)")
+                return None
             self._note(dict(rec, ok=False, err=str(e)))
             self.S.log(f"주문 실패 {side} {code}: {e}")
             if not transient(e):                                      # 잠깐의 장애는 부른 쪽이 다시 시도하고, 끝내 안 되면 거기서 알림
@@ -1890,7 +1896,7 @@ def check(order_test: bool = False) -> int:
             up = tr.kis.us_price(US_SYM)["last"]
             ub = tr.kis.us_balance()
             uq = tr.kis.us_buyable(US_SYM, up) if up else 0
-            print(f"  ✓ 미국 MSTR: 현재가 ${up:,.2f} · 보유 {ub['holdings'].get(US_SYM, {}).get('qty', 0)}주 · 지금 살 수 있는 수량 {uq}주")
+            print(f"  ✓ 미국 MSTR: 현재가 ${up:,.2f} · 보유 {ub['holdings'].get(US_SYM, {}).get('qty', 0)}주 · 달러 예수금 ${ub['usd_cash']:,.2f} · 지금 살 수 있는 수량 {uq}주")
             if uq == 0:
                 print("    ⚠ 살 수 있는 수량 0 → 해외주식 거래·통합증거금 신청을 확인하세요(밤에 MSTR을 원화로 삽니다)")
         except Exception as e:  # noqa: BLE001
