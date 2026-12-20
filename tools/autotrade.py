@@ -21,6 +21,7 @@
 가격 기준: 액면분할·권리락 등으로 모델 종가와 증권사 기준가가 다르면 그 비율로 손절가를 맞춤(신호 뒤 바뀐 종목은 사지 않음).
 
 안전장치: 모의투자 기본(KIS_ENV=paper) · 실전은 ALLOW_REAL=yes 필요 · 텔레그램 /멈춤(신규 매수·리밸런싱 중지, 손절·규칙 매도는 계속)
+· 텔레그램 /대시보드: 단추로 요약·보유·손익·주문·신호·오류·설정을 보는 메시지 한 장(멈춤·재개는 확인 단추로만, tools/tg_dash.py)
 · 작업은 하루 한 번(증권사·통신 장애면 시간 안에서 될 때까지, 그 밖의 오류는 최대 3번) · 주문 전에 '보내는 중' 기록 → 재시작·끊김에도 같은 주문 두 번 안 냄
 · 주문 하나·하루 주문 수 한도 · 작업 오류 5번 연속이면 자동 멈춤 · 휴장일은 증권사 휴장일 조회(실전) + 개장 확인
 · 오래된 계획(전 개장일 종가 기준이 아닌 것)으로는 주문하지 않음 · 모의투자와 실전은 기록을 따로 둠(계좌별 폴더)
@@ -52,6 +53,7 @@ import requests
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from kis import KIS, KISError, ceil_tick, env_config, floor_tick, tick_etf, transient  # noqa: E402
+import tg_dash as TD  # noqa: E402
 
 KST = dt.timezone(dt.timedelta(hours=9))
 W = {"KR": 0.70, "NDX": 0.15, "MSTR": 0.15}   # tools/live.py와 같음(계획 파일 값을 우선). MSTR = 미국 주식(통합증거금으로 원화 매수)
@@ -66,6 +68,7 @@ MAX_ETF_PCT = 0.90            # ETF 주문 하나 한도: 관리 자산의 90%(�
 MAX_ORDERS_DAY = 60            # 매수·ETF 주문 한도(손절·규칙 매도는 이 한도에 걸리지 않음)
 TOPUP_KEEP = 15                # 장중 10분마다 채우기는 한도에서 이만큼을 남기고 멈춤(마감 전 배분·다른 작업 몫)
 SELL_WAIT = (3, 3, 10, 30, 60, 120)   # 팔아야 할 종목이 안 팔리면 이 간격(초)으로 팔릴 때까지 계속
+UNSURE_POLLS = 2               # 응답이 끊겨 접수 여부를 모르는 매수: 다시 내기 전에 주문 목록을 이만큼 더(3초 간격) 찾고, 그래도 없으면 잔고를 봄(체결됐으면 잔고에 있음)
 HOME = Path(os.environ.get("AUTOTRADE_HOME", str(Path.home() / "autotrade")))
 EXTRA_CLOSED = {dt.date(2026, 6, 3)}          # 달력 라이브러리가 모를 수 있는 휴장(실전은 증권사 휴장일 조회가 우선)
 FIXED_CLOSED = ((1, 1), (3, 1), (5, 1), (5, 5), (6, 6), (8, 15), (10, 3), (10, 9), (12, 25), (12, 31))   # 양력 고정 휴장일
@@ -733,6 +736,10 @@ class Trader:
             got = self.find_sent(key, code, side, qty)                # 보내다 끊긴 주문: 증권사 주문 목록에서 찾기(늦게 나타났을 수 있음)
             if got:
                 return got
+            if side == "buy" and unsure:                              # 매수는 다시 내기 전에 더 확인(목록이 30초 넘게 늦으면 두 번 사던 틈을 막음)
+                got = self.recheck_unsure_buy(key, code, qty, meta or {}, fail)
+                if got is not None:
+                    return got or None
         with self.S.lock:
             n_day = self.S.st["orders_day"].get(str(today()), 0)
             must = side == "sell" and job in ("monitor", "preopen")    # 꼭 팔아야 하는 주문은 한도로 막지 않음
@@ -790,6 +797,38 @@ class Trader:
         self.S.save()
         self.S.log(f"주문 {side} {code} {qty}주 {'시장가' if market else f'{price:,.0f}'} ({why}) → {r['odno']}")
         return r
+
+    def recheck_unsure_buy(self, key: str, code: str, qty: int, meta: dict, fail: list) -> dict | None:
+        """접수 여부를 끝내 확인 못 한 매수를 다시 내기 직전: 주문 목록을 몇 초 더 찾고, 그래도 없으면 잔고를 봄.
+        돌려주는 값: 찾은 주문(dict) · {} = 이미 잔고에 들어와 있음(다시 내지 않음) · None = 정말 안 들어간 것으로 보고 다시 냄."""
+        for _ in range(UNSURE_POLLS):
+            time.sleep(3)
+            try:
+                got = self.find_sent(key, code, "buy", qty)
+            except KISError:
+                continue
+            if got:
+                return got
+        if not meta.get("stop"):                                     # ETF 매수(이미 보유 중일 수 있음)는 잔고로 판단할 수 없음
+            return None
+        try:
+            h = self.kis.balance()["holdings"].get(code)
+        except KISError as e:                                        # 잔고도 못 봄 → 다시 내면 두 번 살 수 있으니 이번엔 내지 않음(다음 시도 때 다시 확인)
+            fail.append(e)
+            return {}
+        if not h or h.get("qty", 0) <= 0:
+            return None
+        with self.S.lock:                                            # 주문 목록엔 아직 없지만 잔고에 들어옴 → 앞 주문이 체결된 것. 바로 손절 감시에 넣음
+            if code not in self.S.st["owned"] and code not in self.S.st["pending"]:
+                self.S.st["owned"][code] = {"qty": int(h["qty"]), "stop": meta["stop"], "since": str(today()), "name": meta.get("name", code),
+                                            "from_bal": True}
+        self._note({"key": key, "job": key.split("|")[0], "code": code, "side": "buy", "why": key.split("|", 3)[-1], "qty": int(h["qty"]),
+                    "ok": True, "odno": "", "recovered": True, "from_bal": True})
+        self.S.save()
+        self.S.log(f"끊겼던 매수가 주문 목록엔 없지만 잔고에 {h['qty']}주 → 다시 내지 않고 손절 감시에 넣음: {key}")
+        self.tell(f"🔎 응답이 끊겼던 매수가 잔고에 들어와 있어 다시 주문하지 않았습니다: {meta.get('name', code)} {h['qty']}주(손절 감시 중)")
+        fail.append(KISError("DUP", "이미 잔고에 있음"))
+        return {}
 
     def _note(self, rec: dict) -> None:
         try:
@@ -1103,6 +1142,17 @@ class Trader:
         for f in self.kis.fills(today()):
             m = want.get(f["code"])
             if m is None or f["side"] != "buy" or f["orig"] or f["qty"] not in m["qty"] or f["odno"] in self.S.st["booked"].get(d, []):
+                continue
+            ob = self.S.st["owned"].get(f["code"])
+            if ob and ob.get("from_bal") and f["code"] not in self.S.st["pending"]:
+                with self.S.lock:                                  # 잔고로 먼저 넣어 둔 매수의 주문이 이제 목록에 보임 → 겹친 주문이 아니라 그 주문
+                    ob.pop("from_bal", None)
+                    ob["qty"] = max(int(ob["qty"]), int(f["filled"]))
+                    self.S.st["booked"] = {d: self.S.st["booked"].get(d, []) + [f["odno"]]}
+                    if f["left"] > 0:                              # 남은 수량은 보통 매수처럼 정리(6분 뒤 취소·체결분 기록)
+                        self.S.st["pending"][f["code"]] = {"stop": m["stop"], "name": m["name"], "odno": f["odno"], "orgno": f["orgno"],
+                                                           "rec": int(f["filled"]), "day": d}
+                self.S.save()
                 continue
             if f["code"] not in self.S.st["pending"] and f["code"] not in self.S.st["owned"]:
                 self.book(f["code"], f, m["stop"], m["name"])
@@ -1598,41 +1648,236 @@ class Trader:
         self.tell("\n".join(L))
 
     # ───── 텔레그램 명령 ─────
-    def poll_commands(self) -> None:
+    def poll_commands(self, wait: int = 0) -> None:
+        """텔레그램에서 온 것 처리: 글 명령(/상태 등)과 대시보드 단추. 정해 둔 채팅(TELEGRAM_CHAT_ID)에서 온 것만 받음.
+        wait > 0이면 그만큼(초) 새 소식을 기다림(따로 도는 텔레그램 스레드에서 씀 → 단추가 1초 안팎으로 반응)."""
         tok, chat = os.environ.get("TELEGRAM_BOT_TOKEN", ""), os.environ.get("TELEGRAM_CHAT_ID", "")
         if not tok or not chat:
+            if wait:
+                time.sleep(wait)
             return
         try:
-            r = requests.get(f"https://api.telegram.org/bot{tok}/getUpdates", params={"offset": self.S.st["tg_offset"] + 1, "timeout": 0}, timeout=15)
+            r = requests.get(f"https://api.telegram.org/bot{tok}/getUpdates",
+                             params={"offset": self.S.st["tg_offset"] + 1, "timeout": wait, "allowed_updates": json.dumps(["message", "callback_query"])},
+                             timeout=15 + wait)
             ups = r.json().get("result", [])
         except (requests.RequestException, ValueError):
+            if wait:
+                time.sleep(5)
             return
         for u in ups:
             with self.S.lock:
                 self.S.st["tg_offset"] = max(self.S.st["tg_offset"], u["update_id"])
-            m = u.get("message") or {}
-            if str(m.get("chat", {}).get("id")) != str(chat):
-                continue
-            t = (m.get("text") or "").strip().split()[0].lower() if (m.get("text") or "").strip() else ""
-            if t in ("/stop", "/멈춤"):
-                with self.S.lock:
-                    self.S.st["halt"], self.S.st["halt_reason"] = True, "텔레그램 명령"
-                self.S.save()
-                self.tell("⏸ 멈춤: 신규 매수·리밸런싱을 하지 않습니다. 손절·규칙 매도는 계속합니다. /재개 로 풀기")
-            elif t in ("/resume", "/재개"):
-                with self.S.lock:
-                    self.S.st["halt"], self.S.st["halt_reason"], self.S.st["err"] = False, "", 0
-                self.S.save()
-                self.tell("▶ 재개했습니다.")
-            elif t in ("/status", "/상태"):
-                self.tell(self.status_text())
-            elif t in ("/plan", "/계획"):
-                n = now_kst()
-                p = self.plan_after_close(n.date()) if n.hour >= 16 else self.plan_for(n.date())
-                self.tell(self.plan_summary(p) if p else "아직 계획이 없습니다.")
-            elif t in ("/help", "/도움", "/start"):
-                self.tell("명령: /상태 /계획 /멈춤 /재개")
+            try:
+                if u.get("callback_query"):
+                    self.on_button(u["callback_query"], chat)
+                    continue
+                self.on_text(u.get("message") or {}, chat)
+            except Exception as e:  # noqa: BLE001  — 텔레그램 처리 오류가 매매를 막지 않게
+                self.S.log(f"텔레그램 처리 오류: {e!r}")
         self.S.save()
+
+    def on_text(self, m: dict, chat: str) -> None:
+        if str(m.get("chat", {}).get("id")) != str(chat):
+            return
+        t = (m.get("text") or "").strip().split()[0].lower() if (m.get("text") or "").strip() else ""
+        t = t.split("@")[0]
+        if t in ("/stop", "/멈춤"):
+            self.set_halt(True, "텔레그램 명령")
+        elif t in ("/resume", "/재개"):
+            self.set_halt(False, "")
+        elif t in ("/status", "/상태"):
+            self.tell(self.status_text())
+        elif t in ("/plan", "/계획"):
+            n = now_kst()
+            p = self.plan_after_close(n.date()) if n.hour >= 16 else self.plan_for(n.date())
+            self.tell(self.plan_summary(p) if p else "아직 계획이 없습니다.")
+        elif t in ("/dash", "/dashboard", "/menu", "/대시보드", "/메뉴", "/start"):
+            self.dash_new()
+        elif t in ("/help", "/도움"):
+            self.tell("명령: /대시보드 /상태 /계획 /멈춤 /재개")
+
+    def set_halt(self, on: bool, why: str) -> None:
+        with self.S.lock:
+            if on:
+                self.S.st["halt"], self.S.st["halt_reason"] = True, why
+            else:
+                self.S.st["halt"], self.S.st["halt_reason"], self.S.st["err"] = False, "", 0
+        self.S.save()
+        self.publish(force=True)
+        self.tell("⏸ 멈춤: 신규 매수·리밸런싱을 하지 않습니다. 손절·규칙 매도는 계속합니다. /재개 로 풀기" if on else "▶ 재개했습니다.")
+
+    # ───── 텔레그램 대시보드(메시지 한 장을 단추로 바꿔 가며 보는 창) ─────
+    def tg_api(self, method: str, payload: dict) -> dict:
+        tok = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+        if not tok:
+            return {}
+        try:
+            r = requests.post(f"https://api.telegram.org/bot{tok}/{method}", json=payload, timeout=20)
+            d = r.json()
+        except (requests.RequestException, ValueError) as e:
+            self.S.log(f"텔레그램 {method} 실패 {type(e).__name__}")
+            return {}
+        if not d.get("ok") and "not modified" not in str(d.get("description", "")):
+            self.S.log(f"텔레그램 {method} 거절: {str(d.get('description', ''))[:120]}")
+        return d
+
+    def dash_state(self) -> dict:
+        """대시보드 화면에 쓸 자료(증권사 조회 없이 지금 아는 값만 — 단추를 눌러도 주문·감시가 밀리지 않게)."""
+        n = now_kst()
+        d = n.date()
+        S = {"now": n.isoformat(timespec="seconds"), "today": str(d), "env": self.env}
+        with self.S.lock:
+            st = self.S.st
+            S.update(halt=st["halt"], halt_reason=st["halt_reason"], err=st["err"], init_done=st["init_done"], live_start=st["live_start"],
+                     owned=json.loads(json.dumps(st["owned"])), pending=json.loads(json.dumps(st["pending"])),
+                     must_sell=dict(st["must_sell"]), eq_hist=dict(st["eq_hist"]),
+                     jobs={k: v.get("status") for k, v in st["jobs"].get(str(d), {}).items() if not k.startswith("_")})
+        S["snap"] = dict(self._snap) if self._snap else {}
+        S["alive"] = time.time() - self._beat.get("main", 0) < 300
+        try:
+            op = self.is_open(d)
+            S["is_open"] = op
+            if op:
+                o, c = self.session(d)
+                S["session"] = [o.strftime("%H:%M"), c.strftime("%H:%M")]
+                for name, t0, t1 in self.schedule(d):
+                    if name != "catchup" and S["jobs"].get(name) != "done" and n < t1:
+                        S["next"] = {"name": name, "t": t0.strftime("%H:%M")}
+                        break
+                S["sched"] = TD.schedule_rows(self.schedule(d))
+        except Exception as e:  # noqa: BLE001
+            S["is_open"] = None
+            self.S.log(f"대시보드 장 시간 확인 실패: {e!r}")
+        S["journal"] = self.S.today_journal()
+        plan = self.plan_after_close(d) or self.plan_for(d)
+        S["plan"] = plan
+        names = {}
+        for s_, nm in ((plan or {}).get("names") or {}).items():
+            names[s_.split(".")[0]] = nm
+        for c, o in list(S["owned"].items()) + list(S["pending"].items()):
+            names.setdefault(c, o.get("name", c))
+        names.update(ETF_NAME)
+        S["names"] = names
+        try:
+            S["flows"] = json.loads(read_text(self.S.d / "flows.json")) if (self.S.d / "flows.json").exists() else []
+        except (ValueError, OSError):
+            S["flows"] = []
+        intra = []
+        f = self.S.d / "intraday" / f"{d}.jsonl"
+        if f.exists():
+            for line in read_text(f).splitlines():
+                try:
+                    intra.append(json.loads(line))
+                except ValueError:
+                    pass
+        S["intraday"] = intra
+        errs = []
+        lf = self.S.d / "logs" / f"{n:%Y-%m}.log"
+        if lf.exists():
+            try:
+                with open(lf, "rb") as fh:
+                    fh.seek(0, 2)
+                    fh.seek(max(0, fh.tell() - 300_000))
+                    lines = fh.read().decode("utf-8", "replace").splitlines()
+            except OSError:
+                lines = []
+            for line in lines:
+                if line.startswith(str(d)) and any(k in line for k in ("⚠", "오류", "실패", "🛑")) and "Traceback" not in line:
+                    errs.append(line[11:19] + " " + line[20:].replace("텔레그램: ", "", 1).split(" / ")[0])
+        S["errors"] = errs[-30:]
+        ver = ""
+        try:                                                    # 윈도우 자동 업데이트가 남기는 버전(커밋 앞 7자리)
+            if (ROOT / "VERSION").exists():
+                ver = read_text(ROOT / "VERSION").strip()[:12]
+        except OSError:
+            pass
+        S["cfg"] = {"folder": self.S.d.name, "version": ver, "weights": dict(W), "max_stock": MAX_STOCK_PCT, "max_etf": MAX_ETF_PCT,
+                    "max_orders": MAX_ORDERS_DAY, "mon_gap": 3 if self.env == "real" else 10,
+                    "heartbeat": os.environ.get("HEARTBEAT_URL", "").startswith("https://"), "dart": bool(os.environ.get("DART_API_KEY")),
+                    "schedule": S.get("sched") or []}
+        return S
+
+    def dash_new(self) -> None:
+        """대시보드 메시지를 새로 보냄(/대시보드). 이전 대시보드 메시지는 그대로 두고 새 것만 갱신."""
+        chat = os.environ.get("TELEGRAM_CHAT_ID", "")
+        txt, kb = TD.render("home", self.dash_state())
+        d = self.tg_api("sendMessage", {"chat_id": chat, "text": ("🧪모의 " if self.env == "paper" else "") + txt, "reply_markup": kb})
+        mid = (d.get("result") or {}).get("message_id")
+        if mid:
+            with self.S.lock:
+                self.S.st["tg_dash"] = {"id": mid, "view": "home"}
+            self.S.save()
+
+    def dash_edit(self, chat_id, mid: int, txt: str, kb: dict) -> None:
+        self.tg_api("editMessageText", {"chat_id": chat_id, "message_id": mid, "text": ("🧪모의 " if self.env == "paper" else "") + txt,
+                                        "reply_markup": kb})
+
+    def on_button(self, cq: dict, chat: str) -> None:
+        """대시보드 단추. 정해 둔 채팅의 메시지에서 눌린 것만 처리. 멈춤·재개는 확인 단추(1회용·90초)를 한 번 더 눌러야 실행."""
+        msg = cq.get("message") or {}
+        cid = msg.get("chat", {}).get("id")
+        admins = {x.strip() for x in os.environ.get("TELEGRAM_ADMIN_IDS", "").split(",") if x.strip()}
+        who = str((cq.get("from") or {}).get("id", ""))
+        if str(cid) != str(chat):
+            self.tg_api("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": "허용되지 않은 채팅입니다.", "show_alert": True})
+            self.S.log(f"대시보드: 허용 안 된 채팅의 단추 무시(채팅 끝자리 {str(cid)[-4:]})")
+            return
+        kind, val, nonce = TD.parse(cq.get("data", ""))
+        mid = msg.get("message_id")
+        note = ""
+        if kind in ("ask", "do") and admins and who not in admins:
+            self.tg_api("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": "이 단추는 관리자만 누를 수 있습니다.", "show_alert": True})
+            return
+        if kind == "ask" and val in ("halt", "resume"):
+            nn = os.urandom(4).hex()
+            with self.S.lock:
+                self.S.st["tg_confirm"] = {"what": val, "nonce": nn, "t": time.time(), "mid": mid}
+            self.S.save()
+            S = self.dash_state()
+            self.tg_api("answerCallbackQuery", {"callback_query_id": cq.get("id")})
+            self.dash_edit(cid, mid, TD.confirm_text(val, S), TD.keyboard("home", S["halt"], confirm=val, nonce=nn))
+            return
+        if kind == "do":
+            with self.S.lock:
+                c = self.S.st.pop("tg_confirm", None) or {}
+            ok = c.get("what") == val and c.get("nonce") == nonce and c.get("mid") == mid and time.time() - float(c.get("t", 0)) <= TD.CONFIRM_SEC
+            if not ok:
+                note = "확인 시간이 지났거나 오래된 단추라 실행하지 않았습니다."
+            elif val == "halt":
+                self.set_halt(True, "텔레그램 대시보드")
+                note = "멈췄습니다. 손절 감시는 계속합니다."
+            elif val == "resume":
+                self.set_halt(False, "")
+                note = "재개했습니다."
+            val = "home"
+        if kind == "r":
+            if time.time() - getattr(self, "_dash_refresh_t", 0) > 10:
+                self._dash_refresh_t = time.time()
+                try:
+                    self.account()                                  # 잔고 한 번 새로 조회(10초에 한 번까지)
+                    note = "잔고를 새로 읽었습니다."
+                except Exception as e:  # noqa: BLE001
+                    note = f"잔고 조회 실패: {type(e).__name__}"
+            else:
+                note = "방금 새로 읽었습니다."
+        self.tg_api("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": note[:190]} if note else {"callback_query_id": cq.get("id")})
+        view = val if val in TD.VIEWS else "home"
+        txt, kb = TD.render(view, self.dash_state())
+        if note and kind == "do":
+            txt = f"ℹ {note}\n\n" + txt
+        self.dash_edit(cid, mid, txt, kb)
+        with self.S.lock:
+            self.S.st["tg_dash"] = {"id": mid, "view": view}
+
+    def tg_loop(self) -> None:
+        """텔레그램을 따로 도는 스레드에서 받음(주 작업이 매수·리밸런싱 중이어도 단추·/멈춤이 바로 반응)."""
+        while True:
+            try:
+                self.poll_commands(wait=20)
+            except Exception as e:  # noqa: BLE001
+                self.S.log(f"텔레그램 받기 오류: {e!r}")
+                time.sleep(5)
 
     def status_text(self) -> str:
         try:
@@ -1691,7 +1936,7 @@ class Trader:
         self.commands()
         n = now_kst()
         d = n.date()
-        if time.time() - self._poll_t > 10:
+        if time.time() - self._poll_t > 10 and not getattr(self, "_tg_thread", None):
             self._poll_t = time.time()
             self.poll_commands()
         op = self.is_open(d)
@@ -1806,6 +2051,8 @@ class Trader:
         self.tell(f"🤖 자동매매 시작 · {'모의투자' if self.env == 'paper' else '⚠ 실전'} · 관리 자산 전부를 비중대로 운용 · 기록 {self.S.d.name}")
         threading.Thread(target=self.monitor_loop, name="monitor", daemon=True).start()
         threading.Thread(target=self.cmd_loop, name="commands", daemon=True).start()
+        self._tg_thread = threading.Thread(target=self.tg_loop, name="telegram-in", daemon=True)
+        self._tg_thread.start()
         while True:
             self._beat["main"] = time.time()
             try:
