@@ -312,7 +312,7 @@ def files():
 def lost_reply():
     print("\n[응답 끊김] 접수는 됐는데 주문 목록에 늦게 뜨는 매수 → 두 번 사지 않음")
     from kis import KISError
-    for lag in (4, 10):                                             # 주문 목록 조회 몇 번 동안 새 주문이 안 보이는지(3초 간격, 약 30초까지)
+    for lag in (4, 10, 12, 25, 40):                                         # 주문 목록 조회 몇 번 동안 새 주문이 안 보이는지(3초 간격: 12≈36초, 25≈75초, 40 = 끝내 안 보임)
         clock = [dt.datetime(2026, 12, 17, 9, 1, tzinfo=A.KST)]
         tr, msgs = make(home(f"lag{lag}"), clock)
         F = tr.kis
@@ -343,9 +343,33 @@ def lost_reply():
               any(r.get("job") == "buys" and r.get("side") == "buy" and r.get("code") == "111111" for r in rec), str(rec))
         st["hide"] = 0
         tr.adopt_orphans()
-        check(f"목록이 {lag}번 늦게 떠도 손절 감시에 들어감", "111111" in tr.S.st["pending"] or (res and res.get("odno") == "O1"),
-              str(tr.S.st["pending"]))
+        check(f"목록이 {lag}번 늦게 떠도 손절 감시에 들어감", "111111" in tr.S.st["pending"] or "111111" in tr.S.st["owned"]
+              or (res and res.get("odno") == "O1"), str(tr.S.st["pending"]))
+        if lag == 40:                                               # 잔고로 넣어 둔 뒤 주문이 목록에 보이면: 겹친 주문으로 보고 취소하지 않고, 수량을 두 번 세지 않음
+            tr.adopt_orphans()
+            o = tr.S.st["owned"].get("111111", {})
+            check("잔고로 찾은 매수가 나중에 목록에 보여도 수량을 두 번 세지 않음", o.get("qty") == 100 and not o.get("from_bal"), str(o))
+            check("잔고로 찾은 매수에 '겹친 주문 정리' 알림 없음", not any("겹친" in m for m in msgs), str(msgs[-2:]))
         reset_time()
+    # 증권사에 닿지도 않은 주문(응답 끊김처럼 보임) → 목록·잔고 확인 뒤 한 번만 다시 냄
+    clock = [dt.datetime(2026, 12, 17, 9, 1, tzinfo=A.KST)]
+    tr, msgs = make(home("lost"), clock)
+    F = tr.kis
+    F.px["111111"] = 50000
+    st = {"first": True}
+    o_order = F.order
+
+    def order2(*a, _st=st, _o=o_order, **k):
+        if _st["first"]:
+            _st["first"] = False
+            raise KISError("NET", "ReadTimeout", "buy")
+        return _o(*a, **k)
+    F.order = order2
+    res, qty, msg = tr.buy_sure("111111", 50000, 46000, 5_000_000, 20_000_000, "돌파 A", "가나", clock[0] + dt.timedelta(minutes=3))
+    buys = [o for o in F.orders if o["side"] == "buy"]
+    check("정말 안 들어간 매수는 확인 뒤 한 번만 다시 냄", len(buys) == 1 and res is not None and F.hold.get("111111") == 100,
+          f"{[(o['odno'], o['qty']) for o in buys]} {msg}")
+    reset_time()
 
 
 if __name__ == "__main__":
