@@ -372,9 +372,101 @@ def lost_reply():
     reset_time()
 
 
+def gateway():
+    """진짜 증권사 연결 코드(kis.py)에 가짜 응답을 넣어 확인: 호출 한도·느린 응답·중계 서버 장애·토큰 만료."""
+    print("\n[증권사 응답] 호출 한도·느린 응답·서버 장애 때 매수를 두 번 보내지 않음")
+    import requests
+    import kis as K
+
+    class R:
+        def __init__(self, status, d):
+            self.status_code, self.d, self.headers = status, d, {}
+
+        def json(self):
+            if self.d is None:
+                raise ValueError("HTML")
+            return self.d
+    OK = R(200, {"rt_cd": "0", "output": {"ODNO": "77", "KRX_FWDG_ORD_ORGNO": "1"}})
+
+    def limit(c):
+        return R(500, {"rt_cd": "1", "msg_cd": c, "msg1": "초당 거래건수 초과(시험)"})
+    route = R(500, {"rt_cd": "1", "msg_cd": "EGW00202", "msg1": "GW라우팅 중 오류(시험)"})
+
+    def client(replies):
+        k = K.KIS("paper", "key", "sec", "12345678")
+        k._tok, k._exp, k.gap = "t", _t.time() + 86400, 0
+        sent = []
+
+        class S:
+            def post(self, url, headers=None, data=None, json=None, timeout=None):
+                if url.endswith("/oauth2/tokenP"):
+                    return R(200, {"access_token": "t2", "expires_in": 86400})
+                sent.append(headers["authorization"])
+                x = replies.pop(0)
+                if isinstance(x, Exception):
+                    raise x
+                return x
+
+            def get(self, url, headers=None, params=None, timeout=None):
+                return self.post(url, headers=headers)
+        k._tls.s = S()
+        return k, sent
+
+    def run(replies, side="buy"):
+        k, sent = client(replies)
+        try:
+            return k.order("111111", side, 1, 1000)["odno"], len(sent), sent
+        except K.KISError as e:
+            return e.code, len(sent), sent
+    slept, _s = [], K.time.sleep
+    K.time.sleep = slept.append
+    try:
+        for c in ("EGW00201", "EGW00215"):
+            got, n, _ = run([limit(c), limit(c), OK])
+            check(f"호출 한도({c})는 접수 전 거절 → 쉬었다 다시 내서 한 번 접수", got == "77" and n == 3, f"{got} {n}")
+            got, n, _ = run([limit(c)] * 4)
+            check(f"호출 한도({c})가 계속되면 '다시 시도' 오류", got == "RETRY" and n == 4, f"{got} {n}")
+        check("한도 초과 뒤엔 쉬었다 다시", any(x >= 1.5 for x in slept), str(slept[:4]))
+        got, n, _ = run([requests.exceptions.ReadTimeout("시험"), OK])
+        check("응답이 끊긴 매수는 그 자리에서 다시 보내지 않음", got == "NET" and n == 1, f"{got} {n}")
+        got, n, _ = run([requests.exceptions.ConnectTimeout("시험"), OK])
+        check("닿기 전에 끊긴 매수는 다시 보냄", got == "77" and n == 2, f"{got} {n}")
+        got, n, _ = run([R(502, None), OK])
+        check("서버 오류 화면(502)이 온 매수도 '접수 모름'", got == "NET" and n == 1, f"{got} {n}")
+        got, n, _ = run([route, OK])
+        check("중계 서버 장애(EGW00202)가 온 매수도 '접수 모름' → 주문 목록부터 확인", got == "NET" and n == 1, f"{got} {n}")
+        got, n, _ = run([route, OK], "sell")
+        check("매도는 바로 다시 낼 수 있는 오류로(손절이 늦어지지 않게)", got == "EGW00202" and n == 1, f"{got} {n}")
+        got, n, _ = run([R(200, {"rt_cd": "1", "msg_cd": "APBK0919", "msg1": "거절(시험)"}), OK])
+        check("증권사가 내용을 보고 거절한 매수는 거절 그대로", got == "APBK0919" and n == 1, f"{got} {n}")
+        got, n, sent = run([R(500, {"rt_cd": "1", "msg_cd": "EGW00123", "msg1": "만료(시험)"}), OK])
+        check("토큰이 만료되면 새로 받아 한 번 접수", got == "77" and sent == ["Bearer t", "Bearer t2"], f"{got} {sent}")
+    finally:
+        K.time.sleep = _s
+    # 실행기까지 이어서: 중계 서버 장애 응답이 왔지만 실제로는 접수된 매수 → 한 번만
+    clock = [dt.datetime(2026, 12, 17, 9, 1, tzinfo=A.KST)]
+    tr, _ = make(home("gw"), clock)
+    F = tr.kis
+    F.px["111111"] = 50000
+    st = {"first": True}
+    o_order = F.order
+
+    def order(*a, **k):
+        r = o_order(*a, **k)
+        if st["first"]:
+            st["first"] = False
+            kk, _n = client([route])
+            kk.order(*a[:4])                                     # 진짜 연결 코드가 이 응답을 어떤 오류로 바꾸는지 그대로 씀
+        return r
+    F.order = order
+    tr.buy_sure("111111", 50000, 46000, 5_000_000, 20_000_000, "돌파 A", "가나", clock[0] + dt.timedelta(minutes=3))
+    n = len([o for o in F.orders if o["side"] == "buy"])
+    check("장애 응답이 왔지만 접수된 매수 → 두 번 사지 않음", n == 1 and F.hold.get("111111") == 100, f"매수 {n}건 {F.hold.get('111111')}주")
+
+
 if __name__ == "__main__":
     print(f"시험 폴더: {TMP} · {sys.platform} · 파이썬 {sys.version.split()[0]}")
-    for fn in (files, day_one, failures, days, lost_reply):
+    for fn in (files, day_one, failures, days, lost_reply, gateway):
         try:
             fn()
         except Exception as e:                                       # noqa: BLE001

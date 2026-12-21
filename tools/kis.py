@@ -228,6 +228,11 @@ class KIS:
                     if self.token_file and self.token_file.exists():
                         self.token_file.unlink(missing_ok=True)
                 continue
+            if tr in ("buy", "us_buy") and r.status_code >= 500 and str(d.get("rt_cd")) != "0" and (not code or code.startswith("EGW")):
+                # 증권사 중계 서버의 장애(라우팅 오류 등, 위의 호출 한도·토큰은 빼고): 매수가 안쪽까지 들어갔는지 알 수 없음
+                # → 응답 끊김(NET)과 똑같이 알려, 부른 쪽이 주문 목록부터 확인하고 다시 내게 함(두 번 사지 않게).
+                # 매도는 주문 가능 수량을 넘겨 팔 수 없으니 그대로 두어 손절이 늦어지지 않게 함.
+                raise KISError("NET", f"{code or r.status_code} {str(d.get('msg1', '')).strip()}", tr)
             if str(d.get("rt_cd")) != "0":
                 raise KISError(code, str(d.get("msg1", "")).strip(), tr)
             return d, dict(r.headers)

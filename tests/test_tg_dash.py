@@ -220,6 +220,27 @@ def main():
     tr.monitor_once()
     check("대시보드를 쓰는 중에도 손절 감시는 그대로(손절가 아래로 → 매도)", any(o["side"] == "sell" and o["code"] == "111111" for o in tr.kis.orders))
 
+    print("\n[텔레그램이 받기를 거절]")
+    naps, _sl, _get = [], A.time.sleep, A.requests.get
+    A.time.sleep = naps.append
+    logs0 = tr.S.log
+    logs = []
+    tr.S.log = logs.append
+    for d_, lo, hi, why in (({"ok": False, "error_code": 401, "description": "Unauthorized"}, 10, 10, "토큰 오류(401)"),
+                            ({"ok": False, "error_code": 409, "description": "Conflict"}, 10, 10, "다른 곳에서 같은 봇을 읽는 중(409)"),
+                            ({"ok": False, "error_code": 429, "parameters": {"retry_after": 35}}, 35, 35, "너무 잦음(429)"),
+                            ({"ok": False, "error_code": 429, "parameters": {"retry_after": 99999}}, 300, 300, "아주 긴 대기도 5분까지"),
+                            (["?"], 10, 10, "이상한 답")):
+        naps.clear()
+        A.requests.get = lambda *a, _d=d_, **k: tg.R(_d)
+        tr.poll_commands(wait=20)
+        check(f"{why} → 쉬었다 다시(쉬지 않고 끝없이 부르지 않음)", len(naps) == 1 and lo <= naps[0] <= hi, str(naps))
+    check("거절 기록은 1시간에 한 번만", len([x for x in logs if "받기 거절" in x]) == 1 and TOKEN not in str(logs), str(logs))
+    A.time.sleep, A.requests.get, tr.S.log = _sl, _get, logs0
+    tg.text(CHAT, "/멈춤")
+    tr.poll_commands(wait=20)
+    check("다시 받아지면 명령이 그대로 됨", tr.S.st["halt"])
+
     print(f"\n결과: 실패 {len(FAIL)}개" + (" → " + ", ".join(FAIL) if FAIL else " — 모두 통과"))
     shutil.rmtree(TMP, ignore_errors=True)
     return 1 if FAIL else 0

@@ -1282,13 +1282,19 @@ class Trader:
         except Exception:  # noqa: BLE001
             return True
 
+    @staticmethod
+    def us_half_day(d: dt.date) -> bool:
+        """미국 장이 13:00(현지)에 일찍 끝나는 날: 추수감사절 다음 날 · 12/24 · 7/3 (그날이 휴장이면 us_open_day가 먼저 거름)."""
+        return (d.month, d.day) in ((7, 3), (12, 24)) or (d.month == 11 and d.weekday() == 4 and 23 <= d.day <= 29)
+
     def us_due(self) -> dt.date | None:
-        """미국 정규장 10:00~15:30(현지) 사이이고 오늘 밤 작업이 아직이면 미국 날짜.
+        """미국 정규장 10:00~15:30(현지, 일찍 끝나는 날은 12:30까지) 사이이고 오늘 밤 작업이 아직이면 미국 날짜.
         멈춤 중에도 돎: 규칙 매도(200일선 아래 → 전량 매도)는 국내 손절처럼 계속하고, 매수·비율 맞춤만 쉼(_job_us에서)."""
         if "MSTR" not in W:
             return None
         e = self.et_now()
-        if not self.us_open_day(e.date()) or not (dt.time(10, 0) <= e.time() < dt.time(15, 30)):
+        end = dt.time(12, 30) if self.us_half_day(e.date()) else dt.time(15, 30)     # 장이 끝난 뒤 내면 거절되거나 시간외로 들어감
+        if not self.us_open_day(e.date()) or not (dt.time(10, 0) <= e.time() < end):
             return None
         j = self.S.st.setdefault("us_jobs", {}).get(str(e.date()), {})
         if j.get("status") == "done" or (j.get("n", 0) >= 4) or time.time() - j.get("t", 0) < 600:
@@ -1660,11 +1666,15 @@ class Trader:
             r = requests.get(f"https://api.telegram.org/bot{tok}/getUpdates",
                              params={"offset": self.S.st["tg_offset"] + 1, "timeout": wait, "allowed_updates": json.dumps(["message", "callback_query"])},
                              timeout=15 + wait)
-            ups = r.json().get("result", [])
+            res = r.json()
         except (requests.RequestException, ValueError):
             if wait:
                 time.sleep(5)
             return
+        if not isinstance(res, dict) or not res.get("ok"):      # 토큰 오류(401)·다른 곳에서 같은 봇을 읽는 중(409)·너무 잦음(429)은 기다리지 않고 바로 답이 옴
+            self._tg_refused(res if isinstance(res, dict) else {}, wait)      # → 쉬지 않고 다시 부르면 1초에 여러 번씩 끝없이 돎
+            return
+        ups = res.get("result") or []
         for u in ups:
             with self.S.lock:
                 self.S.st["tg_offset"] = max(self.S.st["tg_offset"], u["update_id"])
@@ -1675,7 +1685,20 @@ class Trader:
                 self.on_text(u.get("message") or {}, chat)
             except Exception as e:  # noqa: BLE001  — 텔레그램 처리 오류가 매매를 막지 않게
                 self.S.log(f"텔레그램 처리 오류: {e!r}")
-        self.S.save()
+        if ups:                                                  # 온 것이 없으면 바뀐 것도 없음
+            self.S.save()
+
+    def _tg_refused(self, res: dict, wait: int) -> None:
+        """텔레그램이 받기를 거절함: 까닭은 1시간에 한 번만 기록하고, 잠깐 쉬었다 다시(텔레그램이 쉬라는 시간이 있으면 그만큼, 5분까지)."""
+        if time.time() - getattr(self, "_tg_bad_t", 0) > 3600:
+            self._tg_bad_t = time.time()
+            self.S.log(f"텔레그램 받기 거절 {res.get('error_code', '')}: {str(res.get('description', ''))[:120]} — 쉬었다 다시(단추·명령만 늦어짐, 매매는 그대로)")
+        if wait:
+            try:
+                sec = float((res.get("parameters") or {}).get("retry_after") or 0)
+            except (TypeError, ValueError, AttributeError):
+                sec = 0.0
+            time.sleep(min(max(sec, 10.0), 300.0))
 
     def on_text(self, m: dict, chat: str) -> None:
         if str(m.get("chat", {}).get("id")) != str(chat):

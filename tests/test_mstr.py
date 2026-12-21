@@ -106,6 +106,15 @@ for t_, why in ((dt.datetime(2026, 12, 18, 14, 0), "한국 낮"), (dt.datetime(2
     trx, _, _ = setup("m7" + str(t_.hour) + str(t_.day), 0.9, clock_t=t_)
     check(f"미국 장 아님({why}) → 작업 없음", trx.us_due() is None, str(trx.us_due()))
 
+# 미국 장이 13:00(현지)에 일찍 끝나는 날(12/24 등): 그 뒤에는 주문을 내지 않음
+for t_, want_, why in ((dt.datetime(2026, 12, 25, 0, 5), dt.date(2026, 12, 24), "12/24 10:05 → 함"), (dt.datetime(2026, 12, 25, 3, 5), None, "12/24 13:05 → 이미 끝남"),
+                       (dt.datetime(2026, 12, 24, 3, 5), dt.date(2026, 12, 23), "12/23 13:05 → 보통 날이라 함"),
+                       (dt.datetime(2027, 11, 27, 3, 5), None, "추수감사절 다음 날 13:05 → 이미 끝남")):
+    trx, _, _ = setup(f"m7h{t_:%m%d%H}", 0.9, clock_t=t_)
+    check(f"일찍 끝나는 날(현지 {why})", trx.us_due() == want_, str(trx.us_due()))
+check("일찍 끝나는 날 고르기(추수감사절 다음 날)", [d for d in (dt.date(y, 11, 1) + dt.timedelta(days=i) for y in (2026, 2027, 2028, 2029) for i in range(30))
+                                                if A.Trader.us_half_day(d)] == [dt.date(2026, 11, 27), dt.date(2027, 11, 26), dt.date(2028, 11, 24), dt.date(2029, 11, 23)])
+
 # 다시 시작: 남아 있던 MSTR 주문은 먼저 취소하고 다시 계산
 tr8, _, _ = setup("m8", 0.9)
 F8 = tr8.kis
