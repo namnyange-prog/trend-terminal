@@ -106,6 +106,23 @@ for t_, why in ((dt.datetime(2026, 12, 18, 14, 0), "한국 낮"), (dt.datetime(2
     trx, _, _ = setup("m7" + str(t_.hour) + str(t_.day), 0.9, clock_t=t_)
     check(f"미국 장 아님({why}) → 작업 없음", trx.us_due() is None, str(trx.us_due()))
 
+# 휴장일 라이브러리(holidays)가 없거나 고장 나도 미국 휴장일엔 안 돎(전엔 모든 평일을 장날로 봄)
+_saved_hol = sys.modules.get("holidays")
+sys.modules["holidays"] = None                     # import holidays → ImportError
+try:
+    trn, _, _ = setup("m7nolib", 0.9, clock_t=dt.datetime(2026, 12, 26, 1, 0))
+    check("휴장일 라이브러리 없이도 성탄절(12/25)엔 미국 작업 없음", trn.us_due() is None, str(trn.us_due()))
+    trn2, _, _ = setup("m7nolib2", 0.9, clock_t=dt.datetime(2026, 12, 18, 0, 30))
+    check("휴장일 라이브러리 없이도 평일엔 그대로 돎", trn2.us_due() == dt.date(2026, 12, 17), str(trn2.us_due()))
+    closed = [dt.date(2027, 3, 26), dt.date(2027, 11, 25), dt.date(2027, 12, 24), dt.date(2027, 7, 5), dt.date(2028, 1, 17)]
+    check("라이브러리 없을 때 성금요일·추수감사절·대체 휴장도 앎", all(not trn.us_open_day(d) for d in closed), str([d for d in closed if trn.us_open_day(d)]))
+    check("1/1이 토요일이면 전해 12/31은 장날", trn.us_open_day(dt.date(2021, 12, 31)))
+finally:
+    if _saved_hol is None:
+        sys.modules.pop("holidays", None)
+    else:
+        sys.modules["holidays"] = _saved_hol
+
 # 미국 장이 13:00(현지)에 일찍 끝나는 날(12/24 등): 그 뒤에는 주문을 내지 않음
 for t_, want_, why in ((dt.datetime(2026, 12, 25, 0, 5), dt.date(2026, 12, 24), "12/24 10:05 → 함"), (dt.datetime(2026, 12, 25, 3, 5), None, "12/24 13:05 → 이미 끝남"),
                        (dt.datetime(2026, 12, 24, 3, 5), dt.date(2026, 12, 23), "12/23 13:05 → 보통 날이라 함"),

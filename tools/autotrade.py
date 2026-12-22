@@ -1279,8 +1279,11 @@ class Trader:
         try:
             import holidays  # type: ignore
             return d not in holidays.NYSE(years=d.year)
-        except Exception:  # noqa: BLE001
-            return True
+        except Exception as e:  # noqa: BLE001  — 라이브러리가 없거나 고장: 전엔 모든 평일을 장날로 봐 성탄절 등에도 주문을 내려 했음
+            if not getattr(self, "_nyse_warned", False):
+                self._nyse_warned = True
+                self.S.log(f"미국 휴장일 라이브러리 오류({e!r}) → 정기 휴장일 규칙으로 대신")
+            return d not in nyse_closed(d.year)
 
     @staticmethod
     def us_half_day(d: dt.date) -> bool:
@@ -2092,6 +2095,35 @@ class Trader:
 
 # ─────────────────────────────── 달력(예비) ───────────────────────────────
 _HOL: dict[int, set] = {}
+
+
+def nyse_closed(y: int) -> set:
+    """뉴욕증시 정기 휴장일(규칙으로 계산) — holidays 라이브러리가 없거나 고장 났을 때 대신 씀. 임시 휴장(국장 등)은 모름."""
+    def nth(month: int, wd: int, n: int) -> dt.date:          # 그 달 n번째 wd요일(n=-1: 마지막)
+        if n > 0:
+            d = dt.date(y, month, 1)
+            return d + dt.timedelta(days=(wd - d.weekday()) % 7 + 7 * (n - 1))
+        d = dt.date(y + (month == 12), month % 12 + 1, 1) - dt.timedelta(days=1)
+        return d - dt.timedelta(days=(d.weekday() - wd) % 7)
+
+    def obs(d: dt.date) -> dt.date:                          # 토요일 → 금요일, 일요일 → 월요일에 쉼
+        return d - dt.timedelta(days=1) if d.weekday() == 5 else d + dt.timedelta(days=1) if d.weekday() == 6 else d
+
+    a, (b, c) = y % 19, divmod(y, 100)                       # 부활절(그레고리력) → 성금요일
+    dd, e = divmod(b, 4)
+    g = (b - (b + 8) // 25 + 1) // 3
+    h = (19 * a + b - dd - g + 15) % 30
+    i, k = divmod(c, 4)
+    L = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * L) // 451
+    easter = dt.date(y, (h + L - 7 * m + 114) // 31, (h + L - 7 * m + 114) % 31 + 1)
+    s = {nth(1, 0, 3), nth(2, 0, 3), easter - dt.timedelta(days=2), nth(5, 0, -1), nth(9, 0, 1), nth(11, 3, 4),
+         obs(dt.date(y, 7, 4)), obs(dt.date(y, 12, 25))}
+    if y >= 2022:
+        s.add(obs(dt.date(y, 6, 19)))                        # 준틴스
+    if dt.date(y, 1, 1).weekday() != 5:                      # 1/1이 토요일이면 전해 12/31에 쉬지 않음
+        s.add(obs(dt.date(y, 1, 1)))
+    return s
 
 
 def kr_holidays(years) -> set:
