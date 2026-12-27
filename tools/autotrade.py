@@ -1159,9 +1159,15 @@ class Trader:
                 self.tell(f"🔎 응답이 끊겼던 매수를 찾아 손절 감시에 넣었습니다: {m['name']} {f['qty']}주")
                 continue
             if f["left"] > 0:                                      # 이미 같은 종목 주문이 있음 → 겹친 것은 취소
-                self.kis.cancel(f["odno"], f["orgno"])
+                try:
+                    self.kis.cancel(f["odno"], f["orgno"])
+                except KISError as e:                              # 취소가 거절·끊김(그사이 다 체결, 느린 응답 뒤 다시 보낸 취소 등) → 작업을 멈추지 않고 다시 읽어 판단
+                    self.S.log(f"겹친 매수 취소 실패 {f['code']}: {e}")
                 time.sleep(2)
                 f = next((x for x in self.kis.fills(today()) if x["odno"] == f["odno"]), f)
+                if f["left"] > 0:                                  # 아직 살아 있는 주문 → 정리됐다고 적지 않고 다음 확인 때 다시 취소
+                    self.S.log(f"겹친 매수 {f['code']} 남은 {f['left']}주 취소 확인 안 됨 → 다음 확인 때 다시")
+                    continue
             with self.S.lock:
                 if f["filled"] > 0:
                     o = self.S.st["owned"].setdefault(f["code"], {"qty": 0, "stop": m["stop"], "since": d, "name": m["name"]})

@@ -464,9 +464,43 @@ def gateway():
     check("장애 응답이 왔지만 접수된 매수 → 두 번 사지 않음", n == 1 and F.hold.get("111111") == 100, f"매수 {n}건 {F.hold.get('111111')}주")
 
 
+def dup_cancel():
+    print("\n[겹친 매수] 겹친 주문의 취소가 거절·끊겨도 작업이 멈추지 않고, 다음 확인 때 다시 취소")
+    from kis import KISError
+    clock = [dt.datetime(2026, 12, 17, 9, 1, tzinfo=A.KST)]
+    tr, msgs = make(home("dupcx"), clock)
+    F = tr.kis
+    F.px["111111"] = 50000
+    res, qty, _m = tr.buy_sure("111111", 50000, 46000, 5_000_000, 20_000_000, "돌파 A", "가나", clock[0] + dt.timedelta(minutes=3))
+    F.order("111111", "buy", qty, 49000)                                   # 같은 종목·같은 수량의 겹친 매수(체결 안 됨)
+    dup = F.orders[-1]["odno"]
+    o_cancel, calls = F.cancel, []
+
+    def cancel(odno, orgno):                                               # 느린 응답 뒤 다시 보낸 취소처럼: 거절
+        calls.append(odno)
+        raise KISError("APBK0344", "정정취소 가능 수량이 없습니다(시험)", "cancel")
+    F.cancel = cancel
+    err = None
+    try:
+        tr.adopt_orphans()
+    except Exception as e:                                                 # noqa: BLE001
+        err = e
+    d = str(clock[0].date())
+    check("겹친 매수 취소가 거절돼도 오류로 멈추지 않음", err is None and calls == [dup], f"{err!r} {calls}")
+    check("취소 확인 안 된 겹친 주문은 '정리됨'으로 적지 않음", dup not in tr.S.st["booked"].get(d, []) and not any("겹친" in m for m in msgs),
+          f"{tr.S.st['booked']} {msgs[-1:]}")
+    F.cancel = o_cancel
+    tr.adopt_orphans()
+    live = [o for o in F.orders if o["odno"] == dup][0]
+    check("다음 확인 때 다시 취소해 정리", live["left"] == 0 and dup in tr.S.st["booked"].get(d, []) and any("겹친" in m for m in msgs),
+          f"{live} {msgs[-1:]}")
+    check("겹친 주문 정리 뒤에도 매수는 처음 것 한 번분만", F.hold.get("111111") == qty, str(F.hold.get("111111")))
+    reset_time()
+
+
 if __name__ == "__main__":
     print(f"시험 폴더: {TMP} · {sys.platform} · 파이썬 {sys.version.split()[0]}")
-    for fn in (files, day_one, failures, days, lost_reply, gateway):
+    for fn in (files, day_one, failures, days, lost_reply, gateway, dup_cancel):
         try:
             fn()
         except Exception as e:                                       # noqa: BLE001
