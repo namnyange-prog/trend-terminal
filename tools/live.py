@@ -21,6 +21,7 @@ import json
 import math
 import os
 import sys
+import traceback
 import types
 from pathlib import Path
 
@@ -238,6 +239,15 @@ def fmt_px(x: float) -> str:
     return f"{x:,.0f}"
 
 
+def sleeve_label(k: str) -> str:
+    """비중 표의 몫 이름. MSTR은 한국 ETF가 아니라 ETF 표에 없음(월말 알림이 KeyError로 멈춰 계획 파일도 못 만들던 문제)."""
+    if k in ETF:
+        return f"{ETF[k][1]}({ETF[k][0]})"
+    if k == "MSTR":
+        return f"MSTR(미국 · 꺼지면 {ETF['BOND'][1]})"
+    return k
+
+
 def build_message(plan: dict, names: dict, next_day: dt.date, rebalance: bool, idx_lag: dict | None = None,
                   gold: dict | None = None) -> str:
     wk = WEIGHTS["KR"]
@@ -324,7 +334,7 @@ def build_message(plan: dict, names: dict, next_day: dt.date, rebalance: bool, i
     if rebalance:
         L.append("■ 월초 리밸런싱(내일) — 계좌 총액 대비 목표")
         L.append(f"  한국 돌파 몫 {WEIGHTS['KR'] * 100:.0f}%(주식+쉬는 돈) · "
-                 + " · ".join(f"{ETF[k][1]}({ETF[k][0]}) {v * 100:.0f}%" for k, v in WEIGHTS.items() if k != "KR"))
+                 + " · ".join(f"{sleeve_label(k)} {v * 100:.0f}%" for k, v in WEIGHTS.items() if k != "KR"))
         L.append("  주식 포지션은 건드리지 않고 ETF로 맞춤(계좌 총평가액 기준)")
     else:
         L.append("■ 월초 리밸런싱: 내일은 아님")
@@ -496,7 +506,15 @@ def main() -> int:
         log("  ! 금 판단: 장부 계산과 확인 계산이 다름 → 장부 계산 쪽을 씀")
     plan["key"] = KEY
     plan["names"] = {s: D["names"].get(s, s) for s in [o["sym"] for o in plan["orders"] + plan["backups"]] + [p["sym"] for p in plan["positions"]]}
-    msg = build_message(plan, D["names"], nd, rebalance, D.get("idx_lag"), gold)
+    if a.out:                                   # 계획 파일은 알림 문구보다 먼저 씀: 문구 오류가 실행기의 계획을 막지 않게
+        Path(a.out).write_text(json.dumps(plan, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+    try:
+        msg = build_message(plan, D["names"], nd, rebalance, D.get("idx_lag"), gold)
+    except Exception as e:  # noqa: BLE001
+        log(f"  ! 알림 문구 만들기 실패: {e!r}\n{traceback.format_exc()}")
+        msg = (f"⚠ {nd:%m-%d} 주문표는 만들었지만 알림 문구를 만드는 중 오류({type(e).__name__})가 났습니다.\n"
+               f"매수 {len(plan['orders'])} · 매도 {sum(1 for p in plan['positions'] if p['exit'])} · 보유 {len(plan['positions'])}"
+               f"{' · 내일 월초 리밸런싱' if rebalance else ''}. 자동매매는 계획대로 진행합니다.")
     if late:
         msg = (f"⚠ 늦게 도착한 주문표({now:%H:%M}): 장전 동시호가가 지나서 매수는 건너뛰세요. "
                "시가 매도 항목이 있으면 지금 시장가로 정리하세요.\n\n") + msg
@@ -508,8 +526,6 @@ def main() -> int:
         f" · 쉬는 돈 {plan['kr_idle']}"
         f" · MSTR 판단 {'있음' if plan.get('mstr') else '실패'}"
         f" · 리밸런싱 {'예' if rebalance else '아니오'}{' · 늦음' if late else ''}")
-    if a.out:
-        Path(a.out).write_text(json.dumps(plan, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
     if not tell(msg):
         log("주문표 전송 실패 → 다음 예약 시각에 다시 시도(이번 실행은 실패로 표시해 GitHub 알림이 가게 함)")
         return 1

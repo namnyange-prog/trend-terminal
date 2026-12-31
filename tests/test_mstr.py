@@ -236,6 +236,16 @@ fx_bad = fxs.copy(); fx_bad.loc["2026-12-17"] = 0.0
 s5 = LV.mstr_signal(mu, fx_bad, dt.datetime(2026, 12, 18, 18, 30, tzinfo=KSTZ))
 check("환율 0(잘못된 값)은 전날 환율로 대신", s5["asof"] == "2026-12-17" and s5["krw"] > 0, str(s5))
 
+# 월말(다음 거래일이 새 달) 알림 문구: MSTR 몫이 ETF 표에 없어 KeyError로 멈추고 계획 파일도 못 만들던 문제(12-30 종가 → 01-04)
+mplan = {"asof": "2026-12-30", "live_start": "2026-12-21", "since": 0.0, "ytd": 0.0, "market": {"KOSPI": "상승", "KOSDAQ": "조정"},
+         "ddm_parts": {}, "ddm": 1.0, "slots": 6, "bs": 0.6, "orders": [], "backups": [], "skipped": [], "positions": [], "kr_idle": "BOND", "cash_w": 100.0,
+         "mstr": {"asof": "2026-12-29", "close_usd": 300.0, "up": True, "gap": 0.1, "vol60": 0.7, "f": 1.0}}
+try:
+    mm = LV.build_message(mplan, {}, dt.date(2027, 1, 4), True, None, None)
+    check("월말 리밸런싱 알림 문구가 MSTR 몫까지 만들어짐", "MSTR" in mm and "133690" in mm and "월초 리밸런싱(내일)" in mm, mm[-300:])
+except Exception as e:  # noqa: BLE001
+    check("월말 리밸런싱 알림 문구가 MSTR 몫까지 만들어짐", False, repr(e))
+
 print(f"\n결과: 실패 {len(FAIL)}개" + (" → " + ", ".join(FAIL) if FAIL else " — 모두 통과"))
 shutil.rmtree(TMP, ignore_errors=True)
 sys.exit(1 if FAIL else 0)
